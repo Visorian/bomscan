@@ -549,7 +549,7 @@ h3 span {
   font-weight: 400;
   margin: 8px 0 0;
 }
-#cli h3 {
+.setup h3 {
   margin: 24px 0 9px;
 }
 .downloads {
@@ -557,6 +557,14 @@ h3 span {
 }
 #cli .downloads {
   margin-bottom: 0;
+}
+.setup details {
+  margin-top: 16px;
+}
+.setup summary {
+  cursor: pointer;
+  color: var(--accent);
+  font-weight: 600;
 }
 #proxy p {
   max-width: 76ch;

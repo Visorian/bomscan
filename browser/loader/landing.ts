@@ -188,10 +188,9 @@ async function copyCommand(button: HTMLButtonElement, code: HTMLElement): Promis
 for (const button of document.querySelectorAll<HTMLButtonElement>('.command button')) {
   const code = button.previousElementSibling
   if (code instanceof HTMLElement) {
-    button.setAttribute(
-      'aria-label',
-      code instanceof HTMLPreElement ? 'Copy workflow step' : `Copy ${code.textContent}`,
-    )
+    if (!button.hasAttribute('aria-label')) {
+      button.setAttribute('aria-label', `Copy ${code.textContent}`)
+    }
     button.addEventListener('click', () => {
       void copyCommand(button, code)
     })
