@@ -350,6 +350,7 @@ await place(
   'scan.html',
   '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./demo.html#findings"><a href="./demo.html#findings">Open Findings</a>',
 )
+await cp(join(browser, 'public'), out, { recursive: true })
 await copyFile(join(browser, 'loader', 'landing.html'), join(out, 'index.html'))
 await copyFile(join(browser, 'loader', 'landing.css'), join(out, 'landing.css'))
 await bundleScript('loader/landing.ts', 'esm', 'landing.js', {})
