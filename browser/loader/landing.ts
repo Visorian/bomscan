@@ -75,6 +75,10 @@ element('restart', HTMLButtonElement).addEventListener('click', () => {
 })
 
 const charts = element('charts', HTMLElement)
+element('catalog-tools', HTMLElement).textContent =
+  `Bomscan v${catalog.engine.version} · Syft v${catalog.syft.version}`
+element('cold-tools', HTMLElement).textContent =
+  `Bomscan v${source.tools.bomscan.version} · Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
 const template = element('chart', HTMLTemplateElement)
 const nativeButton = element('catalog', HTMLButtonElement)
