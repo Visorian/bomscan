@@ -43,6 +43,11 @@ interface Finding {
   readonly ids: readonly string[]
   /** The CVE identifiers the group names. */
   readonly cves: readonly string[]
+  /**
+   * Every identifier, alias and upstream identifier the group and its advisories name, sorted, for
+   * comparison with other advisory databases. Absent on findings read back from storage.
+   */
+  readonly aliases?: readonly string[]
   /** OSV's ecosystem of the package, such as "Debian:13", "Go" or "npm"; empty when unknown. */
   readonly ecosystem: string
   readonly name: string
@@ -285,6 +290,17 @@ function groupFinding(found: Found, group: Fields, earlier: Finding | undefined)
   const locations = [...(earlier?.locations ?? []), location]
   return {
     advisory,
+    aliases: [
+      ...new Set([
+        ...(earlier?.aliases ?? []),
+        ...names.filter((name): name is string => typeof name === 'string' && name !== ''),
+        ...grouped.flatMap((record) =>
+          list(record.get('aliases')).filter(
+            (name): name is string => typeof name === 'string' && name !== '',
+          ),
+        ),
+      ]),
+    ].toSorted(),
     cves: [
       ...new Set(
         names.filter((name): name is string => typeof name === 'string' && name.startsWith('CVE-')),

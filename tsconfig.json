@@ -16,6 +16,7 @@
     "noUnusedParameters": true
   },
   "include": [
+    "actions/**/*.ts",
     "src/**/*.ts",
     "src/**/*.vue",
     "server/**/*.ts",
