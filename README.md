@@ -363,7 +363,7 @@ Choose **Open in browser** on a phone or desktop. The landing page simulates a s
 - In **Settings → Images and SBOMs**, open CycloneDX, SPDX 2 or Bomscan SBOM JSON up to 32 MiB. To try it without a file, choose **Scan CoreDNS example**.
 - To check what shipped in an image, choose an uncompressed Docker save or OCI `.tar` archive containing a single Linux image. Only this scan loads the Go cataloger in a WebAssembly worker. It checks layer digests and reads slices of the selected file. It supports up to 256 layers and 2 GiB of expanded data. A phone may run out of memory with smaller images.
 
-Files stay on the device. Bomscan sends package names, ecosystems and versions to OSV. Public scans use GitHub's API to read the Git tree, supported lockfiles and up to six pnpm workspace manifests. The combined size limit is 16 MiB. For a higher API limit, enter a personal access token in **Settings → GitHub access**. Direct scans keep it in memory until you reload or close the tab.
+Files stay on the device. Bomscan sends package names, ecosystems and versions to OSV. Public scans use GitHub's API to read the Git tree and supported lockfiles. Bomscan also reads up to 60 pnpm workspace manifests to label peer dependencies, or six if GitHub doesn't report the remaining quota. It reserves requests for lockfiles and limits all files together to 16 MiB. If a manifest is skipped, **Scan details** explains which peer labels may be missing. For a higher API limit, enter a personal access token in **Settings → GitHub access**. Direct scans keep it in memory until you reload or close the tab.
 
 ### Choose a scan mode
 

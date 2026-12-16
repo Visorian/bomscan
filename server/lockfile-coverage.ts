@@ -28,6 +28,8 @@ interface LockfileCoverage {
   readonly problem: string | null
   /** Why the branch's file listing was incomplete, such as GitHub truncating the tree. */
   readonly treeProblem: string | null
+  /** Optional workspace metadata affects peer labels without changing package coverage. */
+  readonly peerProblem?: string
   readonly lockfiles: readonly CoveredLockfile[]
   /** Whether a collection ever read the branch, so the lockfiles above are what it found. */
   readonly collected: boolean

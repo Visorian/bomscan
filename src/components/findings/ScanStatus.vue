@@ -244,6 +244,9 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
             plural(readLocks(entry).length, 'GitHub lockfile')
           }}</b>
           <span>{{ readLocks(entry).join(', ') }}</span>
+          <span v-if="entry.lockfiles.peerProblem">{{
+            localProblem(entry.lockfiles.peerProblem)
+          }}</span>
           <span v-if="!entry.lockfiles.complete" class="scan-warning">{{
             isRateLimit(entry.lockfiles.problem)
               ? 'Incomplete coverage'

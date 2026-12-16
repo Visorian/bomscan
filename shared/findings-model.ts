@@ -218,6 +218,7 @@ function coverageOf(value: unknown): LockfileCoverage {
     }),
     problem: optional(data.get('problem'), string),
     treeProblem: optional(data.get('treeProblem'), string),
+    ...(data.has('peerProblem') ? { peerProblem: string(data.get('peerProblem')) } : {}),
   }
 }
 

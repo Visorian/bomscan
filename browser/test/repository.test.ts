@@ -81,28 +81,59 @@ test('keeps readable versions while reporting excluded formats and local Go repl
   ])
 })
 
-test('reserves the last GitHub request for a lockfile and reports missing peer information', async () => {
-  const { coverage, locations } = await scan(
-    {
-      'pnpm-lock.yaml': `lockfileVersion: '9.0'
-importers:
-  .:
+function workspaceFiles(count: number): Record<string, string> {
+  const sources: Record<string, string> = {}
+  const importers = []
+  for (let index = 1; index <= count; index += 1) {
+    importers.push(`  packages/${index}:
     dependencies:
       ui:
-        version: 1.0.0
+        version: 1.0.0`)
+    sources[`packages/${index}/package.json`] =
+      index === count ? '{"peerDependencies":{"ui":"*"}}' : '{}'
+  }
+  return {
+    'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+${importers.join('\n')}
 snapshots:
   ui@1.0.0: {}`,
-      'package.json': '{"peerDependencies":{"ui":"*"}}',
-      'api/go.mod': 'module api\nrequire example.org/one v1.2.3',
-    },
-    3,
-  )
-  assert.equal(coverage.complete, false)
-  assert.equal(coverage.treeProblem?.includes('Peer information'), true)
+    ...sources,
+    'api/go.mod': 'module api\nrequire example.org/one v1.2.3',
+  }
+}
+
+test('reads peer declarations in the last of 42 workspaces when GitHub has quota', async () => {
+  const { coverage, locations } = await scan(workspaceFiles(42))
+  assert.deepEqual(locations.get('pkg:npm/ui@1.0.0'), [
+    { kind: 'lockfile', path: 'pnpm-lock.yaml', scope: 'runtime', peer: true },
+  ])
+  assert.equal(coverage.complete, true)
+  assert.equal(coverage.peerProblem, undefined)
+  assert.equal(coverage.lockfiles.length, 2)
+})
+
+test('reserves the last GitHub request for a lockfile and reports missing peer labels separately', async () => {
+  const { coverage, locations } = await scan(workspaceFiles(1), 3)
+  assert.equal(coverage.complete, true)
+  assert.equal(coverage.treeProblem, null)
+  assert.equal(coverage.peerProblem?.includes('pnpm-lock.yaml'), true)
   assert.deepEqual(locations.get('pkg:npm/ui@1.0.0'), [
     { kind: 'lockfile', path: 'pnpm-lock.yaml', scope: 'runtime' },
   ])
   assert.ok(locations.has('pkg:golang/example.org/one@v1.2.3'))
+})
+
+test('a malformed workspace manifest does not hide a real lockfile gap', async () => {
+  const { coverage } = await scan({
+    ...workspaceFiles(1),
+    'packages/1/package.json': '{',
+    'web/yarn.lock': '',
+  })
+  assert.equal(coverage.complete, false)
+  assert.equal(coverage.treeProblem, null)
+  assert.equal(coverage.peerProblem?.includes('packages/1/package.json'), true)
+  assert.ok(coverage.lockfiles.some((lock) => lock.state === 'unsupported'))
 })
 
 const malformed = /broken\/package-lock\.json/u
