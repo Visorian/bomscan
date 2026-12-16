@@ -1,0 +1,107 @@
+name: bomscan image SBOMs
+description: >-
+  Publishes the CycloneDX SBOM of each image a build pushed, verified from its cosign attestation or
+  generated with bomscan-engine and optional Syft fallback, as one bomscan-sboms.json artifact
+  that bomscan reads.
+
+inputs:
+  images:
+    description: >-
+      JSON array of the build's images, each {"service": "api", "reference":
+      "registry.example.com/api@sha256:…"} with the reference pinned by digest. An entry may set
+      "sbom" to "attested" or "generated"; it defaults to "attested" when public-keys is set and to
+      "generated" otherwise.
+    required: true
+  public-keys:
+    description: >-
+      PEM public keys, one or more, that verify the images' cosign CycloneDX attestations. Leave it
+      empty when the images carry no attestations; bomscan-engine then generates each SBOM.
+    required: false
+    default: ''
+  insecure-ignore-tlog:
+    description: >-
+      true to accept attestations that were not uploaded to the Rekor transparency log, such as
+      those made with `cosign attest --tlog-upload=false`.
+    required: false
+    default: 'false'
+  build-sha:
+    description: The commit the images were built from.
+    required: false
+    default: ${{ github.event.pull_request.head.sha || github.sha }}
+  run-id:
+    description: The workflow run that built the images.
+    required: false
+    default: ${{ github.run_id }}
+  run-url:
+    description: The web URL of that run.
+    required: false
+    default: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+  retention-days:
+    description: Days GitHub keeps the artifact.
+    required: false
+    default: '30'
+  upload:
+    description: >-
+      true to upload bomscan-sboms.json as an unarchived GitHub Actions artifact; set false to
+      write the bundle to outputs.path without uploading.
+    required: false
+    default: 'true'
+  normalize:
+    description: >-
+      true to normalize Debian upstream and Go stdlib coordinates for OSV-Scanner; set false to
+      preserve raw CycloneDX SBOMs (bomscan also normalizes when matching).
+    required: false
+    default: 'true'
+  syft-fallback:
+    description: >-
+      Allow the action to install and run Syft when the native cataloger detects an unsupported
+      ecosystem. Set false to fail the action without downloading Syft or publishing a partial SBOM.
+    required: false
+    default: 'true'
+  token:
+    description: >-
+      GitHub token with contents:read access on Visorian/bomscan to download the pinned
+      bomscan-engine release archive when Visorian/bomscan is private or internal. Defaults to
+      github.token on github.com (which only covers Visorian/bomscan itself); callers in other
+      repositories must pass a read-only token or pre-seed RUNNER_TOOL_CACHE.
+    required: false
+    default: ''
+
+outputs:
+  path:
+    description: Path of the bomscan-sboms.json file on the runner.
+    value: ${{ steps.sboms.outputs.path }}
+  artifact-id:
+    description: ID of the uploaded artifact (empty when upload is false).
+    value: ${{ steps.upload.outputs.artifact-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Collect image SBOMs
+      id: sboms
+      shell: bash
+      env:
+        IMAGES: ${{ inputs.images }}
+        PUBLIC_KEYS: ${{ inputs.public-keys }}
+        INSECURE_IGNORE_TLOG: ${{ inputs.insecure-ignore-tlog }}
+        BUILD_SHA: ${{ inputs.build-sha }}
+        RUN_ID: ${{ inputs.run-id }}
+        RUN_URL: ${{ inputs.run-url }}
+        UPLOAD: ${{ inputs.upload }}
+        NORMALIZE: ${{ inputs.normalize }}
+        SYFT_FALLBACK: ${{ inputs.syft-fallback }}
+        ENGINE_TOKEN: ${{ inputs.token || (github.server_url == 'https://github.com' && github.token || '') }}
+      run: bash "${GITHUB_ACTION_PATH}/image-sbom.sh"
+
+    # Unarchived, the artifact is the file itself and takes its name, bomscan-sboms.json.
+    - name: Upload bomscan-sboms.json
+      id: upload
+      if: ${{ inputs.upload == 'true' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        path: ${{ steps.sboms.outputs.path }}
+        archive: false
+        overwrite: true
+        retention-days: ${{ inputs.retention-days }}
+        if-no-files-found: error
