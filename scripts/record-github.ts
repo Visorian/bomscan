@@ -18,7 +18,7 @@ import type { Identity, Recording } from '../server/github-replay.ts'
 import { GitHub } from '../server/github.ts'
 import { fileText } from '../server/repository-files.ts'
 import { fields, string } from '../shared/json.ts'
-import { anonymizeAppRecordings, RECORDED_APP } from './recorded-app.ts'
+import { anonymizeAppRecordings, RECORDED_APP, recordedRepositories } from './recorded-app.ts'
 
 const keptOwners = new Set(['itpropro', 'visorian'])
 const fixtures = fileURLToPath(new URL('../server/fixtures/github/', import.meta.url))
@@ -57,10 +57,16 @@ function owner(value: unknown): string {
 /** Public repositories of the kept owners, with the fields bomscan reads. */
 function repositories(values: unknown): unknown[] {
   return (Array.isArray(values) ? values : [])
-    .filter(
-      (value) =>
-        fields(value).get('private') === false && keptOwners.has(owner(value).toLowerCase()),
-    )
+    .filter((value) => {
+      const data = fields(value)
+      const login = owner(value).toLowerCase()
+      return (
+        data.get('private') === false &&
+        keptOwners.has(login) &&
+        (login !== 'visorian' ||
+          recordedRepositories.includes(string(data.get('full_name')).toLowerCase()))
+      )
+    })
     .map((value) =>
       pick(
         value,

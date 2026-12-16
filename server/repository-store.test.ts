@@ -26,14 +26,14 @@ import { knownRepositories } from './repository-store.ts'
 /*
  * token.json is the token connection's catalog from scripts/record-github.ts; selection.json is
  * Visorian's public repositories read by scripts/record-refresh.ts under the lowercase names the
- * catalog gives them. The empty new-repo fixture uses a synthetic name and ID.
- * remediation-advisories.json holds OSV's advisories for diagram-canvas-skill.
+ * catalog gives them. The empty repository stays separate from live recordings.
+ * remediation-advisories.json holds OSV's advisories for diagram-canvas.
  */
 const token = 'replayed-personal-access-token'
 const root = fileURLToPath(new URL('..', import.meta.url))
 const visorian = [
   'visorian/azureargus',
-  'visorian/diagram-canvas-skill',
+  'visorian/diagram-canvas',
   'visorian/envsync',
   'visorian/new-repo',
   'visorian/psmde',
@@ -61,7 +61,19 @@ function fixture(path: string): string {
 }
 
 async function recordings(name: string): Promise<Recording[]> {
-  return parseRecordings(parse(await readFile(fixture(`github/${name}`), 'utf8')))
+  const rows = parseRecordings(parse(await readFile(fixture(`github/${name}`), 'utf8')))
+  if (name === 'selection.json') {
+    const empty = await readFile(fixture('github/empty-repository.json'), 'utf8')
+    return [...rows, ...parseRecordings(parse(empty))]
+  }
+  if (name === 'token.json') {
+    array(rows[0]?.response.body).push({
+      full_name: 'Visorian/new-repo',
+      owner: { login: 'Visorian' },
+      private: false,
+    })
+  }
+  return rows
 }
 
 /** The catalog recordings without one repository, as after its owner lost it. */
@@ -146,9 +158,7 @@ it(
     // new-repo has no commit yet, so nothing of it is stored or matched.
     const stored = visorian.filter((name) => name !== 'visorian/new-repo')
     expect(first.matched.map((state) => state.repository)).toStrictEqual(stored)
-    const skill = first.matched.find(
-      (state) => state.repository === 'visorian/diagram-canvas-skill',
-    )
+    const skill = first.matched.find((state) => state.repository === 'visorian/diagram-canvas')
     expect(skill?.summary?.findings).toBeGreaterThan(0)
 
     // Visorian lost envsync: it leaves the database, both tabs and the next match.
@@ -182,7 +192,7 @@ it(
     await expect(knownRepositories(database)).resolves.toStrictEqual(['visorian/azureargus'])
     const findings: unknown = await database.all('SELECT DISTINCT repository FROM findings')
     expect(array(findings).map((row) => fields(row).get('repository'))).not.toContain(
-      'visorian/diagram-canvas-skill',
+      'visorian/diagram-canvas',
     )
   },
   refreshTimeout,

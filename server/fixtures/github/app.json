@@ -250,20 +250,6 @@
       "body": {
         "repositories": [
           {
-            "id": 200002,
-            "name": "new-repo",
-            "full_name": "Visorian/new-repo",
-            "private": false,
-            "html_url": "https://github.com/Visorian/new-repo",
-            "default_branch": "main",
-            "archived": false,
-            "owner": {
-              "login": "Visorian",
-              "id": 64328473,
-              "type": "Organization"
-            }
-          },
-          {
             "id": 1295828749,
             "name": "azureargus",
             "full_name": "Visorian/azureargus",
@@ -279,10 +265,10 @@
           },
           {
             "id": 1384357435,
-            "name": "diagram-canvas-skill",
-            "full_name": "Visorian/diagram-canvas-skill",
+            "name": "diagram-canvas",
+            "full_name": "Visorian/diagram-canvas",
             "private": false,
-            "html_url": "https://github.com/Visorian/diagram-canvas-skill",
+            "html_url": "https://github.com/Visorian/diagram-canvas",
             "default_branch": "main",
             "archived": false,
             "owner": {
@@ -292,7 +278,7 @@
             }
           }
         ],
-        "total_count": 3
+        "total_count": 2
       },
       "link": null,
       "status": 200

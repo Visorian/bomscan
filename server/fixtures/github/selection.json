@@ -485,11 +485,11 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas"
     },
     "response": {
       "body": {
-        "full_name": "Visorian/diagram-canvas-skill",
+        "full_name": "Visorian/diagram-canvas",
         "private": false,
         "default_branch": "main"
       },
@@ -503,7 +503,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/branches/main"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/branches/main"
     },
     "response": {
       "body": {
@@ -527,7 +527,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/trees/6e1c4fce4b49981f8b978af2dca464ae471361df?recursive=1"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/trees/6e1c4fce4b49981f8b978af2dca464ae471361df?recursive=1"
     },
     "response": {
       "body": {
@@ -588,7 +588,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/47521d4eb1bfc70a26903558fb59f4bd02f52aa6"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/47521d4eb1bfc70a26903558fb59f4bd02f52aa6"
     },
     "response": {
       "body": {
@@ -607,7 +607,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/c6abbfded857662be11fcfffd9f4ed8d195c710f"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/c6abbfded857662be11fcfffd9f4ed8d195c710f"
     },
     "response": {
       "body": {
@@ -626,7 +626,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/11052b5210bb7d5fb7c7281532c2ed7d2657d2d9"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/11052b5210bb7d5fb7c7281532c2ed7d2657d2d9"
     },
     "response": {
       "body": {
@@ -645,7 +645,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/ac461399496a082b69910339f801a83423986113"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/ac461399496a082b69910339f801a83423986113"
     },
     "response": {
       "body": {
@@ -664,7 +664,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/0e5fac9dac60788cd7c313814518f7a0c334eff0"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/0e5fac9dac60788cd7c313814518f7a0c334eff0"
     },
     "response": {
       "body": {
@@ -683,7 +683,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/7acc3cd9b93e31958d01c4ae4dd7005eb5960739"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/7acc3cd9b93e31958d01c4ae4dd7005eb5960739"
     },
     "response": {
       "body": {
@@ -702,7 +702,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/7557759bc6e934ae74925f6e90dbf7ce545ad40c"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/7557759bc6e934ae74925f6e90dbf7ce545ad40c"
     },
     "response": {
       "body": {
@@ -721,7 +721,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/branches/security-fixes%2Fbun"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/branches/security-fixes%2Fbun"
     },
     "response": {
       "body": {
@@ -745,7 +745,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/trees/d99a26b7bf244f5b7c758fcf4d6ffd6bd5186a7b?recursive=1"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/trees/d99a26b7bf244f5b7c758fcf4d6ffd6bd5186a7b?recursive=1"
     },
     "response": {
       "body": {
@@ -806,7 +806,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/git/blobs/de6428f7b48a315ca348e82059f4ff9acdb6922c"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/git/blobs/de6428f7b48a315ca348e82059f4ff9acdb6922c"
     },
     "response": {
       "body": {
@@ -825,7 +825,7 @@
       "body": null,
       "identity": "token",
       "method": "GET",
-      "url": "https://api.github.com/repos/visorian/diagram-canvas-skill/actions/artifacts?name=bomscan-sboms.json&per_page=100"
+      "url": "https://api.github.com/repos/visorian/diagram-canvas/actions/artifacts?name=bomscan-sboms.json&per_page=100"
     },
     "response": {
       "body": {
@@ -944,41 +944,6 @@
       "link": null,
       "location": null,
       "status": 200
-    }
-  },
-  {
-    "request": {
-      "body": null,
-      "identity": "token",
-      "method": "GET",
-      "url": "https://api.github.com/repos/visorian/new-repo"
-    },
-    "response": {
-      "body": {
-        "full_name": "Visorian/new-repo",
-        "private": false,
-        "default_branch": "main"
-      },
-      "link": null,
-      "location": null,
-      "status": 200
-    }
-  },
-  {
-    "request": {
-      "body": null,
-      "identity": "token",
-      "method": "GET",
-      "url": "https://api.github.com/repos/visorian/new-repo/branches/main"
-    },
-    "response": {
-      "body": {
-        "message": "Branch not found",
-        "status": "404"
-      },
-      "link": null,
-      "location": null,
-      "status": 404
     }
   },
   {

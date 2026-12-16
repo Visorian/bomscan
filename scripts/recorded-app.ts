@@ -21,6 +21,15 @@ const RECORDED_INSTALLATIONS: Readonly<Record<string, number>> = {
   visorian: 200_001,
 }
 
+// Keep the recorded catalog and the repositories refreshed for the selection tests in sync.
+export const recordedRepositories: readonly string[] = [
+  'visorian/azureargus',
+  'visorian/diagram-canvas',
+  'visorian/envsync',
+  'visorian/psmde',
+  'visorian/public-workflows',
+]
+
 const NEXT_SYNTHETIC_INSTALLATION_ID = 200_003
 const ACCESS_TOKENS_PATH = /^\/app\/installations\/(?<id>\d+)\/access_tokens$/u
 const OK = 200

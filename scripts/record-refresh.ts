@@ -22,6 +22,7 @@ import { isBunContext, lockfileSupport } from '../server/lockfile-formats.ts'
 import { provideOsvScanner } from '../server/osv-scanner.ts'
 import { refreshRepositories } from '../server/refresh.ts'
 import { array, fields } from '../shared/json.ts'
+import { recordedRepositories } from './recorded-app.ts'
 
 /** The public repositories of each set; keep in step with the tests. */
 const sets = {
@@ -30,15 +31,7 @@ const sets = {
   // diagram-canvas-skill calls `bun-security-fixes.yml`, whose `security-fixes/bun` branch drops
   // vulnerable versions; example-nuxt has nuxt 4.6.4, whose OSV advisories npm's data lacks.
   remediation: ['Visorian/diagram-canvas-skill', 'UQBITZ/example-nuxt'],
-  // The public repositories of Visorian in token.json's catalog, by the lowercase names a
-  // refresh of the whole owner reads them by. The empty new-repo fixture is synthetic.
-  selection: [
-    'visorian/azureargus',
-    'visorian/diagram-canvas-skill',
-    'visorian/envsync',
-    'visorian/psmde',
-    'visorian/public-workflows',
-  ],
+  selection: recordedRepositories,
 } as const
 
 const REPOSITORY_PATH = /^\/repos\/[^/]+\/[^/]+$/u

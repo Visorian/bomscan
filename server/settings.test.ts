@@ -172,7 +172,7 @@ it('keeps a blank credential, removes one only when asked, and checks a new conn
   await settings.save({
     revision: 1,
     section: 'selection',
-    selection: { owners: [], repositories: ['visorian/new-repo'] },
+    selection: { owners: [], repositories: ['visorian/azureargus'] },
   })
   // Switching to the token keeps the selection, because the token reads it too.
   await settings.save({ ...appConnection, auth: 'token', privateKey: undefined, revision: 2 })
