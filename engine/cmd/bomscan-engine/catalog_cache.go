@@ -23,6 +23,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/catalog"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/rootfs"
+	"golang.org/x/sync/errgroup"
 )
 
 // binaryHashReads counts cold binary hash computations (for tests verifying warm cache hits).
@@ -679,7 +680,6 @@ func fingerprintAndCatalogNative(
 	mode catalogMode,
 	stderr io.Writer,
 ) (digest string, cached bool, usedCataloger string, extraSHA string, err error) {
-	extraSHA = extraDocsDigest(prepared.ExtraDocuments)
 	failOnUnsupported := mode == catalogModeAuto
 	nativeTag := "native"
 	if failOnUnsupported {
@@ -711,76 +711,54 @@ func fingerprintAndCatalogNative(
 		return d, c, "syft", "", nil
 	}
 
-	if !prepared.SnapshotMissed {
-		fpStart := time.Now()
-		hash, err := rootfs.Digest(ctx, prepared.Root)
-		if err != nil {
-			return "", false, "", "", err
-		}
-		prepared.RecordPhase("fingerprint", time.Since(fpStart).Seconds())
-		digest = hash.String()
-		sourceName := "filesystem@" + digest
-		catStart := time.Now()
-		key, err := nativeCatalogKey(ctx, cacheRoot, sourceName, extraSHA, failOnUnsupported)
-		if err != nil {
-			return "", false, "", "", err
-		}
-		cached, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() error {
-			return catalog.CatalogOverlayLayers(ctx, cacheRoot, prepared.Layers, prepared.LayerKeys, sbom, catalog.ComposeOptions{
-				SourceName:        sourceName,
-				SourceType:        "file",
-				ToolVersion:       version,
-				CacheVersion:      engineSHA,
-				FailOnUnsupported: failOnUnsupported,
-				ExtraDocuments:    prepared.ExtraDocuments,
-			})
+	// Only start a speculative layer scan on a snapshot miss. A cached SBOM
+	// can still satisfy the request, in which case discard any scan error.
+	var scan errgroup.Group
+	var summaries []*catalog.LayerSummary
+	if prepared.SnapshotMissed {
+		scanCtx, cancelScan := context.WithCancel(ctx)
+		scan.Go(func() error {
+			var scanErr error
+			summaries, scanErr = catalog.ScanOverlayLayers(scanCtx, cacheRoot, engineSHA, prepared.Layers, prepared.LayerKeys)
+			return scanErr
 		})
+		defer func() {
+			cancelScan()
+			_ = scan.Wait()
+		}()
+	}
+
+	// Both readers use the frozen final mount. Join before computing the
+	// cache key or making the evidence available to the Syft fallback.
+	readers, readCtx := errgroup.WithContext(ctx)
+	var bundleDoc []byte
+	readers.Go(func() error {
+		started := time.Now()
+		doc, err := bundle.CollectDocument(readCtx, prepared.Root)
 		if err != nil {
-			var unsup *catalog.UnsupportedEcosystemError
-			if failOnUnsupported && errors.As(err, &unsup) {
-				return fallbackToSyft(err)
-			}
-			return "", false, "", "", err
+			return fmt.Errorf("record bundled JavaScript packages: %w", err)
 		}
-		if cached {
-			fmt.Fprintln(stderr, "cached production SBOM")
+		bundleDoc = doc
+		prepared.RecordPhase("bundle", time.Since(started).Seconds())
+		return nil
+	})
+	readers.Go(func() error {
+		started := time.Now()
+		hash, err := rootfs.Digest(readCtx, prepared.Root)
+		if err != nil {
+			return err
 		}
-		prepared.RecordPhase("catalog", time.Since(catStart).Seconds())
-		return digest, cached, nativeTag, extraSHA, nil
-	}
-
-	// Speculatively scan uncached layers concurrently with fingerprinting.
-	scanCtx, cancelScan := context.WithCancel(ctx)
-	type scanRes struct {
-		summaries []*catalog.LayerSummary
-		err       error
-	}
-	scanDone := make(chan scanRes, 1)
-	go func() {
-		sums, scanErr := catalog.ScanOverlayLayers(scanCtx, cacheRoot, engineSHA, prepared.Layers, prepared.LayerKeys)
-		scanDone <- scanRes{summaries: sums, err: scanErr}
-	}()
-	joined := false
-	var res scanRes
-	joinScan := func() scanRes {
-		if !joined {
-			res = <-scanDone
-			joined = true
-		}
-		return res
-	}
-	defer func() {
-		cancelScan()
-		_ = joinScan()
-	}()
-
-	fpStart := time.Now()
-	hash, err := rootfs.Digest(ctx, prepared.Root)
-	if err != nil {
+		digest = hash.String()
+		prepared.RecordPhase("fingerprint", time.Since(started).Seconds())
+		return nil
+	})
+	if err := readers.Wait(); err != nil {
 		return "", false, "", "", err
 	}
-	prepared.RecordPhase("fingerprint", time.Since(fpStart).Seconds())
-	digest = hash.String()
+	if len(bundleDoc) > 0 {
+		prepared.ExtraDocuments = append(prepared.ExtraDocuments, bundleDoc)
+	}
+	extraSHA = extraDocsDigest(prepared.ExtraDocuments)
 	sourceName := "filesystem@" + digest
 
 	catStart := time.Now()
@@ -789,18 +767,21 @@ func fingerprintAndCatalogNative(
 		return "", false, "", "", err
 	}
 	cached, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() error {
-		sr := joinScan()
-		if sr.err != nil {
-			return sr.err
-		}
-		data, err := catalog.Compose(sr.summaries, catalog.ComposeOptions{
+		opts := catalog.ComposeOptions{
 			SourceName:        sourceName,
 			SourceType:        "file",
 			ToolVersion:       version,
 			CacheVersion:      engineSHA,
 			FailOnUnsupported: failOnUnsupported,
 			ExtraDocuments:    prepared.ExtraDocuments,
-		})
+		}
+		if !prepared.SnapshotMissed {
+			return catalog.CatalogOverlayLayers(ctx, cacheRoot, prepared.Layers, prepared.LayerKeys, sbom, opts)
+		}
+		if err := scan.Wait(); err != nil {
+			return err
+		}
+		data, err := catalog.Compose(summaries, opts)
 		if err != nil {
 			return err
 		}
@@ -809,14 +790,10 @@ func fingerprintAndCatalogNative(
 	if err != nil {
 		var unsup *catalog.UnsupportedEcosystemError
 		if failOnUnsupported && errors.As(err, &unsup) {
-			cancelScan()
-			_ = joinScan()
 			return fallbackToSyft(err)
 		}
 		return "", false, "", "", err
 	}
-	cancelScan()
-	_ = joinScan()
 	if cached {
 		fmt.Fprintln(stderr, "cached production SBOM")
 	}

@@ -345,3 +345,32 @@ func BenchmarkCopyDirect(b *testing.B) {
 		}
 	}
 }
+
+// Model two stages that start from the same base. Only the producer has deps.
+func BenchmarkCopyFromSharedBase(b *testing.B) {
+	base, top := b.TempDir(), b.TempDir()
+	if err := os.Rename(setupBufferBenchTree(b), filepath.Join(top, "deps")); err != nil {
+		b.Fatal(err)
+	}
+	for _, mode := range []string{"Copy", "CopyFromLayers"} {
+		b.Run(mode, func(b *testing.B) {
+			for b.Loop() {
+				dst := b.TempDir()
+				var err error
+				if mode == "Copy" {
+					err = Copy(b.Context(), top, dst, []string{"/deps"}, "/deps", -1, -1, nil)
+				} else {
+					err = CopyFromLayers(b.Context(), []string{top, base}, []string{base}, dst, []string{"/deps"}, "/deps", -1, -1, false)
+				}
+				if err != nil {
+					b.Fatal(err)
+				}
+				b.StopTimer()
+				if err := os.RemoveAll(dst); err != nil {
+					b.Fatal(err)
+				}
+				b.StartTimer()
+			}
+		})
+	}
+}

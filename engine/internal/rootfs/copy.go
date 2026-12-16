@@ -21,9 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ErrFallbackCopy signals that zero-copy layer hardlinking cannot preserve exact
-// overlayfs semantics for a COPY instruction and the caller should fall back to
-// mounted Copy.
+// ErrFallbackCopy signals that a direct layer copy needs the mounted overlay view.
 var ErrFallbackCopy = errors.New("fallback to mounted copy")
 
 type entry struct {
@@ -218,16 +216,10 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					dstRC.invalidatePrefix(target)
 					dstRC.invalidatePrefix(name)
 				}
-				stat, ok := e.info.Sys().(*syscall.Stat_t)
-				var identity fileIdentity
-				if ok && stat.Nlink > 1 {
-					identity = fileIdentity{uint64(stat.Dev), stat.Ino}
-					if previous, exists := links[identity]; exists {
-						hardlinks = append(hardlinks, hardlinkJob{source: previous, dest: name})
-						pendingTargets[name] = struct{}{}
-						continue
-					}
-					links[identity] = name
+				if previous, ok := firstLink(links, e.info, name); ok {
+					hardlinks = append(hardlinks, hardlinkJob{source: previous, dest: name})
+					pendingTargets[name] = struct{}{}
+					continue
 				}
 				regJobs = append(regJobs, regCopyJob{
 					from:          from,
@@ -358,10 +350,9 @@ func executeRegCopyJob(ctx context.Context, source, dest *FS, job regCopyJob, co
 	return nil
 }
 
-// CopyFromLayers hardlinks COPY --from=<stage> regular files directly from
-// immutable backing cache layers (srcLayers, top-to-bottom) into an empty
-// unmounted overlay upper directory (upperDir), avoiding both overlayfs mounts
-// and file byte copies whenever semantics allow.
+// CopyFromLayers copies from immutable stage layers (top to bottom) into
+// an empty, unmounted upper directory. Disjoint stages can use hardlinks.
+// When stages share a base, copy the data and keep links local to the new tree.
 func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir string, sources []string, destination string, uid, gid int, ignoreOwnership bool) error {
 	if len(srcLayers) == 0 || len(sources) == 0 {
 		return ErrFallbackCopy
@@ -374,18 +365,11 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 	if len(sources) > 1 && !strings.HasSuffix(destination, "/") {
 		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
 	}
-	// Never hardlink when source and destination share any backing layer: both
-	// paths would remain visible in the merged rootfs with a shared inode,
-	// producing synthetic tar hardlinks in rootfs.Digest.
-	dstLayerSet := make(map[string]struct{}, len(dstLayers))
-	for _, l := range dstLayers {
-		dstLayerSet[l] = struct{}{}
+	dstLayerSet := make(map[string]bool, len(dstLayers))
+	for _, layer := range dstLayers {
+		dstLayerSet[layer] = true
 	}
-	for _, l := range srcLayers {
-		if _, overlap := dstLayerSet[l]; overlap {
-			return ErrFallbackCopy
-		}
-	}
+	shared := slices.ContainsFunc(srcLayers, func(layer string) bool { return dstLayerSet[layer] })
 
 	for _, pattern := range sources {
 		if strings.ContainsAny(pattern, "*?[\\") {
@@ -399,6 +383,9 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 	dstClean := strings.TrimPrefix(path.Clean("/"+destination), "/")
 	if dstClean == "" {
 		dstClean = "."
+	}
+	if shared && (len(sources) != 1 || dstLayerSet[srcLayers[0]] || dstClean == ".") {
+		return ErrFallbackCopy
 	}
 
 	// Inspect destination ancestors and target in dstLayers.
@@ -419,7 +406,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 			} else {
 				cur += "/" + part
 			}
-			_, info, found, err := lookupInLayers(dstLayers, cur)
+			existing, info, found, err := lookupInLayers(dstLayers, cur)
 			if err != nil {
 				return ErrFallbackCopy
 			}
@@ -434,8 +421,18 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				if !info.IsDir() {
 					return ErrFallbackCopy
 				}
+				if shared {
+					// Leave inherited group IDs, ACLs and extended attributes to overlayfs.
+					if n, err := unix.Llistxattr(existing, nil); err != nil || n != 0 || info.Mode()&fs.ModeSetgid != 0 {
+						return ErrFallbackCopy
+					}
+				}
 				dstAncestors = append(dstAncestors, dirMeta{rel: cur, info: info})
 			} else {
+				if shared {
+					// Merging or replacing existing entries needs the mounted view.
+					return ErrFallbackCopy
+				}
 				if info.IsDir() {
 					dstIsDir = true
 					dstAncestors = append(dstAncestors, dirMeta{rel: cur, info: info})
@@ -473,6 +470,8 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 		gid    int
 	}
 
+	var copies []regCopyJob
+	copied := make(map[fileIdentity]string)
 	var links []linkOp
 	var symlinks []symlinkOp
 	var dirs []mkdirOp
@@ -541,6 +540,12 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 			return fmt.Errorf("COPY source %q does not exist", rawSrc)
 		}
 
+		if shared {
+			// Only read from the top layer. A merged tree needs the mounted view.
+			if _, _, lower, err := lookupInLayers(srcLayers[1:], srcClean); err != nil || lower || !srcInfo.IsDir() {
+				return ErrFallbackCopy
+			}
+		}
 		base := dstClean
 		if !srcInfo.IsDir() && dstIsDir {
 			if base == "." {
@@ -621,7 +626,14 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				if err := ensureDir(path.Dir(target)); err != nil {
 					return err
 				}
-				links = append(links, linkOp{srcPath: fullPath, dstRel: target})
+				if !shared {
+					links = append(links, linkOp{srcPath: fullPath, dstRel: target})
+				} else if prev, ok := firstLink(copied, info, target); ok {
+					links = append(links, linkOp{srcPath: filepath.Join(upperDir, prev), dstRel: target})
+				} else {
+					from := path.Join(srcClean, relUnderSrc)
+					copies = append(copies, regCopyJob{from: from, name: target, origName: from, info: info, uid: -1, gid: -1})
+				}
 			default:
 				return ErrFallbackCopy
 			}
@@ -639,6 +651,21 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 		}
 	}
 
+	if len(copies) > 0 {
+		src, err := Open(srcLayers[0])
+		if err != nil {
+			return err
+		}
+		defer src.Close()
+		dst, err := Open(upperDir)
+		if err != nil {
+			return err
+		}
+		defer dst.Close()
+		if err := runRegCopyJobs(ctx, src, dst, copies); err != nil {
+			return err
+		}
+	}
 	// Execute symlinks.
 	for _, sym := range symlinks {
 		dstFull := filepath.Join(upperDir, sym.dstRel)
@@ -1199,6 +1226,21 @@ func walkSource(ctx context.Context, f *FS, name string, info fs.FileInfo, match
 }
 
 type fileIdentity struct{ device, inode uint64 }
+
+// firstLink records the first destination of a multiply linked file so its
+// other names can link to that copy rather than the source inode.
+func firstLink(seen map[fileIdentity]string, info fs.FileInfo, dest string) (string, bool) {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Nlink < 2 {
+		return "", false
+	}
+	key := fileIdentity{uint64(st.Dev), st.Ino}
+	first, found := seen[key]
+	if !found {
+		seen[key] = dest
+	}
+	return first, found
+}
 
 func copyMetadata(dest *FS, name string, info fs.FileInfo, uid, gid int) error {
 	owner, group := ownership(info)
