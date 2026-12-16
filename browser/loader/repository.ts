@@ -17,8 +17,8 @@ const FILES = new Set([
   'npm-shrinkwrap.json',
   'go.mod',
 ])
-// Workspace manifests only add pnpm peer information. Reserve API quota for lockfiles.
-const MANIFEST_LIMIT = 6
+// Even with authenticated GitHub access, bound optional reads to one public API allowance.
+const MANIFEST_LIMIT = 60
 const LIMIT = 16 * 1024 * 1024
 const SHA = /^[a-f\d]{40}$/u
 const NPM = /^(?<name>(?:@[\w.-]+\/)?[\w.-]+)@(?<version>\d+\.\d+\.\d+[\w.+-]*)$/u
@@ -290,6 +290,7 @@ async function githubSbom(
   const { repo, files, lockfiles, manifests, github } = listing
   let bytes = listing.bytes
   const partial: string[] = []
+  const peerProblems: string[] = []
   const components = new Map<string, Component>()
   const locations = new Map<string, FindingLocation[]>()
   let manifestCount = 0
@@ -306,22 +307,28 @@ async function githubSbom(
       if (!manifest) {
         continue
       }
-      if (
-        manifestCount >= MANIFEST_LIMIT ||
-        bytes + manifest.size > LIMIT ||
-        listing.remaining() <= pending
-      ) {
-        partial.push(
-          `The browser limit for workspace manifests was reached. Peer information may be incomplete for ${path}.`,
-        )
+      const remaining = listing.remaining()
+      // Leave enough requests for the pending lockfiles and one more tree and lockfile refresh.
+      const reserve = pending + 1 + files.length
+      const requestLimit = Number.isFinite(remaining) ? MANIFEST_LIMIT : 6
+      let reason = ''
+      if (bytes + manifest.size > LIMIT) {
+        reason = 'The next manifest would exceed the 16 MiB limit.'
+      } else if (remaining <= reserve) {
+        reason = 'Bomscan reserved the remaining GitHub requests for lockfiles.'
+      } else if (manifestCount >= requestLimit) {
+        reason = `Bomscan stopped after ${requestLimit} workspace manifests.`
+      }
+      if (reason) {
+        peerProblems.push(`Peer labels may be incomplete for ${path}. ${reason}`)
         break
       }
-      if (!SHA.test(manifest.sha)) {
-        throw new Error('GitHub returned an invalid file identifier.')
-      }
-      manifestCount += 1
-      bytes += manifest.size
       try {
+        if (!SHA.test(manifest.sha)) {
+          throw new Error('GitHub returned an invalid file identifier.')
+        }
+        manifestCount += 1
+        bytes += manifest.size
         // oxlint-disable-next-line no-await-in-loop -- Keep one GitHub request in flight.
         const content = await (await github(`blobs/${manifest.sha}`)).text()
         fields(parse(content))
@@ -329,7 +336,7 @@ async function githubSbom(
       } catch (error) {
         signal.throwIfAborted()
         const detail = error instanceof Error ? error.message : 'Invalid manifest.'
-        partial.push(`Incomplete peer dependencies for ${directory}${relative}. ${detail}`)
+        peerProblems.push(`Could not read peer labels from ${directory}${relative}. ${detail}`)
         break
       }
     }
@@ -382,6 +389,7 @@ async function githubSbom(
       complete: unsupported.length === 0 && partial.length === 0,
       problem: null,
       treeProblem: partial.length === 0 ? null : partial.join(' '),
+      ...(peerProblems.length > 0 ? { peerProblem: peerProblems.join(' ') } : {}),
       lockfiles,
     },
     locations,

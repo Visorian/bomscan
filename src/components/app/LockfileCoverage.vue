@@ -30,7 +30,7 @@ function sentence(reason: string | null): string {
       <template v-else-if="!coverage.collected">
         Its lockfiles haven't been read yet, so what this repository declares is unknown.
       </template>
-      <template v-else>The lockfile inventory is incomplete, so these are unknown:</template>
+      <template v-else>Some dependency information is unavailable.</template>
     </p>
     <ul v-if="problems.length || coverage.treeProblem">
       <li v-if="coverage.treeProblem">{{ localProblem(coverage.treeProblem) }}</li>

@@ -276,21 +276,24 @@
   .findings-notices:empty {
     display: none;
   }
+  .findings-coverage {
+    display: block;
+  }
   .findings-coverage summary {
-    display: contents;
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) 16px;
+    gap: 10px;
     cursor: pointer;
   }
-  .findings-coverage summary::marker {
-    content: '';
-  }
   .findings-coverage summary svg {
-    width: 16px;
-    height: 16px;
     margin-top: 2px;
     color: var(--warning);
   }
+  .findings-coverage[open] summary svg:last-child {
+    transform: rotate(90deg);
+  }
   .findings-coverage .lockfile-coverage {
-    grid-column: 2;
+    padding-inline-start: 26px;
     color: var(--text);
   }
 

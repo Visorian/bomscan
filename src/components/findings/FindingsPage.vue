@@ -473,6 +473,7 @@ function refreshed(value: number): string {
               {{ plural(incomplete.length, 'repository', 'repositories') }}. Some findings may be
               missing.</span
             >
+            <AppIcon name="chevron" />
           </summary>
           <LockfileCoverage
             v-for="entry in incomplete"
