@@ -292,7 +292,8 @@
           </div>
         </div>
         <p id="catalog-detail">
-          Local Kubernetes images · Linux · 2 CPU cores · Median of <span id="trials"></span> runs ·
+          <span id="catalog-tools"></span> · Local Kubernetes images · Linux · 2 CPU cores · Median
+          of <span id="trials"></span> runs ·
           <a href="./catalog-comparison.json">Raw results</a>
         </p>
         <p id="cold-detail" hidden>
@@ -309,8 +310,9 @@
           </div>
         </template>
         <p id="cold-results" hidden>
-          One cold run per tool and project on Linux with 24 CPUs, including downloads. Both tools
-          use a custom CoreDNS Dockerfile because the upstream one expects a prebuilt binary.
+          <span id="cold-tools"></span> · One cold run per tool and project on Linux with 24 CPUs,
+          including downloads. Both tools use a custom CoreDNS Dockerfile because the upstream one
+          expects a prebuilt binary.
           <a href="./source-comparison.json">Method and raw results</a>
         </p>
       </section>
@@ -333,22 +335,22 @@
           <div class="downloads" role="group" aria-label="Download the CLI">
             <a
               class="button primary"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.5.0/bomscan-engine_0.5.0_linux_amd64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.6.0/bomscan-engine_0.6.0_linux_amd64.tar.gz"
               aria-label="Download the CLI for Linux x64"
               download
               >Linux x64</a
             >
             <a
               class="button"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.5.0/bomscan-engine_0.5.0_linux_arm64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.6.0/bomscan-engine_0.6.0_linux_arm64.tar.gz"
               aria-label="Download the CLI for Linux ARM64"
               download
               >Linux ARM64</a
             >
             <span class="checksums">
-              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.5.0">Release v0.5.0</a>
+              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.6.0">Release v0.6.0</a>
               <a
-                href="https://github.com/Visorian/bomscan/releases/download/v0.5.0/SHA256SUMS"
+                href="https://github.com/Visorian/bomscan/releases/download/v0.6.0/SHA256SUMS"
                 download
                 >SHA-256 checksums</a
               >
@@ -522,7 +524,7 @@ bun run --cwd browser serve</code></pre>
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM
-  uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523
+  uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5
   with:
     images: &gt;-
       [{"service": "api",
@@ -568,7 +570,7 @@ concurrency:
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523
+  uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5
   with:
     images: &gt;-
       [{"service": "api",

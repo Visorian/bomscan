@@ -110,7 +110,7 @@ function buildFakeEngineScript(argsLog: string): string {
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     `if [[ "${sh('1:-')}" == "version" ]]; then`,
-    '  echo "0.5.0"',
+    '  echo "0.6.0"',
     '  exit 0',
     'fi',
     `if [[ -n "${sh('ENGINE_TOKEN:-')}" ]]; then`,
@@ -285,7 +285,7 @@ async function createActionHarness(): Promise<ActionHarness> {
   let cosignHits = 0
   const thirdPartyAuth: string[] = []
   const server = createServer((req, res) => {
-    if (req.url === '/api/tags/v0.5.0') {
+    if (req.url === '/api/tags/v0.6.0') {
       if (req.headers.authorization !== 'Bearer test-release-token') {
         res.writeHead(401)
         res.end('unauthorized')
@@ -294,7 +294,7 @@ async function createActionHarness(): Promise<ActionHarness> {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({
-          assets: [{ id: 833238656, name: 'bomscan-engine_0.5.0_linux_amd64.tar.gz' }],
+          assets: [{ id: 833238656, name: 'bomscan-engine_0.6.0_linux_amd64.tar.gz' }],
         }),
       )
       return
@@ -372,7 +372,7 @@ async function createActionHarness(): Promise<ActionHarness> {
   const syftUrl = `https://github.com/anchore/syft/releases/download/v${sh('syft_version')}/syft_${sh('syft_version')}_linux_${sh('arch')}.tar.gz`
   const cosignUrl = `https://github.com/sigstore/cosign/releases/download/v${sh('cosign_version')}/cosign-linux-${sh('arch')}`
   const patched = original
-    .replace('045a8646e33e2656feddf98ec45b0f92c00ae3946e1f1f87a274208616da5bde', engineDigest)
+    .replace('dd640aea2067b14c436798a9fac603510228f5603fda59e9fb32cbd031897d56', engineDigest)
     .replace('ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b', syftDigest)
     .replace('318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6', cosignDigest)
     .replace(engineUrl, `${baseUrl}/bomscan-engine.tar.gz`)
@@ -492,7 +492,7 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
     // Corrupted cached engine and cosign artifacts are rejected by SHA-256 and atomically repaired.
     const cachedEngine = join(
       harness.toolCache,
-      'bomscan-image-sbom/bomscan-engine/0.5.0/bomscan-engine_0.5.0_linux_amd64.tar.gz',
+      'bomscan-image-sbom/bomscan-engine/0.6.0/bomscan-engine_0.6.0_linux_amd64.tar.gz',
     )
     const cachedCosign = join(
       harness.toolCache,

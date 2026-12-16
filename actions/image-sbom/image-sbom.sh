@@ -17,13 +17,13 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-engine_version=0.5.0
+engine_version=0.6.0
 syft_version=1.57.2
 cosign_version=3.1.6
 declare -A goarch=([X64]=amd64 [ARM64]=arm64)
 declare -A engine_sha256=(
-  [X64]=045a8646e33e2656feddf98ec45b0f92c00ae3946e1f1f87a274208616da5bde
-  [ARM64]=0a632834d8a920624a3692d2cc9c93cf58ac54ee0a88556493dfd524d6f49877
+  [X64]=dd640aea2067b14c436798a9fac603510228f5603fda59e9fb32cbd031897d56
+  [ARM64]=c100c68e8afce8d16f80ef16bdb0edea66de027df5bce1a2bef257935919a6e6
 )
 declare -A syft_sha256=(
   [X64]=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b

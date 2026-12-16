@@ -1,14 +1,14 @@
 {
   "schemaVersion": "bomscan.source-comparison/v1",
-  "date": "2026-12-16",
+  "date": "2026-12-17",
   "platform": "linux/amd64",
   "cpu": "AMD Ryzen AI 9 HX 370",
   "cpus": 24,
   "tools": {
     "bomscan": {
-      "version": "0.5.0",
-      "revision": "c9bbefe7f0bd031085674139ce3e5576fac92296",
-      "sha256": "e93d944f42ca4ad9f4d7d49e4e10e7095ad2b3e9443dea631019383ddce27ed6"
+      "version": "0.6.0",
+      "revision": "329caee6bb12d2ccbda854a2fbd3ae49aa77761c",
+      "sha256": "47d0ea7c1f043122bbf63b0a8bddec229c06962325c463437fe30827642a05b5"
     },
     "docker": "29.9.3",
     "buildx": "0.38.1",
@@ -21,10 +21,10 @@
     "trials": 1,
     "scope": "Measure wall time from command launch until the CycloneDX SBOM is written and the command exits. Both tools start with source and no application image. Include base image and dependency downloads. Exclude source checkout, Docker daemon startup and tool installation.",
     "inputs": "Clone each release tag with --depth 1 and check its revision. For Mailpit, replace the FROM references listed in baseOverrides. For CoreDNS, replace Dockerfile and .dockerignore with the lines below, each ending in LF. Its upstream Dockerfile expects a prebuilt binary. The benchmark adds a Go build stage and keeps the distroless runtime. Pass the same --target and --build-arg options to both tools where listed.",
-    "environment": "Run one tool at a time on the same shared Linux host. Use a new Bomscan cache and a fresh rootless Docker daemon with empty storage for each project. Docker uses BuildKit, overlayfs and RootlessKit with slirp4netns. Bomscan uses host networking. Keep the host page cache between runs.",
+    "environment": "Run one tool at a time on the same shared Linux host. Use a new Bomscan cache and a fresh rootless Docker daemon with empty storage for each project. Docker uses BuildKit, overlayfs and RootlessKit with slirp4netns. Bomscan uses host networking. Keep the host page cache between runs. Run Docker first for CoreDNS and Umami, and Bomscan first for Mailpit.",
     "bomscan": "bomscan-engine build --platform linux/amd64 --cache CACHE --output OUT --syft .tools/syft [OPTIONS] SOURCE",
     "dockerSyft": "docker build --network=host --no-cache --platform linux/amd64 --progress=plain -t bench:PROJECT [OPTIONS] SOURCE && SYFT_CHECK_FOR_APP_UPDATE=false syft scan docker:bench:PROJECT -o cyclonedx-json=OUT/sbom.cdx.json",
-    "memory": "Read cgroup v2 memory.peak for each run, including page cache. Use a fresh systemd group for Bomscan and its children, and a fresh slice for Docker, BuildKit workers and Syft together. The first CoreDNS and Umami Docker measurements missed worker memory. The chart uses the first complete run. The earlier timings appear under timingOnlyRun.",
+    "memory": "Read cgroup v2 memory.peak for each run, including page cache. Use a fresh systemd group for Bomscan and its children, and a fresh slice for Docker, BuildKit workers and Syft together.",
     "packages": "Compare unique CycloneDX component package URLs including the version when available. Count matches with no version separately in sharedWithoutVersion. Remove qualifiers and subpaths, then percent-decode. Exclude components without package URLs, including individual files. Hash the sorted UTF-8 package list with LF after each line.",
     "limits": "The chart shows one complete run per tool and project. Network speed, unlocked dependencies and other work on the host can change the results. Only Docker produces a runnable image."
   },
@@ -52,25 +52,19 @@
       "dockerignore": [".git"],
       "dockerfileSha256": "1d275589440c56eb5f174aa03c284efe78d9015aef9ab6543d335a9943ccb9ea",
       "bomscan": {
-        "wallSeconds": 34.684,
+        "wallSeconds": 38.168,
         "cataloger": "bomscan-engine",
-        "cgroupPeakBytes": 1694535680,
-        "sbomSha256": "3918440065f3572e07c51b8de31397b1a518bc3fbe93ace07261fdd0db3150ec",
+        "cgroupPeakBytes": 1935351808,
+        "sbomSha256": "7552c1cf350ed0fb0e8e15f0f87701d4b285be68794e26e7a47b3ae6379651e8",
         "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7"
       },
       "dockerSyft": {
-        "wallSeconds": 87.172,
-        "buildSeconds": 84.489,
-        "syftSeconds": 2.682,
-        "cgroupPeakBytes": 4713549824,
-        "sbomSha256": "f6441898cc8aa81f8af9c2880359cd5c60de5e56e1e083e8af71a33db25093f8",
-        "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7",
-        "timingOnlyRun": {
-          "wallSeconds": 111.221,
-          "buildSeconds": 108.066,
-          "syftSeconds": 3.155,
-          "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7"
-        }
+        "wallSeconds": 81.934,
+        "buildSeconds": 79.021,
+        "syftSeconds": 2.913,
+        "cgroupPeakBytes": 4741120000,
+        "sbomSha256": "5b52153745aea5506e838a51c2a3d087eb48244c8ce3f040ca0082232355c907",
+        "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7"
       },
       "packages": {
         "shared": 202,
@@ -93,18 +87,18 @@
       },
       "dockerfileSha256": "f39b2bbcae81236d3223ee5ad810d1004dd11c28699ae3df22af991bbe5358d0",
       "bomscan": {
-        "wallSeconds": 52.997,
+        "wallSeconds": 46.219,
         "cataloger": "bomscan-engine",
-        "cgroupPeakBytes": 1670619136,
-        "sbomSha256": "e00cd05064d3db18e05235e3b8e2420bd35860d0f191b72499b7de86c0d7fdf0",
+        "cgroupPeakBytes": 1828458496,
+        "sbomSha256": "2e246d72acfed1a5cf9b5324dc68e969e4e4cad1e3220ba75b984ab7e1468fea",
         "packagesSha256": "8c6ff8c50f93189b8ebcab26b1958bed1def0fecdce9cbb7190af5e21a3806ba"
       },
       "dockerSyft": {
-        "wallSeconds": 76.635,
-        "buildSeconds": 74.891,
-        "syftSeconds": 1.744,
-        "cgroupPeakBytes": 2185994240,
-        "sbomSha256": "8b432b78aea6eaaf2817d13d5365fbacc8708caca8234e18866ee913e64e273e",
+        "wallSeconds": 67.726,
+        "buildSeconds": 66.103,
+        "syftSeconds": 1.623,
+        "cgroupPeakBytes": 1867653120,
+        "sbomSha256": "91531c2f6efb2ba983a787f0b8fbd7ea326dbb100fa42adb1b5d3cf7a98574c4",
         "packagesSha256": "8c6ff8c50f93189b8ebcab26b1958bed1def0fecdce9cbb7190af5e21a3806ba"
       },
       "packages": {
@@ -125,25 +119,19 @@
       },
       "dockerfileSha256": "849ab769c52b8cb926992519cda26bc72b57fd866da15e0b4912ed864b99d5d3",
       "bomscan": {
-        "wallSeconds": 189.923,
+        "wallSeconds": 150.399,
         "cataloger": "bomscan-engine",
-        "cgroupPeakBytes": 8160894976,
-        "sbomSha256": "cadfff610277a9f4a49b6a6893df7a37be57c6d163a9aac2b1a28c5e6a1ece1c",
+        "cgroupPeakBytes": 8422830080,
+        "sbomSha256": "025cfb4e45c1de159d5a426231f8eed5b32c8fa4b9794d6ace0ba51896e119be",
         "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36"
       },
       "dockerSyft": {
-        "wallSeconds": 197.562,
-        "buildSeconds": 183.748,
-        "syftSeconds": 13.814,
-        "cgroupPeakBytes": 7406977024,
-        "sbomSha256": "565b6e65368ff250901ce3200c0f06c61ae81f97b2e5520f8c99a2ebfeee0418",
-        "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36",
-        "timingOnlyRun": {
-          "wallSeconds": 280.419,
-          "buildSeconds": 264.387,
-          "syftSeconds": 16.032,
-          "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36"
-        }
+        "wallSeconds": 220.189,
+        "buildSeconds": 208.821,
+        "syftSeconds": 11.369,
+        "cgroupPeakBytes": 7577333760,
+        "sbomSha256": "c5d9e7a83b1164385aa4dbfaad3128bcde8ef50366b8c4746450b94337814f35",
+        "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36"
       },
       "packages": {
         "shared": 429,
