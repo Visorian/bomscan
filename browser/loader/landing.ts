@@ -1,6 +1,5 @@
 import catalog from '../../validation/public/catalog-comparison.json'
-import mailpit from '../../validation/public/mailpit.json'
-import umami from '../../validation/public/umami.json'
+import source from '../../validation/public/source-comparison.json'
 import { element, route } from './ui.ts'
 
 // Keep shared dashboard links and a suggested relay address without opening any connection.
@@ -88,28 +87,43 @@ function plot(cold: boolean): void {
   element('cold-detail', HTMLElement).hidden = !cold
   element('cold-results', HTMLElement).hidden = !cold
   const cases = cold
-    ? [mailpit, umami].map(({ fixture, fetch, build }) => ({
-        name: fixture.name === 'mailpit' ? 'Mailpit · Go' : 'Umami · Node.js',
-        times: [fetch.wallSeconds, build.wallSeconds] as const,
+    ? source.cases.map(({ name, bomscan, dockerSyft, packages }) => ({
+        name,
+        packages,
+        times: [bomscan.wallSeconds, dockerSyft.wallSeconds] as const,
       }))
     : catalog.cases.map((item) => ({
         name: item.name,
+        packages: null,
         times: [item.auto.medianMs, item.syft.medianMs] as const,
       }))
-  const labels = cold ? ['Scan image', 'Build + scan'] : ['Bomscan', 'Syft']
+  const labels = ['Bomscan', cold ? 'Docker + Syft' : 'Syft']
   const max = Math.max(...cases.flatMap((item) => item.times))
   charts.replaceChildren()
-  for (const { name, times } of cases) {
+  for (const { name, times, packages } of cases) {
     const chart = document.importNode(template.content, true)
     const speed = document.createElement('span')
-    speed.textContent = `${(times[1] / times[0]).toFixed(2)}× faster`
+    if (cold) {
+      const saved = Math.round(100 * (1 - times[0] / times[1]))
+      speed.textContent =
+        saved === 0 ? 'Within 1%' : `${Math.abs(saved)}% ${saved > 0 ? 'less' : 'more'} time`
+      speed.classList.toggle('neutral', saved <= 0)
+    } else {
+      speed.textContent = `${(times[1] / times[0]).toFixed(2)}× faster`
+    }
     chart.querySelector('h3')?.append(name, speed)
     const rows = chart.querySelectorAll('.bar')
     for (const [index, time] of times.entries()) {
       const row = rows.item(index)
       row.querySelector('span')?.append(labels[index] ?? '')
-      row.querySelector('b')?.append(cold ? `${time.toFixed(2)} s` : `${Math.round(time)} ms`)
+      row.querySelector('b')?.append(cold ? `${time.toFixed(1)} s` : `${Math.round(time)} ms`)
       row.querySelector('i')?.style.setProperty('--width', `${(100 * time) / max}%`)
+    }
+    if (packages !== null) {
+      const matches = document.createElement('small')
+      const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
+      matches.textContent = `${packages.shared} of ${total} package IDs matched`
+      chart.querySelector('.chart')?.append(matches)
     }
     charts.append(chart)
   }

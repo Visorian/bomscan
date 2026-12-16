@@ -511,7 +511,15 @@ h3 span {
   }
 }
 #cold-detail:not([hidden]) + #charts .bar {
-  grid-template-columns: 5.25rem 1fr 4.65rem;
+  grid-template-columns: 5.75rem 1fr 3.75rem;
+}
+.chart small {
+  display: block;
+  margin-top: 12px;
+}
+.chart small,
+h3 .neutral {
+  color: var(--subtle);
 }
 #benchmarks #cold-results {
   margin-top: 20px;

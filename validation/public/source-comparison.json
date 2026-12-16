@@ -1,0 +1,156 @@
+{
+  "schemaVersion": "bomscan.source-comparison/v1",
+  "date": "2026-12-16",
+  "platform": "linux/amd64",
+  "cpu": "AMD Ryzen AI 9 HX 370",
+  "cpus": 24,
+  "tools": {
+    "bomscan": {
+      "version": "0.5.0",
+      "revision": "c9bbefe7f0bd031085674139ce3e5576fac92296",
+      "sha256": "e93d944f42ca4ad9f4d7d49e4e10e7095ad2b3e9443dea631019383ddce27ed6"
+    },
+    "docker": "29.9.3",
+    "buildx": "0.38.1",
+    "syft": {
+      "version": "1.57.2",
+      "sha256": "412391dd2bc7f1ccf081835435c5b2af5dec3cd9560227ccbf147dfcabc8e6d9"
+    }
+  },
+  "method": {
+    "trials": 1,
+    "scope": "Measure wall time from command launch until the CycloneDX SBOM is written and the command exits. Both tools start with source and no application image. Include base image and dependency downloads. Exclude source checkout, Docker daemon startup and tool installation.",
+    "inputs": "Clone each release tag with --depth 1 and check its revision. For Mailpit, replace the FROM references listed in baseOverrides. For CoreDNS, replace Dockerfile and .dockerignore with the lines below, each ending in LF. Its upstream Dockerfile expects a prebuilt binary. The benchmark adds a Go build stage and keeps the distroless runtime. Pass the same --target and --build-arg options to both tools where listed.",
+    "environment": "Run one tool at a time on the same shared Linux host. Use a new Bomscan cache and a fresh rootless Docker daemon with empty storage for each project. Docker uses BuildKit, overlayfs and RootlessKit with slirp4netns. Bomscan uses host networking. Keep the host page cache between runs.",
+    "bomscan": "bomscan-engine build --platform linux/amd64 --cache CACHE --output OUT --syft .tools/syft [OPTIONS] SOURCE",
+    "dockerSyft": "docker build --network=host --no-cache --platform linux/amd64 --progress=plain -t bench:PROJECT [OPTIONS] SOURCE && SYFT_CHECK_FOR_APP_UPDATE=false syft scan docker:bench:PROJECT -o cyclonedx-json=OUT/sbom.cdx.json",
+    "memory": "Read cgroup v2 memory.peak for each run, including page cache. Use a fresh systemd group for Bomscan and its children, and a fresh slice for Docker, BuildKit workers and Syft together. The first CoreDNS and Umami Docker measurements missed worker memory. The chart uses the first complete run. The earlier timings appear under timingOnlyRun.",
+    "packages": "Compare unique CycloneDX component package URLs including the version when available. Count matches with no version separately in sharedWithoutVersion. Remove qualifiers and subpaths, then percent-decode. Exclude components without package URLs, including individual files. Hash the sorted UTF-8 package list with LF after each line.",
+    "limits": "The chart shows one complete run per tool and project. Network speed, unlocked dependencies and other work on the host can change the results. Only Docker produces a runnable image."
+  },
+  "cases": [
+    {
+      "name": "CoreDNS · Go",
+      "repository": "https://github.com/coredns/coredns",
+      "tag": "v1.15.0",
+      "revision": "a6fde3fe339c6ec848447e11cc9796be8c97b4e0",
+      "dockerfile": [
+        "FROM golang:1.27.3-alpine@sha256:fa3d596898d9f126af7c01d14ee7597bab3f39cccf392ef36b69fe77cd681f18 AS build",
+        "WORKDIR /src",
+        "COPY . .",
+        "RUN apk add --no-cache libcap-utils && \\",
+        "    CGO_ENABLED=0 go build -tags=grpcnotrace -ldflags=\"-s -w -X github.com/coredns/coredns/coremain.GitCommit=v1.15.0\" -o /coredns . && \\",
+        "    setcap cap_net_bind_service=+ep /coredns",
+        "",
+        "FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab",
+        "COPY --from=build /coredns /coredns",
+        "USER 65532:65532",
+        "WORKDIR /",
+        "EXPOSE 53 53/udp",
+        "ENTRYPOINT [\"/coredns\"]"
+      ],
+      "dockerignore": [".git"],
+      "dockerfileSha256": "1d275589440c56eb5f174aa03c284efe78d9015aef9ab6543d335a9943ccb9ea",
+      "bomscan": {
+        "wallSeconds": 34.684,
+        "cataloger": "bomscan-engine",
+        "cgroupPeakBytes": 1694535680,
+        "sbomSha256": "3918440065f3572e07c51b8de31397b1a518bc3fbe93ace07261fdd0db3150ec",
+        "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7"
+      },
+      "dockerSyft": {
+        "wallSeconds": 87.172,
+        "buildSeconds": 84.489,
+        "syftSeconds": 2.682,
+        "cgroupPeakBytes": 4713549824,
+        "sbomSha256": "f6441898cc8aa81f8af9c2880359cd5c60de5e56e1e083e8af71a33db25093f8",
+        "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7",
+        "timingOnlyRun": {
+          "wallSeconds": 111.221,
+          "buildSeconds": 108.066,
+          "syftSeconds": 3.155,
+          "packagesSha256": "4b655016553f01535676eea4dc30d720ec943a7c9d787f8afb3e292a5af164d7"
+        }
+      },
+      "packages": {
+        "shared": 202,
+        "sharedWithoutVersion": 1,
+        "bomscanOnly": [],
+        "syftOnly": []
+      }
+    },
+    {
+      "name": "Mailpit · Go",
+      "repository": "https://github.com/axllent/mailpit",
+      "tag": "v1.34.0",
+      "revision": "55a301791fed4c757850bf7afb9672a1dace30bb",
+      "buildArgs": {
+        "VERSION": "v1.34.0"
+      },
+      "baseOverrides": {
+        "golang:alpine": "golang:alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+        "alpine:latest": "alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+      },
+      "dockerfileSha256": "f39b2bbcae81236d3223ee5ad810d1004dd11c28699ae3df22af991bbe5358d0",
+      "bomscan": {
+        "wallSeconds": 52.997,
+        "cataloger": "bomscan-engine",
+        "cgroupPeakBytes": 1670619136,
+        "sbomSha256": "e00cd05064d3db18e05235e3b8e2420bd35860d0f191b72499b7de86c0d7fdf0",
+        "packagesSha256": "8c6ff8c50f93189b8ebcab26b1958bed1def0fecdce9cbb7190af5e21a3806ba"
+      },
+      "dockerSyft": {
+        "wallSeconds": 76.635,
+        "buildSeconds": 74.891,
+        "syftSeconds": 1.744,
+        "cgroupPeakBytes": 2185994240,
+        "sbomSha256": "8b432b78aea6eaaf2817d13d5365fbacc8708caca8234e18866ee913e64e273e",
+        "packagesSha256": "8c6ff8c50f93189b8ebcab26b1958bed1def0fecdce9cbb7190af5e21a3806ba"
+      },
+      "packages": {
+        "shared": 70,
+        "sharedWithoutVersion": 0,
+        "bomscanOnly": [],
+        "syftOnly": []
+      }
+    },
+    {
+      "name": "Umami · Node.js",
+      "repository": "https://github.com/umami-software/umami",
+      "tag": "v3.5.0",
+      "revision": "d3c62a805beda8643cb468924dda38617fb4c286",
+      "target": "runner",
+      "buildArgs": {
+        "NODE_IMAGE_VERSION": "22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
+      },
+      "dockerfileSha256": "849ab769c52b8cb926992519cda26bc72b57fd866da15e0b4912ed864b99d5d3",
+      "bomscan": {
+        "wallSeconds": 189.923,
+        "cataloger": "bomscan-engine",
+        "cgroupPeakBytes": 8160894976,
+        "sbomSha256": "cadfff610277a9f4a49b6a6893df7a37be57c6d163a9aac2b1a28c5e6a1ece1c",
+        "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36"
+      },
+      "dockerSyft": {
+        "wallSeconds": 197.562,
+        "buildSeconds": 183.748,
+        "syftSeconds": 13.814,
+        "cgroupPeakBytes": 7406977024,
+        "sbomSha256": "565b6e65368ff250901ce3200c0f06c61ae81f97b2e5520f8c99a2ebfeee0418",
+        "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36",
+        "timingOnlyRun": {
+          "wallSeconds": 280.419,
+          "buildSeconds": 264.387,
+          "syftSeconds": 16.032,
+          "packagesSha256": "58c233503c65a070730efe27a5bf639758432738a131ba22fb1d8cf981ca2f36"
+        }
+      },
+      "packages": {
+        "shared": 429,
+        "sharedWithoutVersion": 53,
+        "bomscanOnly": [],
+        "syftOnly": []
+      }
+    }
+  ]
+}
