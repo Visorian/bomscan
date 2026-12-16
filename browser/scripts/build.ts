@@ -365,12 +365,14 @@ await Promise.all(
   }),
 )
 await Promise.all(
-  ['catalog-comparison', 'mailpit', 'umami', 'coredns.cdx'].map(async (name) => {
-    await copyFile(
-      join(repository, 'validation', 'public', `${name}.json`),
-      join(out, `${name}.json`),
-    )
-  }),
+  ['catalog-comparison', 'source-comparison', 'mailpit', 'umami', 'coredns.cdx'].map(
+    async (name) => {
+      await copyFile(
+        join(repository, 'validation', 'public', `${name}.json`),
+        join(out, `${name}.json`),
+      )
+    },
+  ),
 )
 await place('licenses/NOTICE.md', notice)
 await Promise.all(

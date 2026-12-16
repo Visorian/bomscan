@@ -476,7 +476,7 @@ bun run --cwd browser build
 
 `browser/dist/` then holds a static site:
 
-- `index.html`, `landing.css` and `landing.js` show the scan simulation, benchmarks and install commands. The comparison charts use the [catalog timings](validation/public/catalog-comparison.json) and the [Mailpit](validation/public/mailpit.json) and [Umami](validation/public/umami.json) cold runs. All timings come from native Linux.
+- `index.html`, `landing.css` and `landing.js` show the scan simulation, benchmarks and install commands. The charts compare [Bomscan and Syft on local images](validation/public/catalog-comparison.json) and [Bomscan and Docker plus Syft starting from source](validation/public/source-comparison.json). Both comparisons run on Linux.
 - `demo.html` and `assets/` serve the Vue dashboard. Older `scan.html` links redirect to Findings. Only an image archive needs `archive.js`, `wasm_exec.js` and `catalog.wasm`.
 - `loader.js` and `sw.js` start the optional Linux engine. Download `bomscan-proxy.js` to run the network relay on your computer.
 - `unkernel.wasm` and `distros/<image>.erofs`: the kernel and the Debian image `engine-vm/pins.json` pins. The build checks the SDK's kernel and the release's `distros.json` entry and image against those SHA-256 values and fails on a mismatch. It keeps a checked download in `browser/.cache/`.

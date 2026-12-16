@@ -288,7 +288,7 @@
           <h2 id="bench-heading">Time to SBOM</h2>
           <div class="switch" role="group" aria-label="Benchmark">
             <button type="button" aria-pressed="true" id="catalog">Bomscan vs Syft</button>
-            <button type="button" aria-pressed="false" id="cold">Scan vs rebuild</button>
+            <button type="button" aria-pressed="false" id="cold">Dockerfile to SBOM</button>
           </div>
         </div>
         <p id="catalog-detail">
@@ -296,8 +296,9 @@
           <a href="./catalog-comparison.json">Raw results</a>
         </p>
         <p id="cold-detail" hidden>
-          Bomscan can scan a published image directly or rebuild it from the same source commit
-          before scanning. Both times include downloads and SBOM generation.
+          Both start with the same source, Dockerfile and empty caches. Docker builds an image for
+          Syft to scan. Bomscan reads the target filesystem directly. For CoreDNS, it gets the Go
+          dependencies without compiling the binary.
         </p>
         <div id="charts"></div>
         <template id="chart">
@@ -308,9 +309,9 @@
           </div>
         </template>
         <p id="cold-results" hidden>
-          One cold run per case on Linux with 24 CPUs. All package versions matched for
-          <a href="./mailpit.json">Mailpit</a>. Two npm versions differed for
-          <a href="./umami.json">Umami</a>.
+          One cold run per tool and project on Linux with 24 CPUs, including downloads. Both tools
+          use a custom CoreDNS Dockerfile because the upstream one expects a prebuilt binary.
+          <a href="./source-comparison.json">Method and raw results</a>
         </p>
       </section>
 
