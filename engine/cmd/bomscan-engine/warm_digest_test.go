@@ -73,11 +73,15 @@ func TestWarmSnapshotStackDigestReuseAndVerify(t *testing.T) {
 	}
 	_ = os.WriteFile(filepath.Join(ctxDir, "app", "node_modules", "warm-pkg", "package.json"), []byte(`{"name":"warm-pkg","version":"1.0.0","license":"MIT"}`+"\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(ctxDir, "data.txt"), []byte("v1\n"), 0o644)
+	js := "// ../node_modules/.bun/nested@1.2.3/node_modules/nested/index.js\nvar kept = true;\n"
+	if err := os.WriteFile(filepath.Join(ctxDir, "app", "main.js"), []byte(js), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	df := fmt.Sprintf(`FROM %s AS prep
 COPY data.txt /prep/data.txt
 
 FROM %s AS final
-COPY --from=prep /prep/data.txt /app/data.txt
+COPY --from=prep /prep /app
 COPY app /app
 `, base, base)
 	_ = os.WriteFile(filepath.Join(ctxDir, "Dockerfile"), []byte(df), 0o644)
@@ -90,6 +94,9 @@ COPY app /app
 	}
 	if coldR.SBOM.Cached {
 		t.Fatalf("cold build unexpectedly reported cached SBOM")
+	}
+	if !bytes.Contains(coldSBOM, []byte("pkg:npm/nested@1.2.3")) {
+		t.Fatal("cold SBOM omitted bundled JavaScript evidence")
 	}
 	if coldR.Build == nil || coldR.Build.PhaseSeconds["fingerprint"] <= 0 {
 		t.Fatalf("cold build missing fingerprint phase timing: %+v", coldR.Build)

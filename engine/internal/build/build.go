@@ -100,8 +100,8 @@ type Result struct {
 	PhaseSeconds     map[string]float64 `json:"phaseSeconds,omitempty"`
 }
 
-// Prepared holds a frozen, evidence-complete production rootfs ready for
-// fingerprinting and cataloging, or a verified warm reuse result when
+// Prepared holds a frozen production rootfs ready for fingerprinting
+// and cataloging, or a verified warm reuse result when
 // ReusedDigest is non-empty (in which case Root is empty and no final
 // evidence mount was created). Callers must call Close after cataloging
 // finishes to unmount any root and remove temporary workspace state.
@@ -621,8 +621,8 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	var finalRoot string
 	var extraDocs [][]byte
 	if options.NativeCatalog {
-		// Mount final root read-only directly; collect provenance and bundled JS
-		// evidence purely in memory without writing temporary SBOM files.
+		// Collect provenance before unmounting the other stages. Bundled JS
+		// evidence only needs the final root and can run alongside hashing.
 		finalRoot, err = e.mount(final, "")
 		if err != nil {
 			return nil, err
@@ -657,16 +657,6 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 		if unmountErr != nil {
 			return nil, unmountErr
 		}
-
-		started = time.Now()
-		bundleDoc, err := bundle.CollectDocument(ctx, finalRoot)
-		if err != nil {
-			return nil, fmt.Errorf("record bundled JavaScript packages: %w", err)
-		}
-		if len(bundleDoc) > 0 {
-			extraDocs = append(extraDocs, bundleDoc)
-		}
-		recordPhase("bundle", time.Since(started).Seconds())
 	} else {
 		upper := filepath.Join(e.workspace, "evidence")
 		if err := os.Mkdir(upper, 0755); err != nil {

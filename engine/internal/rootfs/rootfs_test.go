@@ -313,6 +313,88 @@ func TestCopyFollowsSourceSymlinks(t *testing.T) {
 	}
 }
 
+func TestCopyFromLayersSharedBase(t *testing.T) {
+	base, top, upper, want := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	for _, root := range []string{base, want} {
+		if err := os.Mkdir(filepath.Join(root, "app"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A previous COPY may already have linked a file to a visible base inode.
+	original := filepath.Join(base, "original")
+	if err := os.WriteFile(original, []byte("package"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(top, "deps"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"package", "alias"} {
+		if err := os.Link(original, filepath.Join(top, "deps", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("package", filepath.Join(top, "deps", "link")); err != nil {
+		t.Fatal(err)
+	}
+	sources := []string{"/deps"}
+	if err := Copy(t.Context(), top, want, sources, "/app/out", -1, -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyFromLayers(t.Context(), []string{top, base}, []string{base}, upper, sources, "/app/out", -1, -1, false); err != nil {
+		t.Fatal(err)
+	}
+	expected, err := Digest(t.Context(), want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Digest(t.Context(), upper); err != nil || got != expected {
+		t.Fatalf("copied tree digest = %v, %v, want %v", got, err, expected)
+	}
+	if err := os.WriteFile(filepath.Join(upper, "app/out/alias"), []byte("changed"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(upper, "app/out/link")); err != nil || string(data) != "changed" {
+		t.Fatalf("lost link within the copy: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(original); err != nil || string(data) != "package" {
+		t.Fatalf("copy altered the shared base: %q, %v", data, err)
+	}
+}
+
+func TestCopyFromLayersSharedBaseRequiresFreshTree(t *testing.T) {
+	for _, dir := range []string{"deps", "out"} {
+		t.Run(dir, func(t *testing.T) {
+			base, top := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(top, "deps"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(filepath.Join(base, dir), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, dir, "existing"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := CopyFromLayers(t.Context(), []string{top, base}, []string{base}, t.TempDir(), []string{"/deps"}, "/out", -1, -1, false)
+			if !errors.Is(err, ErrFallbackCopy) {
+				t.Fatalf("expected mounted copy when /%s has lower entries, got %v", dir, err)
+			}
+		})
+	}
+	t.Run("symlink parent", func(t *testing.T) {
+		base, top := t.TempDir(), t.TempDir()
+		if err := os.Mkdir(filepath.Join(top, "deps"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("/srv", filepath.Join(base, "app")); err != nil {
+			t.Fatal(err)
+		}
+		err := CopyFromLayers(t.Context(), []string{top, base}, []string{base}, t.TempDir(), []string{"/deps"}, "/app/out", -1, -1, false)
+		if !errors.Is(err, ErrFallbackCopy) {
+			t.Fatalf("expected mounted copy through destination symlink, got %v", err)
+		}
+	})
+}
+
 func TestCopyFromLayersRejectsLowerLayerSymlinkEscape(t *testing.T) {
 	hostSecretDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(hostSecretDir, "sub"), 0o755); err != nil {
@@ -353,7 +435,7 @@ func TestCopyFromLayersRejectsLowerLayerSymlinkEscape(t *testing.T) {
 		}
 	}
 
-	// Overlapping srcLayers and dstLayers must fall back so inodes are not shared across paths.
+	// A source layer already visible in the destination needs the mounted copy.
 	overlapUpper := t.TempDir()
 	if err := CopyFromLayers(context.Background(), []string{l0}, []string{l0}, overlapUpper, []string{"/app/sub"}, "/copy/", -1, -1, true); !errors.Is(err, ErrFallbackCopy) {
 		t.Fatalf("expected ErrFallbackCopy for overlapping layers, got %v", err)
