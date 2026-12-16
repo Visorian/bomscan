@@ -22,7 +22,7 @@ const {
 onScopeDispose(cancel)
 
 const targetName = ref('')
-const exampleTarget = 'reloader-example'
+const exampleTarget = 'coredns-example'
 const hasExample = computed(() => targets.value?.some((item) => item.name === exampleTarget))
 const fetchingExample = ref(false)
 const jsonFormats = '.json,application/json,application/vnd.cyclonedx+json'
@@ -129,13 +129,13 @@ async function example(): Promise<void> {
   }
   fetchingExample.value = true
   try {
-    const response = await fetch('./reloader.cdx.json')
+    const response = await fetch('./coredns.cdx.json')
     if (!response.ok) {
       throw new Error('Could not load the example SBOM.')
     }
     await submitImport({
       files: [],
-      uploads: [new File([await response.blob()], 'reloader.cdx.json')],
+      uploads: [new File([await response.blob()], 'coredns.cdx.json')],
       images: [],
       publicKeys: [],
       sbomReferences: [],
@@ -143,7 +143,7 @@ async function example(): Promise<void> {
       target: exampleTarget,
     })
   } catch {
-    error.value = 'Could not load the Reloader example SBOM. Try again.'
+    error.value = 'Could not load the CoreDNS example SBOM. Try again.'
   } finally {
     fetchingExample.value = false
   }
@@ -261,7 +261,7 @@ async function remove(name: string): Promise<void> {
             v-model="imagesText"
             rows="2"
             spellcheck="false"
-            placeholder="ghcr.io/stakater/reloader:v1.4.25"
+            placeholder="docker.io/coredns/coredns:1.15.0"
           />
           <span class="settings-help"
             >Enter one image per line with a tag or digest. Use <code>service=image</code> to name a
@@ -385,7 +385,7 @@ async function remove(name: string): Promise<void> {
             }}
           </button>
           <button v-if="direct && !hasExample" class="text-button" type="button" @click="example">
-            Scan Reloader example
+            Scan CoreDNS example
           </button>
         </div>
       </fieldset>

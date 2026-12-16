@@ -364,7 +364,7 @@ await Promise.all(
   }),
 )
 await Promise.all(
-  ['catalog-comparison', 'mailpit', 'umami', 'reloader.cdx'].map(async (name) => {
+  ['catalog-comparison', 'mailpit', 'umami', 'coredns.cdx'].map(async (name) => {
     await copyFile(
       join(repository, 'validation', 'public', `${name}.json`),
       join(out, `${name}.json`),

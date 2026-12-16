@@ -363,7 +363,7 @@ figcaption button[hidden],
   border-radius: 2px;
   background: #99a2b7;
 }
-.tally .high::before {
+.tally .go::before {
   background: #ffa970;
 }
 .summary table {
@@ -393,9 +393,6 @@ figcaption button[hidden],
 }
 .summary td:last-child {
   color: var(--green);
-}
-.summary td:last-child::before {
-  content: '→ ';
 }
 .progress {
   height: 2px;

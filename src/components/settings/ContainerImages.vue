@@ -18,7 +18,7 @@ const registries = computed(() => [
   { host: 'ghcr.io', label: 'GHCR' },
   ...(acrLoginServer ? [{ host: acrLoginServer, label: 'ACR' }] : []),
 ])
-const host = ref('ghcr.io')
+const host = ref('docker.io')
 const drafts = ref<Record<string, string>>({})
 const scanning = ref(false)
 const failure = ref('')
@@ -87,7 +87,7 @@ watch(
 )
 watch(registries, (available) => {
   if (!available.some((item) => item.host === host.value)) {
-    host.value = 'ghcr.io'
+    host.value = 'docker.io'
   }
 })
 watch([host, path], () => {

@@ -4,7 +4,7 @@ import { parseImportedTargetsResponse } from '../composables/use-imports.ts'
 import { imageReference, projectImage, releaseImages } from './project-images.ts'
 
 const digest = `sha256:${'a'.repeat(64)}`
-const [reloader, provisioner] = releaseImages
+const [coredns, provisioner, kyverno] = releaseImages
 
 function saved(name: string, references: string[], metadata: unknown, kind = 'oci') {
   return parseImportedTargetsResponse({
@@ -37,8 +37,8 @@ const scan = { platform: 'linux/amd64', verified: false, scanMissing: true }
 
 it('recognizes a release when the registry returns a digest and a canonical host', () => {
   for (const [project, registry] of [
-    [reloader, 'ghcr.io/stakater/reloader'],
-    [provisioner, 'index.docker.io/rancher/local-path-provisioner'],
+    [coredns, 'index.docker.io/coredns/coredns'],
+    [kyverno, 'ghcr.io/kyverno/kyverno'],
   ] as const) {
     const { target } = projectImage(project.image, [])
     const records = saved(target, [`${registry}@${digest}`], {
@@ -52,21 +52,21 @@ it('recognizes a release when the registry returns a digest and a canonical host
 })
 
 it('protects manual imports, verified images and other releases sharing the target name', () => {
-  const { target } = projectImage(reloader.image, [])
-  const metadata = { ...scan, requestedImage: reloader.image }
-  const images = [`ghcr.io/stakater/reloader@${digest}`]
+  const { target } = projectImage(coredns.image, [])
+  const metadata = { ...scan, requestedImage: coredns.image }
+  const images = [`index.docker.io/coredns/coredns@${digest}`]
   for (const records of [
     saved(target, images, null),
-    saved(target, images, { ...metadata, requestedImage: 'ghcr.io/stakater/reloader:v0.0.1' }),
+    saved(target, images, { ...metadata, requestedImage: 'docker.io/coredns/coredns:1.14.7' }),
     saved(target, images, { ...metadata, platform: 'linux/arm64' }),
     saved(target, images, { ...metadata, verified: true }),
     saved(target, images, { ...metadata, sbomRepo: 'registry.example/sboms' }),
-    saved(target, [reloader.image, provisioner.image], metadata),
+    saved(target, [coredns.image, provisioner.image], metadata),
     saved(target, images, metadata, 'local'),
   ]) {
-    expect(projectImage(reloader.image, records).conflict).toBe(true)
+    expect(projectImage(coredns.image, records).conflict).toBe(true)
   }
-  expect(projectImage(reloader.image, saved('other', images, metadata)).existing).toBeUndefined()
+  expect(projectImage(coredns.image, saved('other', images, metadata)).existing).toBeUndefined()
 })
 
 it('resolves tagged images, official Docker Hub shortcuts and digest pins under the selected registry', () => {
@@ -74,11 +74,11 @@ it('resolves tagged images, official Docker Hub shortcuts and digest pins under 
   expect(imageReference('docker.io', 'rancher/local-path-provisioner:v0.0.38')).toBe(
     provisioner.image,
   )
-  expect(imageReference('ghcr.io', 'stakater/reloader:v1.4.25')).toBe(reloader.image)
+  expect(imageReference('ghcr.io', 'kyverno/kyverno:v1.20.0')).toBe(kyverno.image)
   expect(imageReference('example.azurecr.io', `team/web/api@${digest}`)).toBe(
     `example.azurecr.io/team/web/api@${digest}`,
   )
-  expect(projectImage(reloader.image, []).target).toBe('stakater/reloader-v1.4.25')
+  expect(projectImage(coredns.image, []).target).toBe('coredns/coredns-1.15.0')
   expect(projectImage('ghcr.io/org/api:RC1', []).target).not.toBe(
     projectImage('docker.io/org/api:RC1', []).target,
   )

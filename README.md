@@ -35,7 +35,7 @@ Check the installed version and scan a published image. The engine reads the reg
 
 ```nu
 bomscan-engine version
-bomscan-engine sbom --image ghcr.io/stakater/reloader:v1.4.25 --scan-missing --output out/image
+bomscan-engine sbom --image docker.io/coredns/coredns:1.15.0 --scan-missing --output out/image
 ```
 
 The bundle is in `out/image/bomscan-sboms.json`. To generate `out/build/sbom.cdx.json` from a Dockerfile, run the following command at the root of a trusted project. It executes build steps and needs the [native Linux build environment](docs/engine.md#choosing-the-runtime). Use a new output directory for each run.
@@ -360,7 +360,7 @@ The tests compare recorded public images with their source lockfiles: `server/fi
 Choose **Open in browser** on a phone or desktop. The landing page simulates a scan. The **Findings** dashboard checks live OSV data and saves results in this browser. You can reopen **Findings**, **Inventory** and **Settings** without starting Linux.
 
 - In **Settings → Repositories**, add a public GitHub repository. In **Findings**, choose **Scan** beside its name. Bomscan reads the default branch and creates a CycloneDX SBOM from npm lockfiles (v2 and v3), pnpm lockfiles (v6 and v9), `bun.lock` and requirements in `go.mod`, including nested files. Open **Scan details** to check coverage and download the SBOM.
-- In **Settings → Images and SBOMs**, open CycloneDX, SPDX 2 or Bomscan SBOM JSON up to 32 MiB. To try it without a file, choose **Scan Reloader example**.
+- In **Settings → Images and SBOMs**, open CycloneDX, SPDX 2 or Bomscan SBOM JSON up to 32 MiB. To try it without a file, choose **Scan CoreDNS example**.
 - To check what shipped in an image, choose an uncompressed Docker save or OCI `.tar` archive containing a single Linux image. Only this scan loads the Go cataloger in a WebAssembly worker. It checks layer digests and reads slices of the selected file. It supports up to 256 layers and 2 GiB of expanded data. A phone may run out of memory with smaller images.
 
 Files stay on the device. Bomscan sends package names, ecosystems and versions to OSV. Public scans use GitHub's API to read the Git tree, supported lockfiles and up to six pnpm workspace manifests. The combined size limit is 16 MiB. For a higher API limit, enter a personal access token in **Settings → GitHub access**. Direct scans keep it in memory until you reload or close the tab.
@@ -424,11 +424,11 @@ Then open `http://localhost:8790/`. `serve` answers like a static host such as G
 
 Start the Linux engine and open **Settings → Repositories → Container images**. Choose **Docker Hub** or **GHCR**, enter an image with a tag or digest and select **Scan image**. Pasting a full reference selects its registry. Bomscan resolves the image for `linux/amd64`, checks for a published SBOM and catalogs the layers if none is available. It does not run the image or need a GitHub connection.
 
-The example menu lists these releases from the publishers' deployment manifests and charts.
+The example menu lists these images from the publishers' releases, deployment manifests and charts.
 
 | Upstream                                                                                                                                       | Component            | Release image                                       |
 | ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------- |
-| [Reloader](https://github.com/stakater/Reloader/blob/chart-v2.2.21/deployments/kubernetes/chart/reloader/values.yaml#L18-L21)                  | Controller           | `ghcr.io/stakater/reloader:v1.4.25`                 |
+| [CoreDNS](https://hub.docker.com/r/coredns/coredns)                                                                                            | DNS server           | `docker.io/coredns/coredns:1.15.0`                  |
 | [Rancher Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.38/deploy/local-path-storage.yaml#L87)            | Provisioner          | `docker.io/rancher/local-path-provisioner:v0.0.38`  |
 | [Kyverno](https://github.com/kyverno/kyverno/blob/v1.20.0/Makefile#L6-L23)                                                                     | Admission controller | `ghcr.io/kyverno/kyverno:v1.20.0`                   |
 | [KEDA](https://github.com/kedacore/charts/blob/v2.21.1/keda/values.yaml#L21-L42)                                                               | Operator             | `ghcr.io/kedacore/keda:2.21.1`                      |

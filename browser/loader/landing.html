@@ -96,7 +96,7 @@
             >
               <path d="m2 4 6 6-6 6m8-1h8" />
             </svg>
-            <span id="simulation">Scan simulation</span>
+            <span id="simulation">CoreDNS simulation</span>
             <span class="platform">linux/amd64</span>
             <button
               type="button"
@@ -135,14 +135,14 @@
             </button>
           </figcaption>
           <div class="readout">
-            <code class="ref"><span>ghcr.io/</span>stakater/reloader<span>:v1.4.25</span></code>
+            <code class="ref"><span>docker.io/</span>coredns/coredns<span>:1.15.0</span></code>
             <ol id="log">
-              <li>Resolve <span>790c567fb89e</span></li>
-              <li>Read 14 layers <span>15.1 MiB</span></li>
-              <li>Detect Debian <span>13.7</span></li>
-              <li>Index 6 Debian + 67 Go</li>
+              <li>Resolve <span>3429e3bbffb1</span></li>
+              <li>Read 13 layers <span>23.7 MiB</span></li>
+              <li>Detect Debian <span>12.15</span></li>
+              <li>Index 5 Debian packages</li>
+              <li>Index 197 Go packages</li>
               <li>Write CycloneDX <span>1.6</span></li>
-              <li>Match packages with OSV</li>
             </ol>
             <svg
               class="stack"
@@ -191,32 +191,32 @@
             </svg>
             <div class="summary">
               <div class="tally">
-                <strong>8 findings</strong>
-                <span class="high">1 high</span><span>7 unrated</span>
+                <strong>202 packages</strong>
+                <span class="go">197 Go</span><span>5 Debian</span>
               </div>
-              <table aria-label="Sample package fixes">
+              <table aria-label="Sample CoreDNS packages">
                 <thead>
                   <tr>
                     <th>Package</th>
-                    <th>Installed</th>
-                    <th>Fixed in</th>
+                    <th>Type</th>
+                    <th>Version</th>
                   </tr>
                 </thead>
                 <tbody>
                   <tr>
-                    <th title="github.com/go-openapi/swag/yamlutils">swag/yamlutils</th>
-                    <td>0.25.5</td>
-                    <td>0.27.1</td>
+                    <th title="github.com/miekg/dns">miekg/dns</th>
+                    <td>Go module</td>
+                    <td>v1.1.73</td>
                   </tr>
                   <tr>
                     <th>Go stdlib</th>
-                    <td>1.26.11</td>
-                    <td>1.26.12</td>
+                    <td>Go runtime</td>
+                    <td>go1.27.3</td>
                   </tr>
                   <tr>
-                    <th>golang.org/x/net</th>
-                    <td>0.62.0</td>
-                    <td>0.64.0</td>
+                    <th>netbase</th>
+                    <td>Debian</td>
+                    <td>6.4</td>
                   </tr>
                 </tbody>
               </table>
@@ -340,7 +340,7 @@
           <h3>Scan a container image</h3>
           <div class="command">
             <code
-              >bomscan-engine sbom <span>--image</span> ghcr.io/stakater/<wbr />reloader:v1.4.25
+              >bomscan-engine sbom <span>--image</span> docker.io/coredns/<wbr />coredns:1.15.0
               <span>--scan-missing</span> <span>--output out/image</span></code
             >
             <button type="button">Copy</button>
