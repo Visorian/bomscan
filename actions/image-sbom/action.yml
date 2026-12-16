@@ -66,6 +66,44 @@ inputs:
       repositories must pass a read-only token or pre-seed RUNNER_TOOL_CACHE.
     required: false
     default: ''
+  report:
+    description: >-
+      off, preview or complementary. preview compares existing scanner results for the bundle's
+      images with the repository's Dependabot alerts and writes a job summary and a local SARIF
+      file; complementary also uploads that SARIF to code scanning from a trusted default-branch
+      run. Both read Dependabot alerts with github.token. off, the default, runs nothing and needs
+      no permission.
+    required: false
+    default: 'off'
+  report-findings:
+    description: >-
+      Path of a bomscan.findings/v1 file holding the scanner results the caller already has for
+      this bundle's images. Required when report is not off. The action runs no scanner.
+    required: false
+    default: ''
+  report-evidence:
+    description: >-
+      Path of a bomscan.source-evidence/v1 file naming the manifest or build instruction line that
+      accounts for each shipped package at the build commit. Without it no result has a location,
+      so publication is withheld.
+    required: false
+    default: ''
+  report-services:
+    description: >-
+      JSON array of every service the report's scope covers. Required when report is not off. The
+      bundle and the scanner results must cover exactly these services.
+    required: false
+    default: ''
+  report-scope:
+    description: >-
+      Name of the scope, which keeps one code scanning category per repository and scope:
+      bomscan-images/<scope>/.
+    required: false
+    default: images
+  source-root:
+    description: Path of the caller repository's checkout, which must contain the build commit.
+    required: false
+    default: ${{ github.workspace }}
 
 outputs:
   path:
@@ -74,6 +112,28 @@ outputs:
   artifact-id:
     description: ID of the uploaded artifact (empty when upload is false).
     value: ${{ steps.upload.outputs.artifact-id }}
+  report-decision:
+    description: >-
+      would-publish, withheld, published, processing or rejected; empty when report is off.
+    value: ${{ steps.report.outputs.report-decision }}
+  report-complete:
+    description: true when the comparison ran over complete data.
+    value: ${{ steps.report.outputs.report-complete }}
+  report-reasons:
+    description: Comma-separated codes of the reasons publication is withheld.
+    value: ${{ steps.report.outputs.report-reasons }}
+  report-results:
+    description: Number of candidate results.
+    value: ${{ steps.report.outputs.report-results }}
+  report-path:
+    description: Path of the SARIF file; set only for a complete report within the result limit.
+    value: ${{ steps.report.outputs.report-path }}
+  report-details:
+    description: Path of a JSON file with every group, its outcome and the counts.
+    value: ${{ steps.report.outputs.report-details }}
+  sarif-id:
+    description: ID of the SARIF upload; set only when complementary mode uploaded.
+    value: ${{ steps.report.outputs.sarif-id }}
 
 runs:
   using: composite
@@ -105,3 +165,21 @@ runs:
         overwrite: true
         retention-days: ${{ inputs.retention-days }}
         if-no-files-found: error
+
+    # Runs after the artifact upload, so a report never changes or delays the bundle. Its token is
+    # the workflow token for the caller's repository, separate from the engine download token.
+    - name: Report findings missing from Dependabot
+      id: report
+      if: ${{ inputs.report != 'off' }}
+      shell: bash
+      env:
+        REPORT: ${{ inputs.report }}
+        BUNDLE: ${{ steps.sboms.outputs.path }}
+        REPORT_FINDINGS: ${{ inputs.report-findings }}
+        REPORT_EVIDENCE: ${{ inputs.report-evidence }}
+        REPORT_SERVICES: ${{ inputs.report-services }}
+        REPORT_SCOPE: ${{ inputs.report-scope }}
+        SOURCE_ROOT: ${{ inputs.source-root }}
+        BUILD_SHA: ${{ inputs.build-sha }}
+        REPORT_TOKEN: ${{ github.token }}
+      run: bash "${GITHUB_ACTION_PATH}/report.sh"
