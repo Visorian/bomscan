@@ -130,7 +130,8 @@
             </a>
           </div>
           <p class="note">
-            Scan public lockfiles, SBOMs and image archives directly in your browser.
+            Scan public lockfiles, SBOMs and image archives here or
+            <a href="#bun">run the dashboard locally</a>.
             <a class="launch" href="./demo.html#settings-computed">Connect Tailscale or a relay</a>
             for Dockerfile builds and registry pulls.
           </p>
@@ -324,6 +325,10 @@
           </div>
         </div>
         <div id="cli">
+          <p>
+            The CLI runs in your terminal. For the web interface,
+            <a href="#bun">start the dashboard with Bun or Docker</a>.
+          </p>
           <div class="downloads" role="group" aria-label="Download the CLI">
             <a
               class="button primary"
@@ -416,7 +421,11 @@
           </p>
         </div>
         <div id="bun" hidden>
-          <p>Download the prebuilt dashboard and matching engine. The local server runs on Bun.</p>
+          <p>
+            Download the dashboard and matching CLI. Choose Bun or Docker below, then open
+            <code>http://127.0.0.1:3000</code>. The server stores its data separately from the
+            <a class="launch" href="./demo.html#findings">browser demo</a>.
+          </p>
           <div class="downloads">
             <a class="button primary" href="./app/linux-amd64/bomscan-dashboard.tar.gz" download
               >Linux x64</a
@@ -430,51 +439,154 @@
               <a href="./app/linux-arm64/SHA256SUMS" download>ARM64</a>
             </span>
           </div>
-          <p>In your downloads folder, unpack the dashboard into a new directory.</p>
-          <div class="command">
-            <code
-              >mkdir bomscan &amp;&amp; tar -xzf bomscan-dashboard.tar.gz -C bomscan &amp;&amp; cd
-              bomscan</code
-            >
-            <button type="button">Copy</button>
+          <details>
+            <summary>Download and verify from the terminal</summary>
+            <p>Run the command for your architecture in an empty directory.</p>
+            <div class="command workflow">
+              <pre><code># Linux x64
+curl -fsSLO 'https://visorian.github.io/bomscan/app/linux-amd64/{bomscan-dashboard.tar.gz,SHA256SUMS}'
+sha256sum --check SHA256SUMS</code></pre>
+              <button type="button" aria-label="Copy Linux x64 download">Copy</button>
+            </div>
+            <div class="command workflow">
+              <pre><code># Linux ARM64
+curl -fsSLO 'https://visorian.github.io/bomscan/app/linux-arm64/{bomscan-dashboard.tar.gz,SHA256SUMS}'
+sha256sum --check SHA256SUMS</code></pre>
+              <button type="button" aria-label="Copy Linux ARM64 download">Copy</button>
+            </div>
+          </details>
+          <h3>Run locally with Bun</h3>
+          <p>From the directory containing the archive, use Bun 1.4.5 on Linux.</p>
+          <div class="command workflow">
+            <pre><code>mkdir bomscan
+tar -xzf bomscan-dashboard.tar.gz -C bomscan
+cd bomscan
+chmod +x engine/bin/bomscan-engine
+bun install --production --frozen-lockfile --ignore-scripts
+bun run start</code></pre>
+            <button type="button" aria-label="Copy local dashboard commands">Copy</button>
           </div>
           <p>
-            Install runtime dependencies and start the server. Open
-            <code>http://127.0.0.1:3000</code>.
+            Data stays in <code>bomscan/.data</code>. To restart, run <code>bun run start</code> in
+            <code>bomscan</code>.
+          </p>
+          <h3>Run in Docker on Linux</h3>
+          <p>
+            Run this from the directory containing the archive. Docker supplies Bun and stores data
+            in the <code>bomscan-data</code> volume. Host networking lets you reach the server on
+            the host's loopback address.
           </p>
           <div class="command">
             <code
-              >chmod +x engine/bin/bomscan-engine &amp;&amp; bun install --production
-              --frozen-lockfile --ignore-scripts &amp;&amp; bun run start</code
+              >docker run --rm --network host -v ./bomscan-dashboard.tar.gz:/bundle.tgz:ro -v
+              bomscan-data:/app/.data -w /app oven/bun:1.4.5 sh -c 'tar -xzf /bundle.tgz &amp;&amp;
+              chmod +x engine/bin/bomscan-engine &amp;&amp; bun install --production
+              --frozen-lockfile --ignore-scripts &amp;&amp; exec bun run start'</code
             >
-            <button type="button">Copy</button>
+            <button type="button" aria-label="Copy Docker dashboard command">Copy</button>
           </div>
+          <details>
+            <summary>Serve the browser demo from a checkout</summary>
+            <p>
+              To run the same static site with browser storage, build it from the repository root
+              with Bun and Go 1.27.4 or newer. Open
+              <code>http://localhost:8790/<wbr />demo.html#findings</code>.
+            </p>
+            <div class="command workflow">
+              <pre><code>bun install --frozen-lockfile
+bun install --cwd browser --frozen-lockfile
+bun run --cwd browser build
+bun run --cwd browser serve</code></pre>
+              <button type="button" aria-label="Copy browser demo commands">Copy</button>
+            </div>
+            <p>
+              To serve the same build with Docker on Linux, replace the last command with this one.
+            </p>
+            <div class="command">
+              <code
+                >docker run --rm --network host -v ./browser:/site:ro oven/bun:1.4.5 bun
+                /site/scripts/serve.ts</code
+              >
+              <button type="button" aria-label="Copy Docker browser demo command">Copy</button>
+            </div>
+          </details>
         </div>
         <div id="action" hidden>
+          <h3>Publish an image SBOM</h3>
           <p>
-            Allow your repository to use the internal Bomscan action. For engine downloads, save a
-            token with <code>Contents: read</code> on <code>Visorian/bomscan</code> as the Actions
-            secret <code>BOMSCAN_READ_TOKEN</code>.
-          </p>
-          <p>
-            In your Linux job, sign in to the registry and push the image with a step that has
-            <code>id: build</code> and a <code>digest</code> output. Add this step next, replacing
-            <code>ghcr.io/my-org/api</code> with your image name without a tag.
+            In a Linux job, sign in to your registry and push the image in a step with
+            <code>id: build</code> and a <code>digest</code> output. Replace
+            <code>ghcr.io/my-org/api</code> with your image name. Use this step to upload
+            <code>bomscan-sboms.json</code> as an artifact.
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM
-  uses: Visorian/bomscan/actions/image-sbom@ca9f17331c38fb1398431f2b43b6c30e147d77d9 # engine v0.5.0
+  uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523
   with:
-    token: ${{ secrets.BOMSCAN_READ_TOKEN }}
     images: &gt;-
       [{"service": "api",
         "reference": "ghcr.io/my-org/api@${{ steps.build.outputs.digest }}"}]</code></pre>
-            <button type="button">Copy</button>
+            <button type="button" aria-label="Copy image SBOM step">Copy</button>
+          </div>
+          <h3>Report SARIF to GitHub code scanning</h3>
+          <p>
+            Bomscan compares existing findings with Dependabot alerts. Check out the build commit,
+            use Git and Node.js 24 or newer, and prepare
+            <a
+              href="https://github.com/Visorian/bomscan/blob/main/docs/findings-report.md#scanner-results"
+              >findings and source evidence</a
+            >
+            for the same image digest before this step.
+          </p>
+          <p>
+            Merge these settings into a dedicated publishing job. Keep any permissions your registry
+            needs. Enable Dependabot alerts and GitHub code scanning.
+          </p>
+          <div class="command workflow">
+            <pre><code>if: &gt;-
+  github.event_name == 'push' &amp;&amp;
+  github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+permissions:
+  contents: read
+  actions: read
+  vulnerability-alerts: read
+  security-events: write
+concurrency:
+  group: bomscan-report-${{ github.repository }}-production
+  cancel-in-progress: false</code></pre>
+            <button type="button" aria-label="Copy SARIF job settings">Copy</button>
           </div>
           <p>
-            The action uploads <code>bomscan-sboms.json</code> as a workflow artifact.
-            <a href="https://github.com/Visorian/bomscan#the-image-sbom-action"
-              >See all action inputs</a
+            Replace the SBOM step above with this one. List every service in the scope. To review
+            the job summary before uploading SARIF, start with
+            <a
+              href="https://github.com/Visorian/bomscan/blob/main/docs/findings-report.md#a-safe-first-run"
+              >a read-only preview</a
+            >
+            using <code>report: preview</code>.
+          </p>
+          <div class="command workflow">
+            <pre><code>- name: Publish image SBOM and SARIF
+  uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523
+  with:
+    images: &gt;-
+      [{"service": "api",
+        "reference": "ghcr.io/my-org/api@${{ steps.build.outputs.digest }}"}]
+    report: complementary
+    report-findings: ${{ runner.temp }}/findings.json
+    report-evidence: ${{ runner.temp }}/evidence.json
+    report-services: '["api"]'
+    report-scope: production</code></pre>
+            <button type="button" aria-label="Copy image SBOM and SARIF step">Copy</button>
+          </div>
+          <p>
+            Bomscan uploads eligible reports only at the head of the default branch. See the
+            <a
+              href="https://github.com/Visorian/bomscan/blob/main/docs/findings-report.md#publication"
+              >publication rules</a
+            >
+            and
+            <a href="https://github.com/Visorian/bomscan#the-image-sbom-action">all action inputs</a
             >.
           </p>
         </div>

@@ -4,7 +4,7 @@ Finds known vulnerabilities in GitHub projects from their lockfiles and the SBOM
 
 The implementation plan lives in this repository's GitHub Issues.
 
-Run the [dashboard in your browser](#in-the-browser) or start the local server. Findings groups vulnerabilities by package and shows which upgrades fix them. Inventory compares the packages in an image with its repository's lockfiles. Open Settings to add repositories, import images and configure Dockerfile builds.
+Run the [dashboard in your browser](#in-the-browser) or [start the local server](#start-the-prebuilt-dashboard). Findings groups vulnerabilities by package and shows which upgrades fix them. Inventory compares the packages in an image with its repository's lockfiles. Open Settings to add repositories, import images and configure Dockerfile builds.
 
 ## Install the CLI
 
@@ -50,6 +50,42 @@ bomscan-engine build --file Dockerfile --output out/build .
 - Node 24.23.0 or newer for the checks: the lint configs load through Node type stripping, and Vitest runs on Node.
 
 ## Run
+
+### Start the prebuilt dashboard
+
+The [Dashboard tab](https://visorian.github.io/bomscan/#bun) has the Linux downloads. The archive includes the local server, built web interface and matching engine. The standalone `bomscan-engine` CLI has no web server.
+
+In an empty directory on Linux x64, download and verify the archive. For ARM64 replace `linux-amd64` with `linux-arm64`.
+
+```nu
+curl -fsSLO 'https://visorian.github.io/bomscan/app/linux-amd64/{bomscan-dashboard.tar.gz,SHA256SUMS}'
+sha256sum --check SHA256SUMS
+```
+
+Choose one of the following options, then open `http://127.0.0.1:3000`. The server keeps its own data. To run the same browser-based demo locally, [serve the static site](#build-and-run-it-locally).
+
+#### With Bun
+
+```nu
+mkdir bomscan
+tar -xzf bomscan-dashboard.tar.gz -C bomscan
+cd bomscan
+chmod +x engine/bin/bomscan-engine
+bun install --production --frozen-lockfile --ignore-scripts
+bun run start
+```
+
+Run `bun run start` again from the extracted directory to reopen the same database.
+
+#### With Docker on Linux
+
+Run this in the directory containing the archive. The container shares the host network because the server listens only on loopback. Docker keeps the database and settings in the `bomscan-data` volume after the container stops.
+
+```nu
+docker run --rm --network host -v ./bomscan-dashboard.tar.gz:/bundle.tgz:ro -v bomscan-data:/app/.data -w /app oven/bun:1.4.5 sh -c 'tar -xzf /bundle.tgz && chmod +x engine/bin/bomscan-engine && bun install --production --frozen-lockfile --ignore-scripts && exec bun run start'
+```
+
+### From a source checkout
 
 ```nu
 bun install --frozen-lockfile
@@ -153,29 +189,65 @@ The tests replay GitHub responses recorded from the real API in `server/fixtures
     public-keys: ${{ vars.COSIGN_PUBLIC_KEYS }}
 ```
 
-| Input                  | Default                        | Meaning                                                                                                                                                                                                                                                                           |
-| ---------------------- | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `images`               | required                       | JSON array of the build's images, each with a `service` name and a `reference` pinned by digest. An entry may set `"sbom": "attested"` or `"generated"`.                                                                                                                          |
-| `public-keys`          | empty                          | PEM public keys, one or more, that verify the images' cosign CycloneDX attestations. When set, images default to `attested`; when empty, to `generated`.                                                                                                                          |
-| `insecure-ignore-tlog` | `false`                        | `true` accepts attestations that were never uploaded to the Rekor transparency log, such as those made with `cosign attest --tlog-upload=false`.                                                                                                                                  |
-| `build-sha`            | the pull request head or `sha` | The commit the images were built from.                                                                                                                                                                                                                                            |
-| `run-id`, `run-url`    | the current run                | The workflow run that built the images.                                                                                                                                                                                                                                           |
-| `retention-days`       | `30`                           | How long GitHub keeps the artifact.                                                                                                                                                                                                                                               |
-| `upload`               | `true`                         | Whether to upload `bomscan-sboms.json` as an unarchived workflow artifact. Set `false` to consume the `path` output directly without uploading.                                                                                                                                   |
-| `normalize`            | `true`                         | Whether to normalize each CycloneDX SBOM through `osv-sbom.jq`. Set `false` to preserve raw CycloneDX documents (e.g. for OCI archives).                                                                                                                                          |
-| `token`                | `github.token` on `github.com` | Token with `contents: read` on `Visorian/bomscan` to download the pinned `bomscan-engine` release archive from an internal/private repository. The default only covers `Visorian/bomscan` itself; other repositories must pass a read-only token or pre-seed `RUNNER_TOOL_CACHE`. |
-| `report`               | `off`                          | `preview` or `complementary` compares scanner results you already have for the bundle's images with the repository's Dependabot alerts, as [docs/findings-report.md](docs/findings-report.md) describes. `off` adds no step and no permission.                                    |
-| `report-findings`      | empty                          | Path of the `bomscan.findings/v1` scanner results for this bundle. Required when `report` is on.                                                                                                                                                                                  |
-| `report-evidence`      | empty                          | Path of the `bomscan.source-evidence/v1` file that names the source line of each shipped package.                                                                                                                                                                                 |
-| `report-services`      | empty                          | JSON array of every service of the report's scope. Required when `report` is on.                                                                                                                                                                                                  |
-| `report-scope`         | `images`                       | The scope's name, which keeps one code scanning category per repository and scope.                                                                                                                                                                                                |
-| `source-root`          | `github.workspace`             | The caller's checkout, which must contain the build commit.                                                                                                                                                                                                                       |
+| Input                  | Default                        | Meaning                                                                                                                                                                                                                                        |
+| ---------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `images`               | required                       | JSON array of the build's images, each with a `service` name and a `reference` pinned by digest. An entry may set `"sbom": "attested"` or `"generated"`.                                                                                       |
+| `public-keys`          | empty                          | PEM public keys, one or more, that verify the images' cosign CycloneDX attestations. When set, images default to `attested`; when empty, to `generated`.                                                                                       |
+| `insecure-ignore-tlog` | `false`                        | `true` accepts attestations that were never uploaded to the Rekor transparency log, such as those made with `cosign attest --tlog-upload=false`.                                                                                               |
+| `build-sha`            | the pull request head or `sha` | The commit the images were built from.                                                                                                                                                                                                         |
+| `run-id`, `run-url`    | the current run                | The workflow run that built the images.                                                                                                                                                                                                        |
+| `retention-days`       | `30`                           | How long GitHub keeps the artifact.                                                                                                                                                                                                            |
+| `upload`               | `true`                         | Whether to upload `bomscan-sboms.json` as an unarchived workflow artifact. Set `false` to consume the `path` output directly without uploading.                                                                                                |
+| `normalize`            | `true`                         | Whether to normalize each CycloneDX SBOM through `osv-sbom.jq`. Set `false` to preserve raw CycloneDX documents (e.g. for OCI archives).                                                                                                       |
+| `token`                | `github.token` on `github.com` | Optional token for the engine download. The public release needs no separate secret. The reporting step always uses the caller's `github.token`.                                                                                               |
+| `report`               | `off`                          | `preview` or `complementary` compares scanner results you already have for the bundle's images with the repository's Dependabot alerts, as [docs/findings-report.md](docs/findings-report.md) describes. `off` adds no step and no permission. |
+| `report-findings`      | empty                          | Path of the `bomscan.findings/v1` scanner results for this bundle. Required when `report` is on.                                                                                                                                               |
+| `report-evidence`      | empty                          | Path of the `bomscan.source-evidence/v1` file that names the source line of each shipped package.                                                                                                                                              |
+| `report-services`      | empty                          | JSON array of every service of the report's scope. Required when `report` is on.                                                                                                                                                               |
+| `report-scope`         | `images`                       | The scope's name, which keeps one code scanning category per repository and scope.                                                                                                                                                             |
+| `source-root`          | `github.workspace`             | The caller's checkout, which must contain the build commit.                                                                                                                                                                                    |
 
 For an attested image the action verifies the CycloneDX attestation against each key in turn with cosign 3.1.6 and takes the one predicate it finds; an image no key verifies fails the job. For a generated image it runs `bomscan-engine` 0.5.0 (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. Set `syft-fallback: false` to fail on those images without downloading Syft or publishing an incomplete bundle. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux X64 and ARM64 runners. Unless `normalize` is set to `false`, each SBOM then passes through `osv-sbom.jq`, which prepares it for OSV-Scanner: Debian packages take their source package name and version and their major release in the purl distro, and Go's standard library loses the `go` version prefix. The action outputs `path`, the file on the runner, and `artifact-id` (empty when `upload` is `false`).
 
 With `report` set, a last step runs after the artifact upload. It reads the caller's scanner results for the bundle, every Dependabot alert of the repository with `github.token`, and the caller's source evidence at the build commit. It writes a job summary and, for a complete report of at most 20 results, a SARIF 2.1.0 file. In `complementary` mode a trusted run at the head of the default branch uploads that file to code scanning. The action runs no scanner. [docs/findings-report.md](docs/findings-report.md) documents the input contracts, permissions, runner requirements, decisions and a worked example.
 
 `.github/workflows/image-artifacts.yml` runs the action on pinned public images in both modes: `docker:28-cli` generated with `bomscan-engine`, and BellSoft's `hardened-base`, verified with the key BellSoft publishes.
+
+#### Publish SARIF to GitHub code scanning
+
+Use this variant in a Linux job that already checks out the build commit, pushes an image in a step with `id: build` and prepares [findings and source evidence](docs/findings-report.md#scanner-results) for that digest. The runner needs Git and Node.js 24 or newer. Replace the image name and list every service in the scope.
+
+Merge these settings into a dedicated publishing job. Keep the permissions needed to push your image. Enable Dependabot alerts and GitHub code scanning.
+
+```yaml
+if: >-
+  github.event_name == 'push' &&
+  github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+permissions:
+  contents: read
+  actions: read
+  vulnerability-alerts: read
+  security-events: write
+concurrency:
+  group: bomscan-report-${{ github.repository }}-production
+  cancel-in-progress: false
+```
+
+Replace the SBOM step with the following step. Try [a read-only preview](docs/findings-report.md#a-safe-first-run) first with `report: preview`. With `report: complementary`, the action uploads eligible SARIF reports itself.
+
+```yaml
+- name: Publish image SBOM and SARIF
+  uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523
+  with:
+    images: >-
+      [{"service": "api",
+        "reference": "ghcr.io/my-org/api@${{ steps.build.outputs.digest }}"}]
+    report: complementary
+    report-findings: ${{ runner.temp }}/findings.json
+    report-evidence: ${{ runner.temp }}/evidence.json
+    report-services: '["api"]'
+    report-scope: production
+```
 
 ### Artifact contract
 
@@ -418,7 +490,13 @@ bun run --cwd browser serve
 bun run --cwd browser proxy
 ```
 
-Then open `http://localhost:8790/`. `serve` answers like a static host such as GitHub Pages: no isolation headers, single byte ranges with `206` and `Content-Range`, a stable `ETag`, and `If-None-Match` and `If-Range`. `--port` moves it; the proxy's `--origin` must then name the new origin.
+Open `http://localhost:8790/demo.html#findings` for the dashboard or `http://localhost:8790/` for the landing page. To serve the built demo with Docker on Linux, replace the serve command with this one from the repository root.
+
+```nu
+docker run --rm --network host -v ./browser:/site:ro oven/bun:1.4.5 bun /site/scripts/serve.ts
+```
+
+`serve` answers like a static host such as GitHub Pages: no isolation headers, single byte ranges with `206` and `Content-Range`, a stable `ETag`, and `If-None-Match` and `If-Range`. `--port` moves it; the proxy's `--origin` must then name the new origin.
 
 ### Scan a container image
 
