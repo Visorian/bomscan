@@ -1,0 +1,123 @@
+{
+  "schemaVersion": "bomscan.public-comparison/v1",
+  "generatedAt": "2026-11-17T09:10:22Z",
+  "fixture": {
+    "name": "umami",
+    "repository": "https://github.com/umami-software/umami",
+    "tag": "v3.5.0",
+    "revision": "d3c62a805beda8643cb468924dda38617fb4c286",
+    "dockerfile": "Dockerfile",
+    "target": "runner",
+    "platform": "linux/amd64",
+    "buildArgs": {
+      "NODE_IMAGE_VERSION": "22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
+    },
+    "image": "ghcr.io/umami-software/umami@sha256:b64f40400d77bcadd39cf5c62a1e368c99524ca442024f96e1133355a19a5dbc",
+    "provenanceMaterials": [
+      "sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
+    ]
+  },
+  "input": {
+    "originalDockerfileSHA256": "849ab769c52b8cb926992519cda26bc72b57fd866da15e0b4912ed864b99d5d3",
+    "validatedDockerfileSHA256": "849ab769c52b8cb926992519cda26bc72b57fd866da15e0b4912ed864b99d5d3"
+  },
+  "provenance": {
+    "attestationManifest": "sha256:1a16980c3285c0386824b9e6074e61a73456d35a10faa78962c59d0939e70a20",
+    "buildArgs": {},
+    "platformManifest": "sha256:27775432b252a187bd1e39c2e4e5e686ca71742f5fa08943ee2d18a1850ffc59",
+    "resolvedDependencies": [
+      "pkg:docker/node@22.23.4-alpine?platform=linux%2Famd64@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
+    ],
+    "revision": "d3c62a805beda8643cb468924dda38617fb4c286",
+    "source": "https://github.com/umami-software/umami"
+  },
+  "tools": {
+    "comparerGo": "go1.26.9",
+    "engineSHA256": "64a9a5d26153a9e21a3937cec4051c807205a6ae3f6e255d3b4b0659afd2a368",
+    "kernel": "7.2.8",
+    "syftSHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098"
+  },
+  "build": {
+    "exitCode": 0,
+    "wallSeconds": 151.577818445,
+    "maxProcessRSSBytes": 3109502976,
+    "cgroupPeakBytes": 11067822080,
+    "subject": "sha256:e9e2a59a7039f414fe4b4fa45138141c5cb788468fb62455113e64625a3442e0",
+    "sbomSHA256": "d6134d1a0c510a1b6e9b99145c20eb54793a84d318d50fba3f7e483dcd3274ae",
+    "components": 433
+  },
+  "fetch": {
+    "exitCode": 0,
+    "wallSeconds": 32.336576435,
+    "maxProcessRSSBytes": 677421056,
+    "cgroupPeakBytes": 2279903232,
+    "subject": "sha256:27775432b252a187bd1e39c2e4e5e686ca71742f5fa08943ee2d18a1850ffc59",
+    "sbomSHA256": "f0e4f40b0f1aed26ebce9715d991ce48f25af37120b00c12f4e5f39eef36ac48",
+    "components": 433
+  },
+  "totals": {
+    "buildPackages": 430,
+    "fetchPackages": 429,
+    "shared": 428,
+    "missing": 0,
+    "extra": 0,
+    "versionMismatched": 2
+  },
+  "ecosystems": {
+    "apk": {
+      "buildPackages": 31,
+      "fetchPackages": 31,
+      "shared": 31,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    },
+    "generic": {
+      "buildPackages": 1,
+      "fetchPackages": 1,
+      "shared": 1,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    },
+    "no-purl": {
+      "buildPackages": 1,
+      "fetchPackages": 1,
+      "shared": 1,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    },
+    "npm": {
+      "buildPackages": 397,
+      "fetchPackages": 396,
+      "shared": 395,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 2,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": [
+        {
+          "package": "graceful-fs",
+          "build": ["4.2.11", "4.2.12"],
+          "fetch": ["4.2.11"]
+        },
+        {
+          "package": "sql-escaper",
+          "build": ["1.7.0"],
+          "fetch": ["1.5.2"]
+        }
+      ]
+    }
+  }
+}

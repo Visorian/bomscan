@@ -1,0 +1,2 @@
+# Downloaded release artifacts, kept between builds after their checksums passed.
+.cache/

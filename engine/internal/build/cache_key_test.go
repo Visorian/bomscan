@@ -1,0 +1,88 @@
+package build
+
+import (
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"github.com/Visorian/bomscan/engine/internal/recipe"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/moby/buildkit/frontend/dockerfile/shell"
+)
+
+// TestCacheKeysStayStable pins the base key and the snapshot keys of fixed
+// inputs to the values the engine computed before its cache-key markers moved
+// into one constant block. A change to these values invalidates every existing
+// engine cache, so update them only together with a deliberate marker bump.
+func TestCacheKeysStayStable(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader(`FROM scratch AS builder
+FROM scratch AS production
+ARG VERSION=1
+ENV MODE=release
+COPY --from=builder --chown=10001 /out /app
+USER app
+COPY --from=builder --chown=nobody /out/a /a
+COPY --from=builder --chown=nobody /out/b /b
+RUN make install
+RUN go build ./...
+RUN make check
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{
+		options: Options{
+			Cache:    t.TempDir(),
+			Platform: v1.Platform{OS: "linux", Architecture: "amd64"},
+		},
+		recipe:        parsed,
+		warmCheckOnly: true,
+		global:        map[string]string{},
+		states:        make([]state, len(parsed.Stages)),
+		log:           &syncWriter{w: io.Discard},
+	}
+
+	base, _, _, err := e.resolveExternalBaseUncached(t.Context(), "scratch")
+	if !errors.Is(err, errWarmMiss) {
+		t.Fatalf("resolve scratch base in an empty cache: %v", err)
+	}
+	if want := "a4dcd5d7ee4b00846b8378dab5c051e4a0b2de9040e9b6ea40b07778cd152f66"; base.Key != want {
+		t.Errorf("base key = %s, want %s", base.Key, want)
+	}
+	e.states[0] = base
+
+	commands := parsed.Stages[1].Commands
+	lex := shell.NewLex(parsed.EscapeToken)
+	s := clone(base)
+	steps := []struct {
+		name                 string
+		trailingCopy, goStub bool
+		noShims              bool
+		want                 string
+	}{
+		{name: "ARG", want: "cd774105f03ced91bed54c531507d82726e72f1bdfee79dec5d5fc0e485f52ae"},
+		{name: "ENV", want: "06b7548dff5ee994b25a3f09ab223edd84b00d2d299199fe4f87bf10c166243d"},
+		{name: "COPY --chown without group", want: "fdc8b43ad15c39c665a0c9b63473700f8f738b84a18d63802e63280ceba77f92"},
+		{name: "USER without group", want: "9224288d7dd6e00c217d52608037f54c8aff69908b204fa90fd2c33fb82e255d"},
+		{name: "COPY --chown with primary group", want: "6ae84d6c18480be501bee6cb247d92f5bc10bfa12d5ea48bb8f8d010f7a85c9c"},
+		{name: "trailing COPY --chown", trailingCopy: true, want: "b7e02f49e16d416ded9190b39032edaa6de2eb6ba8f8584712d98ab018739fab"},
+		{name: "RUN with shims", want: "d7ff7802557e3f4feeac4b77c48104c9d5339f2330408582cf57e3aa383ccf5b"},
+		{name: "RUN with Go stub", goStub: true, want: "ff5a66b1b8e80bb995bbab2bd1b2c99c8e80224986e27058f8b6c215aa89bd2a"},
+		{name: "RUN without shims", noShims: true, want: "f899bc53ca67dd89982627a765aa5e4c14efc1a769c82818f902d72e060a5790"},
+	}
+	if len(steps) != len(commands) {
+		t.Fatalf("%d steps for %d commands", len(steps), len(commands))
+	}
+	for i, step := range steps {
+		e.options.NoShims = step.noShims
+		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStub, true)
+		if err != nil && !errors.Is(err, errWarmMiss) {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if next.Key != step.want {
+			t.Errorf("%s: snapshot key = %s, want %s", step.name, next.Key, step.want)
+		}
+		s = next
+	}
+}

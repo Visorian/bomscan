@@ -1,0 +1,45 @@
+/* Inventory search, empty states and package tables. */
+@layer app {
+  .inventory-search {
+    margin-bottom: var(--section-gap);
+  }
+  .inventory-search + .empty-state {
+    padding-inline: var(--section-gap);
+  }
+  .table-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+  }
+  .inventory-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--text-sm);
+  }
+  .inventory-table th,
+  .inventory-table td {
+    padding: 8px 12px;
+    border-top: 1px solid var(--line);
+    text-align: left;
+    vertical-align: top;
+  }
+  .inventory-table thead th {
+    border-top: 0;
+    background: var(--sunken);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 700;
+  }
+  .inventory-table tbody th {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+  .inventory-table td {
+    overflow-wrap: anywhere;
+  }
+  .inventory-search .table-scroll {
+    margin-top: 4px;
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "bomscan-engine-vm",
+  "private": true,
+  "description": "Runs bomscan's engine CLI inside an unkernel Linux guest.",
+  "license": "Apache-2.0",
+  "bin": {
+    "bomscan-engine-vm": "src/main.ts"
+  },
+  "type": "module",
+  "scripts": {
+    "check": "../node_modules/.bin/tsc -p ."
+  },
+  "dependencies": {
+    "unkernel": "0.3.0-261211-8c60aa6"
+  },
+  "engines": {
+    "node": ">=24.23.0"
+  }
+}

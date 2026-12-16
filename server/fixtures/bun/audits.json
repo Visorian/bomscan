@@ -1,0 +1,2298 @@
+{
+  "audits": [
+    {
+      "advisories": {
+        "@humanfs/node": [
+          {
+            "id": 1158499,
+            "url": "https://github.com/advisories/GHSA-p498-v437-472g",
+            "title": "humanfs: Recursive copy follows symlinked files and copies data from outside the source tree",
+            "severity": "moderate",
+            "vulnerable_versions": "<0.16.8",
+            "cwe": ["CWE-22"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "ajv": [
+          {
+            "id": 1113714,
+            "url": "https://github.com/advisories/GHSA-2g4f-4pwh-qvx6",
+            "title": "ajv has ReDoS when using `$data` option",
+            "severity": "moderate",
+            "vulnerable_versions": "<6.14.0",
+            "cwe": ["CWE-400", "CWE-1333"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "brace-expansion": [
+          {
+            "id": 1130588,
+            "url": "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+            "title": "brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash",
+            "severity": "high",
+            "vulnerable_versions": "<1.1.17",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1130589,
+            "url": "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+            "title": "brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.3",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1130736,
+            "url": "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+            "title": "brace-expansion: DoS via unbounded intermediate arrays, bypassing the CVE-2026-14257 mitigation",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.4",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1130737,
+            "url": "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+            "title": "brace-expansion: DoS via unbounded intermediate arrays, bypassing the CVE-2026-14257 mitigation",
+            "severity": "high",
+            "vulnerable_versions": "<1.1.18",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115540,
+            "url": "https://github.com/advisories/GHSA-f886-m6hf-6m8v",
+            "title": "brace-expansion: Zero-step sequence causes process hang and memory exhaustion",
+            "severity": "moderate",
+            "vulnerable_versions": "<1.1.13",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 6.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115541,
+            "url": "https://github.com/advisories/GHSA-f886-m6hf-6m8v",
+            "title": "brace-expansion: Zero-step sequence causes process hang and memory exhaustion",
+            "severity": "moderate",
+            "vulnerable_versions": ">=2.0.0 <2.0.3",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 6.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1123896,
+            "url": "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+            "title": "brace-expansion: DoS via exponential-time expansion of consecutive non-expanding {} groups",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.2",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1123897,
+            "url": "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+            "title": "brace-expansion: DoS via exponential-time expansion of consecutive non-expanding {} groups",
+            "severity": "high",
+            "vulnerable_versions": "<1.1.16",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240108,
+            "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+            "title": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": "<1.1.19",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1240109,
+            "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+            "title": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.5",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1240100,
+            "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+            "title": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
+            "severity": "moderate",
+            "vulnerable_versions": "<1.1.21",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240101,
+            "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+            "title": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
+            "severity": "moderate",
+            "vulnerable_versions": ">=2.0.0 <2.1.7",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240104,
+            "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+            "title": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": "<1.1.20",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1240105,
+            "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+            "title": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.6",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "elysia": [
+          {
+            "id": 1111308,
+            "url": "https://github.com/advisories/GHSA-8vch-m3f4-q8jf",
+            "title": "Elysia affected by arbitrary code injection through cookie config",
+            "severity": "high",
+            "vulnerable_versions": "<1.4.18",
+            "cwe": ["CWE-94"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1111309,
+            "url": "https://github.com/advisories/GHSA-hxj9-33pp-j2cc",
+            "title": "Elysia vulnerable to prototype pollution with multiple standalone schema validation",
+            "severity": "critical",
+            "vulnerable_versions": ">=1.4.0 <1.4.17",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1114296,
+            "url": "https://github.com/advisories/GHSA-f45g-68q3-5w8x",
+            "title": "Elysia has a string URL format ReDoS",
+            "severity": "high",
+            "vulnerable_versions": "<1.4.26",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115181,
+            "url": "https://github.com/advisories/GHSA-8hq9-phh3-p2wp",
+            "title": "Elysia Cookie Value Prototype Pollution",
+            "severity": "moderate",
+            "vulnerable_versions": "<1.4.27",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 6.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N"
+            }
+          },
+          {
+            "id": 1239528,
+            "url": "https://github.com/advisories/GHSA-9643-4qgh-g8mx",
+            "title": "elysia has Inefficient Algorithmic Complexity and Interpretation Conflict",
+            "severity": "high",
+            "vulnerable_versions": "<1.4.29",
+            "cwe": ["CWE-407", "CWE-436"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "fflate": [
+          {
+            "id": 1164782,
+            "url": "https://github.com/advisories/GHSA-px8p-9vwx-vf98",
+            "title": "fflate unzipSync can enter an infinite loop when parsing malformed ZIP64 archives",
+            "severity": "moderate",
+            "vulnerable_versions": ">=0.8.0 <0.8.3",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "file-type": [
+          {
+            "id": 1114301,
+            "url": "https://github.com/advisories/GHSA-5v7r-6r5c-r473",
+            "title": "file-type affected by infinite loop in ASF parser on malformed input with zero-size sub-header",
+            "severity": "moderate",
+            "vulnerable_versions": ">=13.0.0 <21.3.1",
+            "cwe": ["CWE-835"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1114726,
+            "url": "https://github.com/advisories/GHSA-j47w-4g3g-c36v",
+            "title": "file-type: ZIP Decompression Bomb DoS via [Content_Types].xml entry",
+            "severity": "moderate",
+            "vulnerable_versions": ">=20.0.0 <=21.3.1",
+            "cwe": ["CWE-400", "CWE-409"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          }
+        ],
+        "flatted": [
+          {
+            "id": 1114526,
+            "url": "https://github.com/advisories/GHSA-25h7-pfq9-p65f",
+            "title": "flatted vulnerable to unbounded recursion DoS in parse() revive phase",
+            "severity": "high",
+            "vulnerable_versions": "<3.4.0",
+            "cwe": ["CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1241196,
+            "url": "https://github.com/advisories/GHSA-rf6f-7fwh-wjgh",
+            "title": "Prototype Pollution via parse() in NodeJS flatted",
+            "severity": "high",
+            "vulnerable_versions": "<=3.4.1",
+            "cwe": ["CWE-915", "CWE-1321"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "js-yaml": [
+          {
+            "id": 1121860,
+            "url": "https://github.com/advisories/GHSA-h67p-54hq-rp68",
+            "title": "JS-YAML: Quadratic-complexity DoS in merge key handling via repeated aliases",
+            "severity": "moderate",
+            "vulnerable_versions": ">=4.0.0 <=4.1.1",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1123911,
+            "url": "https://github.com/advisories/GHSA-52cp-r559-cp3m",
+            "title": "js-yaml: YAML merge-key chains can force quadratic CPU consumption",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.3.0",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1138115,
+            "url": "https://github.com/advisories/GHSA-5p4m-2wfm-xmqj",
+            "title": "JS-YAML: Quadratic CPU consumption in !!omap resolution (3.x and 4.x) — CVE-2026-59870 fix not backported",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.3.1",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1193727,
+            "url": "https://github.com/advisories/GHSA-2883-xcg3-v3hh",
+            "title": "js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.3.2",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "minimatch": [
+          {
+            "id": 1113459,
+            "url": "https://github.com/advisories/GHSA-3ppc-4f35-3m26",
+            "title": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
+            "severity": "high",
+            "vulnerable_versions": "<3.1.3",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1113465,
+            "url": "https://github.com/advisories/GHSA-3ppc-4f35-3m26",
+            "title": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
+            "severity": "high",
+            "vulnerable_versions": ">=9.0.0 <9.0.6",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1113538,
+            "url": "https://github.com/advisories/GHSA-7r86-cg39-jmmj",
+            "title": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
+            "severity": "high",
+            "vulnerable_versions": "<3.1.3",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1113544,
+            "url": "https://github.com/advisories/GHSA-7r86-cg39-jmmj",
+            "title": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
+            "severity": "high",
+            "vulnerable_versions": ">=9.0.0 <9.0.7",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1113546,
+            "url": "https://github.com/advisories/GHSA-23c5-xmqv-rm74",
+            "title": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
+            "severity": "high",
+            "vulnerable_versions": "<3.1.4",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1113552,
+            "url": "https://github.com/advisories/GHSA-23c5-xmqv-rm74",
+            "title": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
+            "severity": "high",
+            "vulnerable_versions": ">=9.0.0 <9.0.7",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1244623,
+            "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+            "title": "minimatch has potential denial of service via globparts amplification",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.0.0 <11.0.1",
+            "cwe": ["CWE-405"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "picomatch": [
+          {
+            "id": 1115549,
+            "url": "https://github.com/advisories/GHSA-3v7f-55p6-f55p",
+            "title": "Picomatch: Method Injection in POSIX Character Classes causes incorrect Glob Matching",
+            "severity": "moderate",
+            "vulnerable_versions": "<2.3.2",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+            }
+          },
+          {
+            "id": 1115551,
+            "url": "https://github.com/advisories/GHSA-3v7f-55p6-f55p",
+            "title": "Picomatch: Method Injection in POSIX Character Classes causes incorrect Glob Matching",
+            "severity": "moderate",
+            "vulnerable_versions": ">=4.0.0 <4.0.4",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+            }
+          },
+          {
+            "id": 1115552,
+            "url": "https://github.com/advisories/GHSA-c2c7-rcm5-vvqj",
+            "title": "Picomatch has a ReDoS vulnerability via extglob quantifiers",
+            "severity": "high",
+            "vulnerable_versions": "<2.3.2",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115554,
+            "url": "https://github.com/advisories/GHSA-c2c7-rcm5-vvqj",
+            "title": "Picomatch has a ReDoS vulnerability via extglob quantifiers",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.0.4",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "rollup": [
+          {
+            "id": 1113515,
+            "url": "https://github.com/advisories/GHSA-mw96-cpmx-2vgc",
+            "title": "Rollup 4 has Arbitrary File Write via Path Traversal",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.59.0",
+            "cwe": ["CWE-22"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "smol-toml": [
+          {
+            "id": 1115393,
+            "url": "https://github.com/advisories/GHSA-v3rj-xjv7-4jmq",
+            "title": "smol-toml: Denial of Service via TOML documents containing thousands of consecutive commented lines",
+            "severity": "moderate",
+            "vulnerable_versions": "<1.6.1",
+            "cwe": ["CWE-674"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1193945,
+            "url": "https://github.com/advisories/GHSA-7w5x-hrqm-74c2",
+            "title": "smol-toml: Denial of Service via malformed TOML documents",
+            "severity": "high",
+            "vulnerable_versions": "<=1.7.0",
+            "cwe": ["CWE-606", "CWE-835"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1241205,
+            "url": "https://github.com/advisories/GHSA-r4xh-jqrq-34v2",
+            "title": "smol-toml: Quadratic-time parse() from parseKey rescanning to end of document on each key line",
+            "severity": "moderate",
+            "vulnerable_versions": "<=1.8.0",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          }
+        ],
+        "valibot": [
+          {
+            "id": 1124298,
+            "url": "https://github.com/advisories/GHSA-5qjj-4xww-7phc",
+            "title": "Valibot: record() issue paths can make flatten() throw for inherited Object property names",
+            "severity": "moderate",
+            "vulnerable_versions": "<=1.4.1",
+            "cwe": ["CWE-755"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "zod": [
+          {
+            "id": 1243066,
+            "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+            "title": "Zod can exhaust memory while validating oversized constrained collections",
+            "severity": "high",
+            "vulnerable_versions": "<4.6.6",
+            "cwe": ["CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ]
+      },
+      "blobSha": "20fff63fa2c7b9654cef4fb1edd8a75e1c9dd81e",
+      "path": "bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 41,
+        "remaining": 6,
+        "fixes": [
+          {
+            "name": "@humanfs/node",
+            "from": "0.16.7",
+            "to": "0.16.8",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "ajv",
+            "from": "6.12.6",
+            "to": "6.14.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "brace-expansion",
+            "from": "1.1.12",
+            "to": "1.1.21",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "brace-expansion",
+            "from": "2.0.2",
+            "to": "2.1.7",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "elysia",
+            "from": "1.4.16",
+            "to": "1.4.29",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "fflate",
+            "from": "0.8.2",
+            "to": "0.8.3",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "flatted",
+            "from": "3.3.3",
+            "to": "3.4.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "js-yaml",
+            "from": "4.1.1",
+            "to": "4.3.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "minimatch",
+            "from": "3.1.2",
+            "to": "3.1.4",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "picomatch",
+            "from": "2.3.1",
+            "to": "2.3.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "picomatch",
+            "from": "4.0.3",
+            "to": "4.0.4",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "rollup",
+            "from": "4.53.3",
+            "to": "4.59.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "smol-toml",
+            "from": "1.5.2",
+            "to": "1.9.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "valibot",
+            "from": "1.2.0",
+            "to": "1.4.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "zod",
+            "from": "4.1.13",
+            "to": "4.6.6",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          }
+        ],
+        "blocked": [
+          {
+            "name": "file-type",
+            "from": "20.5.0",
+            "to": "21.3.2",
+            "downgrade": false,
+            "latestFixes": true,
+            "blockers": [
+              {
+                "dependent": "package.json",
+                "range": "^20.4.1",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          },
+          {
+            "name": "minimatch",
+            "from": "9.0.5",
+            "to": "11.0.1",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "@typescript-eslint/typescript-estree@8.48.0",
+                "range": "^9.0.4",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "eslint-plugin-sonarjs@3.0.5",
+                "range": "9.0.5",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          }
+        ],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918621288,
+      "repository": "elysiajs/elysia"
+    },
+    {
+      "advisories": {
+        "astro": [
+          {
+            "id": 1193723,
+            "url": "https://github.com/advisories/GHSA-26w7-cxv4-gfx2",
+            "title": "Astro: Remote code execution through AVIF image optimization",
+            "severity": "critical",
+            "vulnerable_versions": "<7.2.8",
+            "cwe": ["CWE-125", "CWE-787"],
+            "cvss": {
+              "score": 9.8,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            }
+          },
+          {
+            "id": 1193724,
+            "url": "https://github.com/advisories/GHSA-376h-93r7-7g6f",
+            "title": "Astro: Authorization bypass from missing path-segment boundary check when stripping the configured base",
+            "severity": "moderate",
+            "vulnerable_versions": "<=7.2.3",
+            "cwe": ["CWE-187"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242877,
+            "url": "https://github.com/advisories/GHSA-98hj-9722-w3j8",
+            "title": "Astro: Reflected/Stored XSS via unescaped <script>/<style> tag content in JSX/MDX rendering",
+            "severity": "moderate",
+            "vulnerable_versions": "<7.3.2",
+            "cwe": ["CWE-79"],
+            "cvss": {
+              "score": 6.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N"
+            }
+          },
+          {
+            "id": 1242878,
+            "url": "https://github.com/advisories/GHSA-mpr7-6m5w-76rw",
+            "title": "Astro: Arbitrary CSS injection in Astro View Transitions",
+            "severity": "low",
+            "vulnerable_versions": ">=7.1.0 <=7.3.2",
+            "cwe": ["CWE-79"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1246685,
+            "url": "https://github.com/advisories/GHSA-mh32-jxcr-mh9f",
+            "title": "Astro: XSS via attribute injection in dynamic tag names",
+            "severity": "low",
+            "vulnerable_versions": "<=7.4.4",
+            "cwe": ["CWE-79", "CWE-184"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1246686,
+            "url": "https://github.com/advisories/GHSA-r3h5-4585-7x3w",
+            "title": "Astro: Image endpoint in @astrojs/node can read files from a case-variant sibling of the output directory on case-sensitive filesystems",
+            "severity": "moderate",
+            "vulnerable_versions": ">=5.14.3 <=7.4.6",
+            "cwe": ["CWE-22", "CWE-178"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "baseline-browser-mapping": [
+          {
+            "id": 1193686,
+            "url": "https://github.com/advisories/GHSA-w5vr-8v7q-w6rv",
+            "title": "baseline-browser-mapping process termination on invalid input causes denial of service",
+            "severity": "moderate",
+            "vulnerable_versions": ">=2.0.0 <2.11.0",
+            "cwe": ["CWE-705"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "brace-expansion": [
+          {
+            "id": 1130589,
+            "url": "https://github.com/advisories/GHSA-mh99-v99m-4gvg",
+            "title": "brace-expansion: DoS via unbounded expansion length causing an out-of-memory process crash",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.3",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1130736,
+            "url": "https://github.com/advisories/GHSA-rgw5-rvv9-x895",
+            "title": "brace-expansion: DoS via unbounded intermediate arrays, bypassing the CVE-2026-14257 mitigation",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.4",
+            "cwe": ["CWE-400", "CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115541,
+            "url": "https://github.com/advisories/GHSA-f886-m6hf-6m8v",
+            "title": "brace-expansion: Zero-step sequence causes process hang and memory exhaustion",
+            "severity": "moderate",
+            "vulnerable_versions": ">=2.0.0 <2.0.3",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 6.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1123896,
+            "url": "https://github.com/advisories/GHSA-3jxr-9vmj-r5cp",
+            "title": "brace-expansion: DoS via exponential-time expansion of consecutive non-expanding {} groups",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.2",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240109,
+            "url": "https://github.com/advisories/GHSA-6j4f-fj2g-mc7p",
+            "title": "brace-expansion: DoS via uncontrolled recursion in parseCommaParts causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.5",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1240101,
+            "url": "https://github.com/advisories/GHSA-q2hr-2g5m-vwhr",
+            "title": "brace-expansion: Quadratic-time expansion of the `{a},b}` rewrite causes CPU denial of service",
+            "severity": "moderate",
+            "vulnerable_versions": ">=2.0.0 <2.1.7",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240105,
+            "url": "https://github.com/advisories/GHSA-qhr7-859c-m2p7",
+            "title": "brace-expansion: DoS via uncontrolled recursion on nested brace groups causing stack exhaustion",
+            "severity": "high",
+            "vulnerable_versions": ">=2.0.0 <2.1.6",
+            "cwe": ["CWE-400", "CWE-674"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "browserslist": [
+          {
+            "id": 1153171,
+            "url": "https://github.com/advisories/GHSA-c83g-rgw3-j3cx",
+            "title": "Browserslist: Unbounded memory growth (no cache eviction) via distinct query results, leading to eventual OOM",
+            "severity": "high",
+            "vulnerable_versions": "<=4.28.6",
+            "cwe": ["CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1153172,
+            "url": "https://github.com/advisories/GHSA-73wf-gq98-2v4g",
+            "title": "Browserslist: Uncaught crash / prototype write via untrusted browserslist-stats.json custom stats (normalizeStats)",
+            "severity": "high",
+            "vulnerable_versions": "<=4.28.6",
+            "cwe": ["CWE-248", "CWE-1321"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "devalue": [
+          {
+            "id": 1242362,
+            "url": "https://github.com/advisories/GHSA-r9w8-h9r3-54w4",
+            "title": "devalue: Custom ArrayBuffer revivers can bypass typed-array allocation validation",
+            "severity": "high",
+            "vulnerable_versions": "<=5.9.2",
+            "cwe": ["CWE-789", "CWE-843"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1237790,
+            "url": "https://github.com/advisories/GHSA-9rgm-9g3h-6x36",
+            "title": "Svelte devalue: DoS via malformed input",
+            "severity": "moderate",
+            "vulnerable_versions": "<5.9.1",
+            "cwe": ["CWE-770"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1240870,
+            "url": "https://github.com/advisories/GHSA-j22f-vq7h-c4qm",
+            "title": "devalue: `stringify`/`uneval` serialize shared memory",
+            "severity": "high",
+            "vulnerable_versions": ">=5.1.0 <=5.9.2",
+            "cwe": ["CWE-200", "CWE-226"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"
+            }
+          },
+          {
+            "id": 1240871,
+            "url": "https://github.com/advisories/GHSA-hx4r-w6wj-j8fg",
+            "title": "devalue: Residual sparse-array CPU amplification in uneval",
+            "severity": "moderate",
+            "vulnerable_versions": "<=5.9.2",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1240872,
+            "url": "https://github.com/advisories/GHSA-mcm9-63f2-9j32",
+            "title": "devalue: Repeated primitive strings cause quadratic expansion in uneval",
+            "severity": "high",
+            "vulnerable_versions": "<=5.9.2",
+            "cwe": ["CWE-400", "CWE-409"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1240873,
+            "url": "https://github.com/advisories/GHSA-wf3x-273g-mvxv",
+            "title": "devalue: Sparse arrays emitted by uneval cause eager allocation when evaluated",
+            "severity": "low",
+            "vulnerable_versions": ">=1.0.0 <=5.9.2",
+            "cwe": ["CWE-400", "CWE-789"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1240874,
+            "url": "https://github.com/advisories/GHSA-x5rw-q4pp-hg5g",
+            "title": "devalue: stringifyAsync can cause an unhandled rejection despite a caught returned promise",
+            "severity": "high",
+            "vulnerable_versions": ">=5.8.0 <=5.9.2",
+            "cwe": ["CWE-248", "CWE-755"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1240875,
+            "url": "https://github.com/advisories/GHSA-4q55-j62x-fr9h",
+            "title": "devalue: Malformed null-prototype object keys bypass __proto__ rejection via property-key coercion",
+            "severity": "moderate",
+            "vulnerable_versions": "<=5.9.2",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "fflate": [
+          {
+            "id": 1164782,
+            "url": "https://github.com/advisories/GHSA-px8p-9vwx-vf98",
+            "title": "fflate unzipSync can enter an infinite loop when parsing malformed ZIP64 archives",
+            "severity": "moderate",
+            "vulnerable_versions": ">=0.8.0 <0.8.3",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "glob": [
+          {
+            "id": 1244013,
+            "url": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+            "title": "Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal",
+            "severity": "moderate",
+            "vulnerable_versions": ">=9.0.0 <=14.0.1",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "js-yaml": [
+          {
+            "id": 1193727,
+            "url": "https://github.com/advisories/GHSA-2883-xcg3-v3hh",
+            "title": "js-yaml: maxTotalMergeKeys does not limit CPU use for empty merge sources",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.3.2",
+            "cwe": ["CWE-400", "CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "minimatch": [
+          {
+            "id": 1113464,
+            "url": "https://github.com/advisories/GHSA-3ppc-4f35-3m26",
+            "title": "minimatch has a ReDoS via repeated wildcards with non-matching literal in pattern",
+            "severity": "high",
+            "vulnerable_versions": ">=8.0.0 <8.0.5",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1113543,
+            "url": "https://github.com/advisories/GHSA-7r86-cg39-jmmj",
+            "title": "minimatch has ReDoS: matchOne() combinatorial backtracking via multiple non-adjacent GLOBSTAR segments",
+            "severity": "high",
+            "vulnerable_versions": ">=8.0.0 <8.0.6",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1113551,
+            "url": "https://github.com/advisories/GHSA-23c5-xmqv-rm74",
+            "title": "minimatch ReDoS: nested *() extglobs generate catastrophically backtracking regular expressions",
+            "severity": "high",
+            "vulnerable_versions": ">=8.0.0 <8.0.6",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1244623,
+            "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+            "title": "minimatch has potential denial of service via globparts amplification",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.0.0 <11.0.1",
+            "cwe": ["CWE-405"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "nanoid": [
+          {
+            "id": 1139427,
+            "url": "https://github.com/advisories/GHSA-2v37-7h3g-55p8",
+            "title": "nanoid: custom generators can loop indefinitely when size is zero",
+            "severity": "high",
+            "vulnerable_versions": "<3.3.18",
+            "cwe": ["CWE-835"],
+            "cvss": {
+              "score": 5.9,
+              "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "picomatch": [
+          {
+            "id": 1115549,
+            "url": "https://github.com/advisories/GHSA-3v7f-55p6-f55p",
+            "title": "Picomatch: Method Injection in POSIX Character Classes causes incorrect Glob Matching",
+            "severity": "moderate",
+            "vulnerable_versions": "<2.3.2",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+            }
+          },
+          {
+            "id": 1115551,
+            "url": "https://github.com/advisories/GHSA-3v7f-55p6-f55p",
+            "title": "Picomatch: Method Injection in POSIX Character Classes causes incorrect Glob Matching",
+            "severity": "moderate",
+            "vulnerable_versions": ">=4.0.0 <4.0.4",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N"
+            }
+          },
+          {
+            "id": 1115552,
+            "url": "https://github.com/advisories/GHSA-c2c7-rcm5-vvqj",
+            "title": "Picomatch has a ReDoS vulnerability via extglob quantifiers",
+            "severity": "high",
+            "vulnerable_versions": "<2.3.2",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1115554,
+            "url": "https://github.com/advisories/GHSA-c2c7-rcm5-vvqj",
+            "title": "Picomatch has a ReDoS vulnerability via extglob quantifiers",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.0.4",
+            "cwe": ["CWE-1333"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "sharp": [
+          {
+            "id": 1124066,
+            "url": "https://github.com/advisories/GHSA-f88m-g3jw-g9cj",
+            "title": "sharp inherited vulnerabilities in libvips: CVE-2026-33327, CVE-2026-33328, CVE-2026-35590, CVE-2026-35591",
+            "severity": "high",
+            "vulnerable_versions": "<0.35.0",
+            "cwe": ["CWE-1395"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1193725,
+            "url": "https://github.com/advisories/GHSA-rgj7-g3m4-5g8c",
+            "title": "sharp: Vulnerabilities in libheif: GHSA-g89c-p67h-r497 and GHSA-2jg2-4ch7-h545",
+            "severity": "high",
+            "vulnerable_versions": "<0.35.4",
+            "cwe": ["CWE-122"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1241331,
+            "url": "https://github.com/advisories/GHSA-wq5f-xc86-pv6w",
+            "title": "sharp : Vulnerability in librsvg dependency CVE-2026-96889",
+            "severity": "high",
+            "vulnerable_versions": "<0.35.5",
+            "cwe": ["CWE-416", "CWE-1395"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "shell-quote": [
+          {
+            "id": 1120422,
+            "url": "https://github.com/advisories/GHSA-w7jw-789q-3m8p",
+            "title": "shell-quote quote() does not escape newlines in object .op values",
+            "severity": "critical",
+            "vulnerable_versions": ">=1.1.0 <=1.8.3",
+            "cwe": ["CWE-77", "CWE-78"],
+            "cvss": {
+              "score": 8.1,
+              "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            }
+          },
+          {
+            "id": 1123944,
+            "url": "https://github.com/advisories/GHSA-395f-4hp3-45gv",
+            "title": "shell-quote: Quadratic-complexity Denial of Service in `parse()` (CWE-407)",
+            "severity": "high",
+            "vulnerable_versions": "<=1.8.4",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "smol-toml": [
+          {
+            "id": 1115393,
+            "url": "https://github.com/advisories/GHSA-v3rj-xjv7-4jmq",
+            "title": "smol-toml: Denial of Service via TOML documents containing thousands of consecutive commented lines",
+            "severity": "moderate",
+            "vulnerable_versions": "<1.6.1",
+            "cwe": ["CWE-674"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          },
+          {
+            "id": 1193945,
+            "url": "https://github.com/advisories/GHSA-7w5x-hrqm-74c2",
+            "title": "smol-toml: Denial of Service via malformed TOML documents",
+            "severity": "high",
+            "vulnerable_versions": "<=1.7.0",
+            "cwe": ["CWE-606", "CWE-835"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1241205,
+            "url": "https://github.com/advisories/GHSA-r4xh-jqrq-34v2",
+            "title": "smol-toml: Quadratic-time parse() from parseKey rescanning to end of document on each key line",
+            "severity": "moderate",
+            "vulnerable_versions": "<=1.8.0",
+            "cwe": ["CWE-407"],
+            "cvss": {
+              "score": 5.3,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L"
+            }
+          }
+        ],
+        "source-map-js": [
+          {
+            "id": 1241209,
+            "url": "https://github.com/advisories/GHSA-68fv-2mgg-jv7q",
+            "title": "source-map-js allows event-loop denial of service through indexed source-map section offsets",
+            "severity": "high",
+            "vulnerable_versions": ">=1.0.0 <1.2.2",
+            "cwe": ["CWE-1284"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "svgo": [
+          {
+            "id": 1139518,
+            "url": "https://github.com/advisories/GHSA-2p49-hgcm-8545",
+            "title": "SVGO removeScripts plugin leaves some executable scripts intact",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.0.2",
+            "cwe": ["CWE-79", "CWE-184"],
+            "cvss": {
+              "score": 8.2,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N"
+            }
+          },
+          {
+            "id": 1193738,
+            "url": "https://github.com/advisories/GHSA-4vpr-x523-8j87",
+            "title": "SVGO: removeScripts incompletely sanitizes executable HTML in SVG foreignObject elements",
+            "severity": "moderate",
+            "vulnerable_versions": ">=4.0.0 <4.1.0",
+            "cwe": ["CWE-79"],
+            "cvss": {
+              "score": 6.1,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N"
+            }
+          },
+          {
+            "id": 1243424,
+            "url": "https://github.com/advisories/GHSA-w27v-7q3p-w38r",
+            "title": "SVGO: removeScripts allows executable links through namespace and control-character bypasses",
+            "severity": "high",
+            "vulnerable_versions": ">=4.0.0 <4.1.0",
+            "cwe": ["CWE-79", "CWE-184"],
+            "cvss": {
+              "score": 8.2,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:L/A:N"
+            }
+          }
+        ],
+        "tinypool": [
+          {
+            "id": 1241260,
+            "url": "https://github.com/advisories/GHSA-5gmw-xhrv-c9v3",
+            "title": "Tinypool: Prototype Pollution gadget in worker options leads to Remote Code Execution",
+            "severity": "critical",
+            "vulnerable_versions": "<=2.1.0",
+            "cwe": ["CWE-1321"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1241261,
+            "url": "https://github.com/advisories/GHSA-85c8-ppgw-ccpr",
+            "title": "Tinypool: Prototype Pollution Gadget to RCE in run() options",
+            "severity": "critical",
+            "vulnerable_versions": "<2.1.2",
+            "cwe": ["CWE-94", "CWE-1321"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "vite": [
+          {
+            "id": 1242727,
+            "url": "https://github.com/advisories/GHSA-9jrq-w75r-8gcw",
+            "title": "Vite: Cross origin script execution through Vite custom middleware",
+            "severity": "low",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-80"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242733,
+            "url": "https://github.com/advisories/GHSA-rq7h-c2jc-7f22",
+            "title": "Vite: Files outside `server.fs.allow` could be served when project paths match system paths on non-Windows machine",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-22", "CWE-284"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242625,
+            "url": "https://github.com/advisories/GHSA-698v-4r3x-3vcv",
+            "title": "launch-editor: escapeCmdArgs() omits % escaping on Windows",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-78"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242654,
+            "url": "https://github.com/advisories/GHSA-r825-w8mm-5pxw",
+            "title": "launch-editor: Editor CLI flag misinterpretation causing arbitrary command execution for some editors",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-88"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242661,
+            "url": "https://github.com/advisories/GHSA-587h-7wmj-h5pm",
+            "title": "launch-editor: `fs.existsSync()` existence check can be bypassed on Windows",
+            "severity": "high",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-77"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242736,
+            "url": "https://github.com/advisories/GHSA-vfpm-58rq-9qcg",
+            "title": "Vite: First 4 bytes of files outside of `server.fs` setting is exposed by `?vite-wasm-instance`",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.2.0 <=8.2.3",
+            "cwe": ["CWE-22", "CWE-200", "CWE-209"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "ws": [
+          {
+            "id": 1119108,
+            "url": "https://github.com/advisories/GHSA-58qx-3vcg-4xpx",
+            "title": "ws: Uninitialized memory disclosure",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.0.0 <8.20.1",
+            "cwe": ["CWE-908"],
+            "cvss": {
+              "score": 4.4,
+              "vectorString": "CVSS:3.1/AV:N/AC:H/PR:H/UI:N/S:U/C:H/I:N/A:N"
+            }
+          },
+          {
+            "id": 1123259,
+            "url": "https://github.com/advisories/GHSA-96hv-2xvq-fx4p",
+            "title": "ws: Memory exhaustion DoS from tiny fragments and data chunks",
+            "severity": "high",
+            "vulnerable_versions": ">=8.0.0 <8.21.0",
+            "cwe": ["CWE-400", "CWE-770", "CWE-1050"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          },
+          {
+            "id": 1123260,
+            "url": "https://github.com/advisories/GHSA-96hv-2xvq-fx4p",
+            "title": "ws: Memory exhaustion DoS from tiny fragments and data chunks",
+            "severity": "high",
+            "vulnerable_versions": ">=7.0.0 <7.5.11",
+            "cwe": ["CWE-400", "CWE-770", "CWE-1050"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "zod": [
+          {
+            "id": 1243066,
+            "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+            "title": "Zod can exhaust memory while validating oversized constrained collections",
+            "severity": "high",
+            "vulnerable_versions": "<4.6.6",
+            "cwe": ["CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ]
+      },
+      "blobSha": "054d31560dc6ccddb472b9efa7a64ccd43455c62",
+      "path": "bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 52,
+        "remaining": 8,
+        "fixes": [
+          {
+            "name": "astro",
+            "from": "7.1.6",
+            "to": "7.4.7",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "baseline-browser-mapping",
+            "from": "2.9.11",
+            "to": "2.11.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "brace-expansion",
+            "from": "2.0.2",
+            "to": "2.1.7",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "browserslist",
+            "from": "4.28.1",
+            "to": "4.28.7",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "devalue",
+            "from": "5.8.1",
+            "to": "5.9.3",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "fflate",
+            "from": "0.8.2",
+            "to": "0.8.3",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "js-yaml",
+            "from": "4.3.1",
+            "to": "4.3.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "nanoid",
+            "from": "3.3.17",
+            "to": "3.3.18",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "picomatch",
+            "from": "2.3.1",
+            "to": "2.3.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "picomatch",
+            "from": "4.0.3",
+            "to": "4.0.4",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "sharp",
+            "from": "0.34.5",
+            "to": "0.35.5",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "shell-quote",
+            "from": "1.8.3",
+            "to": "1.9.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "smol-toml",
+            "from": "1.6.0",
+            "to": "1.9.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "source-map-js",
+            "from": "1.2.1",
+            "to": "1.2.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "svgo",
+            "from": "4.0.1",
+            "to": "4.1.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "vite",
+            "from": "8.2.0",
+            "to": "8.2.4",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "ws",
+            "from": "7.5.10",
+            "to": "7.5.11",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "ws",
+            "from": "8.18.3",
+            "to": "8.21.0",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "zod",
+            "from": "4.4.3",
+            "to": "4.6.6",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          }
+        ],
+        "blocked": [
+          {
+            "name": "glob",
+            "from": "9.3.5",
+            "to": "14.0.2",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "babel-plugin-module-resolver@5.0.2",
+                "range": "^9.3.3",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          },
+          {
+            "name": "minimatch",
+            "from": "8.0.4",
+            "to": "11.0.1",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "glob@9.3.5",
+                "range": "^8.0.2",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          },
+          {
+            "name": "tinypool",
+            "from": "2.1.0",
+            "to": "2.1.2",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "oxfmt@0.41.0",
+                "range": "2.1.0",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          },
+          {
+            "name": "zod",
+            "from": "3.25.76",
+            "to": "4.6.6",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "@jimp/plugin-blit@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-circle@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-color@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-contain@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-cover@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-crop@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-displace@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-fisheye@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-flip@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-mask@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-print@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-quantize@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-resize@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-rotate@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-threshold@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/types@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          }
+        ],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918621987,
+      "repository": "anomalyco/opentui"
+    },
+    {
+      "advisories": {
+        "zod": [
+          {
+            "id": 1243066,
+            "url": "https://github.com/advisories/GHSA-mrhx-c7xc-m3w5",
+            "title": "Zod can exhaust memory while validating oversized constrained collections",
+            "severity": "high",
+            "vulnerable_versions": "<4.6.6",
+            "cwe": ["CWE-770"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ]
+      },
+      "blobSha": "8079c337fe3a5e4da5ba547af2129f5ed539f35d",
+      "path": "packages/solid/examples/.plugin/bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 0,
+        "remaining": 1,
+        "fixes": [],
+        "blocked": [
+          {
+            "name": "zod",
+            "from": "3.25.76",
+            "to": "4.6.6",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "@jimp/plugin-blit@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-circle@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-color@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-contain@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-cover@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-crop@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-displace@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-fisheye@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-flip@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-mask@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-print@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-quantize@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-resize@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-rotate@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/plugin-threshold@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@jimp/types@1.6.1",
+                "range": "^3.23.8",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          }
+        ],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918622776,
+      "repository": "anomalyco/opentui"
+    },
+    {
+      "advisories": {
+        "minimatch": [
+          {
+            "id": 1244623,
+            "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+            "title": "minimatch has potential denial of service via globparts amplification",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.0.0 <11.0.1",
+            "cwe": ["CWE-405"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ]
+      },
+      "blobSha": "4395a2fe24cd4a37c6eff9844971a441a7a3b0c3",
+      "path": "bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 0,
+        "remaining": 1,
+        "fixes": [],
+        "blocked": [
+          {
+            "name": "minimatch",
+            "from": "10.2.5",
+            "to": "11.0.1",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "@eslint/config-array@0.23.5",
+                "range": "^10.2.4",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@oclif/core@4.14.0",
+                "range": "^10.2.5",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "@ts-morph/common@0.29.0",
+                "range": "^10.0.1",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "deslop-js@0.9.12",
+                "range": "^10.2.5",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "eslint@10.7.0",
+                "range": "^10.2.4",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "deslop-js@0.7.8",
+                "range": "^10.2.5",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          }
+        ],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918623620,
+      "repository": "darkroomengineering/satus"
+    },
+    {
+      "advisories": {
+        "source-map-js": [
+          {
+            "id": 1241209,
+            "url": "https://github.com/advisories/GHSA-68fv-2mgg-jv7q",
+            "title": "source-map-js allows event-loop denial of service through indexed source-map section offsets",
+            "severity": "high",
+            "vulnerable_versions": ">=1.0.0 <1.2.2",
+            "cwe": ["CWE-1284"],
+            "cvss": {
+              "score": 7.5,
+              "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:H"
+            }
+          }
+        ],
+        "vite": [
+          {
+            "id": 1242728,
+            "url": "https://github.com/advisories/GHSA-9jrq-w75r-8gcw",
+            "title": "Vite: Cross origin script execution through Vite custom middleware",
+            "severity": "low",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-80"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242734,
+            "url": "https://github.com/advisories/GHSA-rq7h-c2jc-7f22",
+            "title": "Vite: Files outside `server.fs.allow` could be served when project paths match system paths on non-Windows machine",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-22", "CWE-284"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242626,
+            "url": "https://github.com/advisories/GHSA-698v-4r3x-3vcv",
+            "title": "launch-editor: escapeCmdArgs() omits % escaping on Windows",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-78"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242655,
+            "url": "https://github.com/advisories/GHSA-r825-w8mm-5pxw",
+            "title": "launch-editor: Editor CLI flag misinterpretation causing arbitrary command execution for some editors",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-88"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242662,
+            "url": "https://github.com/advisories/GHSA-587h-7wmj-h5pm",
+            "title": "launch-editor: `fs.existsSync()` existence check can be bypassed on Windows",
+            "severity": "high",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-77"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          },
+          {
+            "id": 1242737,
+            "url": "https://github.com/advisories/GHSA-vfpm-58rq-9qcg",
+            "title": "Vite: First 4 bytes of files outside of `server.fs` setting is exposed by `?vite-wasm-instance`",
+            "severity": "moderate",
+            "vulnerable_versions": ">=8.3.0 <=8.3.2",
+            "cwe": ["CWE-22", "CWE-200", "CWE-209"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ]
+      },
+      "blobSha": "47521d4eb1bfc70a26903558fb59f4bd02f52aa6",
+      "path": "bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 7,
+        "remaining": 0,
+        "fixes": [
+          {
+            "name": "source-map-js",
+            "from": "1.2.1",
+            "to": "1.2.2",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": []
+          },
+          {
+            "name": "vite",
+            "from": "8.3.0",
+            "to": "8.3.3",
+            "downgrade": false,
+            "newerThanMinimumReleaseAge": false,
+            "packageJson": [
+              {
+                "file": "package.json",
+                "catalog": null,
+                "override": null,
+                "key": "vite",
+                "from": "8.3.0",
+                "to": "8.3.3"
+              }
+            ]
+          }
+        ],
+        "blocked": [],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918624336,
+      "repository": "Visorian/diagram-canvas-skill"
+    },
+    {
+      "advisories": {
+        "glob": [
+          {
+            "id": 1244013,
+            "url": "https://github.com/advisories/GHSA-3g3m-2fjr-6pw4",
+            "title": "Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal",
+            "severity": "moderate",
+            "vulnerable_versions": ">=9.0.0 <=14.0.1",
+            "cwe": ["CWE-400"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ],
+        "minimatch": [
+          {
+            "id": 1244623,
+            "url": "https://github.com/advisories/GHSA-g3hv-75wg-m249",
+            "title": "minimatch has potential denial of service via globparts amplification",
+            "severity": "moderate",
+            "vulnerable_versions": ">=7.0.0 <11.0.1",
+            "cwe": ["CWE-405"],
+            "cvss": {
+              "score": 0,
+              "vectorString": null
+            }
+          }
+        ]
+      },
+      "blobSha": "41650433e3c5a649fc47b05d8d400bbba0979f65",
+      "path": "bun.lock",
+      "plan": {
+        "dryRun": true,
+        "fixed": 0,
+        "remaining": 2,
+        "fixes": [],
+        "blocked": [
+          {
+            "name": "glob",
+            "from": "13.0.7",
+            "to": "14.0.2",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "@vercel/nft@1.11.1",
+                "range": "^13.0.0",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          },
+          {
+            "name": "minimatch",
+            "from": "10.2.6",
+            "to": "11.0.1",
+            "downgrade": false,
+            "latestFixes": false,
+            "blockers": [
+              {
+                "dependent": "glob@13.0.7",
+                "range": "^10.2.2",
+                "bundled": false,
+                "override": null
+              },
+              {
+                "dependent": "readdir-glob@3.0.0",
+                "range": "^10.2.2",
+                "bundled": false,
+                "override": null
+              }
+            ]
+          }
+        ],
+        "unfixable": [],
+        "manifestUnavailable": [],
+        "unmatched": [],
+        "unaudited": [],
+        "vulnerableAfterInstall": []
+      },
+      "ranAt": 1794918626451,
+      "repository": "UQBITZ/example-nuxt"
+    }
+  ],
+  "bun": "1.4.4"
+}

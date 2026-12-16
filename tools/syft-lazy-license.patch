@@ -1,0 +1,37 @@
+diff --git a/internal/licenses/scanner.go b/internal/licenses/scanner.go
+index d64c46b..afa602a 100644
+--- a/internal/licenses/scanner.go
++++ b/internal/licenses/scanner.go
+@@ -2,12 +2,9 @@ package licenses
+ 
+ import (
+ 	"context"
+-	"fmt"
+ 	"io"
+ 
+ 	"github.com/google/licensecheck"
+-
+-	"github.com/anchore/syft/internal/log"
+ )
+ 
+ const (
+@@ -49,17 +46,11 @@ func WithCoverage(coverage float64) Option {
+ 	}
+ }
+ 
+-// NewDefaultScanner returns a scanner that uses a new instance of the default licensecheck package scanner.
++// NewDefaultScanner uses the shared licensecheck scanner, initialized on its first scan.
+ func NewDefaultScanner(o ...Option) (Scanner, error) {
+-	s, err := licensecheck.NewScanner(licensecheck.BuiltinLicenses())
+-	if err != nil {
+-		log.WithFields("error", err).Trace("unable to create default license scanner")
+-		return nil, fmt.Errorf("unable to create default license scanner: %w", err)
+-	}
+-
+ 	newScanner := &scanner{
+ 		coverageThreshold: DefaultCoverageThreshold,
+-		scanner:           s.Scan,
++		scanner:           licensecheck.Scan,
+ 	}
+ 
+ 	for _, opt := range o {

@@ -1,0 +1,100 @@
+/* A finding's remediation: its state in the table and its steps in the finding's detail. */
+@layer tokens {
+  :root {
+    --remediation-ready: #7fcf9a;
+    --remediation-blocked: #f0a868;
+  }
+}
+
+@layer app {
+  .remediation-state {
+    color: var(--muted);
+  }
+  .remediation-state[data-state='fixable'],
+  .remediation-state[data-state='security-branch'],
+  .remediation-state[data-state='fixed-on-branch'] {
+    color: var(--remediation-ready);
+  }
+  .remediation-state[data-state='blocked'] {
+    color: var(--remediation-blocked);
+  }
+  .remediation-state[data-state='fix-published'],
+  .remediation-state[data-state='image'],
+  .remediation-state[data-state='bundled'] {
+    color: var(--text);
+  }
+
+  .finding-remediation {
+    display: grid;
+    gap: 10px;
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    font-size: var(--text-md);
+  }
+  .finding-remediation h3 {
+    margin: 0;
+    font-size: var(--text-lg);
+    font-weight: 600;
+  }
+  .remediation-step {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+  }
+  .remediation-step + .remediation-step {
+    padding-top: 10px;
+    border-top: 1px dashed var(--line);
+  }
+  .remediation-step p {
+    margin: 0;
+    max-width: 78ch;
+    overflow-wrap: anywhere;
+  }
+  .remediation-step a {
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+  }
+  .remediation-place code {
+    overflow-wrap: anywhere;
+  }
+  .remediation-code {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .remediation-code pre {
+    flex: 1 1 24rem;
+    min-width: 0;
+    margin: 0;
+    max-height: 240px;
+    overflow: auto;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--bg);
+    font-size: var(--text-sm);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .remediation-chains ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+  }
+  .remediation-chains li {
+    overflow-wrap: anywhere;
+  }
+
+  @media (--phone) {
+    .findings-table .remediation-state::before {
+      content: 'Remediation: ';
+      color: var(--faint);
+    }
+    .remediation-code pre {
+      flex-basis: 100%;
+    }
+  }
+}

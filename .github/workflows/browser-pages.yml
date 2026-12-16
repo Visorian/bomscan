@@ -1,0 +1,100 @@
+name: Browser build
+
+# Checks and builds the browser build (browser/) on pull requests that touch what it is made of,
+# and deploys it from main to the repository's private GitHub Pages site. The github-pages
+# environment decides which branches may deploy.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/browser-pages.yml
+      - browser/**
+      - bun.lock
+      - bunfig.toml
+      - engine/**
+      - engine-vm/pins.json
+      - package.json
+      - server/**
+      - shared/**
+      - src/**
+      - tools/build-engine.ts
+      - tools/engine-version.ts
+      - validation/public/*.json
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  # Deployments wait for each other; a pull request's builds replace each other.
+  group: browser-pages-${{ github.event_name == 'pull_request' && github.ref || 'deploy' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions: {}
+
+jobs:
+  build:
+    name: Check and build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # configure-pages reads the site's settings.
+      pages: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The dashboard and Wasm scanner derive their version from the latest tag and engine history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Install
+        run: |
+          bun install --frozen-lockfile
+          bun install --cwd browser --frozen-lockfile
+
+      - name: Check the browser build
+        run: bun run --cwd browser check
+
+      - name: Build the static site
+        env:
+          BOMSCAN_GITHUB_CLIENT_ID: ${{ vars.BOMSCAN_GITHUB_CLIENT_ID }}
+        run: bun run --cwd browser build
+
+      - name: Configure Pages
+        if: github.event_name != 'pull_request'
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload the site
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: browser/dist
+
+  deploy:
+    name: Deploy to Pages
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

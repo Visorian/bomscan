@@ -1,0 +1,108 @@
+{
+  "schemaVersion": "bomscan.public-comparison/v1",
+  "generatedAt": "2026-11-17T09:09:14Z",
+  "fixture": {
+    "name": "mailpit",
+    "repository": "https://github.com/axllent/mailpit",
+    "tag": "v1.34.0",
+    "revision": "55a301791fed4c757850bf7afb9672a1dace30bb",
+    "dockerfile": "Dockerfile",
+    "platform": "linux/amd64",
+    "buildArgs": {
+      "VERSION": "v1.34.0"
+    },
+    "baseOverrides": {
+      "alpine:latest": "alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+      "golang:alpine": "golang:alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
+    },
+    "image": "ghcr.io/axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e",
+    "provenanceMaterials": [
+      "sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+      "sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
+    ]
+  },
+  "input": {
+    "originalDockerfileSHA256": "e13f1453f8ad25efb62bb487fc00b89a85e208a25cd8ebeafe7363b7354ef8b6",
+    "validatedDockerfileSHA256": "f39b2bbcae81236d3223ee5ad810d1004dd11c28699ae3df22af991bbe5358d0"
+  },
+  "provenance": {
+    "attestationManifest": "sha256:4dff82dda396adc8f1f6584885c48cba1527963ab45c6c911b68cd1055afbc49",
+    "buildArgs": {
+      "VERSION": "v1.34.0"
+    },
+    "platformManifest": "sha256:5040a9c533087d25dcb8f2ac748f45c9be5f7bc1d9fe5b860afb9597a2471d57",
+    "resolvedDependencies": [
+      "pkg:docker/alpine@latest?platform=linux%2Famd64@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
+      "pkg:docker/golang@alpine?platform=linux%2Famd64@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
+    ],
+    "revision": "55a301791fed4c757850bf7afb9672a1dace30bb",
+    "source": "https://github.com/axllent/mailpit"
+  },
+  "tools": {
+    "comparerGo": "go1.26.9",
+    "engineSHA256": "64a9a5d26153a9e21a3937cec4051c807205a6ae3f6e255d3b4b0659afd2a368",
+    "kernel": "7.2.8",
+    "syftSHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098"
+  },
+  "build": {
+    "exitCode": 0,
+    "wallSeconds": 61.267964712,
+    "maxProcessRSSBytes": 772632576,
+    "cgroupPeakBytes": 2861211648,
+    "subject": "sha256:1a7493370a1c4733f643d3daebda8326b4b2ff8698b24229210c065955706f08",
+    "sbomSHA256": "e88b3a15145309893a4c151b38cdaedf57763faf3d21fde66ffadfb2ebbe7af2",
+    "components": 71
+  },
+  "fetch": {
+    "exitCode": 0,
+    "wallSeconds": 2.590647955,
+    "maxProcessRSSBytes": 100556800,
+    "cgroupPeakBytes": 130453504,
+    "subject": "sha256:5040a9c533087d25dcb8f2ac748f45c9be5f7bc1d9fe5b860afb9597a2471d57",
+    "sbomSHA256": "a76f86ad72701c0cd9d442dafdaf288e1b74fce546c08b161733f819d088c4d7",
+    "components": 71
+  },
+  "totals": {
+    "buildPackages": 71,
+    "fetchPackages": 71,
+    "shared": 71,
+    "missing": 0,
+    "extra": 0,
+    "versionMismatched": 0
+  },
+  "ecosystems": {
+    "apk": {
+      "buildPackages": 17,
+      "fetchPackages": 17,
+      "shared": 17,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    },
+    "golang": {
+      "buildPackages": 53,
+      "fetchPackages": 53,
+      "shared": 53,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    },
+    "no-purl": {
+      "buildPackages": 1,
+      "fetchPackages": 1,
+      "shared": 1,
+      "missing": 0,
+      "extra": 0,
+      "versionMismatched": 0,
+      "missingPackages": [],
+      "extraPackages": [],
+      "versionMismatchedPackages": []
+    }
+  }
+}

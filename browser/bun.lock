@@ -1,0 +1,18 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "bomscan-browser",
+      "dependencies": {
+        "unkernel": "0.3.0-261211-8c60aa6",
+      },
+    },
+  },
+  "patchedDependencies": {
+    "unkernel@0.3.0-261211-8c60aa6": "patches/unkernel@0.3.0-261211-8c60aa6.patch",
+  },
+  "packages": {
+    "unkernel": ["unkernel@0.3.0-261211-8c60aa6", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g=="],
+  }
+}

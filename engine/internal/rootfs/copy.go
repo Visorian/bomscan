@@ -1,0 +1,1237 @@
+package rootfs
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"syscall"
+
+	"github.com/moby/patternmatcher"
+	"golang.org/x/sync/errgroup"
+	"golang.org/x/sys/unix"
+)
+
+// ErrFallbackCopy signals that zero-copy layer hardlinking cannot preserve exact
+// overlayfs semantics for a COPY instruction and the caller should fall back to
+// mounted Copy.
+var ErrFallbackCopy = errors.New("fallback to mounted copy")
+
+type entry struct {
+	name  string
+	info  fs.FileInfo
+	check *inputStamp
+}
+
+// selection names a COPY source as written and the root its entries were read from.
+// They differ when the source is a symlink: BuildKit copies the link's target under the
+// link's name, while links nested inside the source stay links.
+type selection struct {
+	name    string
+	root    string
+	info    fs.FileInfo
+	entries []entry
+}
+
+func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, destination string, uid, gid int, matcher *patternmatcher.PatternMatcher) error {
+	source, err := Open(sourceRoot)
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	dest, err := Open(destRoot)
+	if err != nil {
+		return err
+	}
+	defer dest.Close()
+	selected, err := selectSources(ctx, source, sources, matcher)
+	if err != nil {
+		return err
+	}
+	return copySelected(ctx, source, dest, selected, destination, uid, gid, false)
+}
+
+type regCopyJob struct {
+	from          string
+	name          string
+	origName      string
+	info          fs.FileInfo
+	check         *inputStamp
+	uid           int
+	gid           int
+	verifyContent bool
+}
+
+type hardlinkJob struct {
+	source string
+	dest   string
+}
+
+func copySelected(ctx context.Context, source, dest *FS, selected []selection, destination string, uid, gid int, verifyContent bool) error {
+	directory := strings.HasSuffix(destination, "/") || len(selected) > 1
+	resolved, err := dest.Resolve(destination, true)
+	if err != nil {
+		return err
+	}
+	if info, err := dest.Root.Stat(resolved); err == nil {
+		directory = directory || info.IsDir()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if len(selected) > 1 && !strings.HasSuffix(destination, "/") {
+		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
+	}
+	srcRC := newResolveCache(source)
+	dstRC := newResolveCache(dest)
+	links := make(map[fileIdentity]string)
+
+	var regJobs []regCopyJob
+	var hardlinks []hardlinkJob
+	pendingTargets := make(map[string]struct{})
+
+	flushBatch := func() error {
+		if len(regJobs) > 0 {
+			if err := runRegCopyJobs(ctx, source, dest, regJobs); err != nil {
+				return err
+			}
+			regJobs = regJobs[:0]
+		}
+		for _, hl := range hardlinks {
+			if err := dest.Root.Link(hl.source, hl.dest); err != nil {
+				return err
+			}
+		}
+		hardlinks = hardlinks[:0]
+		clear(pendingTargets)
+		return nil
+	}
+
+	for _, sel := range selected {
+		base := destination
+		if !sel.info.IsDir() && directory {
+			base = path.Join(destination, path.Base(sel.name))
+		}
+		var directories []struct {
+			name string
+			info fs.FileInfo
+		}
+		for _, e := range sel.entries {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			relative := strings.TrimPrefix(strings.TrimPrefix(e.name, sel.root), "/")
+			if sel.root == "." {
+				relative = e.name
+			}
+			target := path.Join(base, relative)
+			cleanTarget := strings.TrimPrefix(path.Clean("/"+target), "/")
+			var name string
+			if cleanTarget == "" {
+				name = "."
+			} else {
+				resolvedParent, err := dstRC.mkdirAll(path.Dir(cleanTarget), 0o755)
+				if err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				targetBase := path.Base(cleanTarget)
+				name = targetBase
+				if resolvedParent != "." {
+					name = resolvedParent + "/" + targetBase
+				}
+			}
+			if _, colliding := pendingTargets[name]; colliding {
+				if err := flushBatch(); err != nil {
+					return err
+				}
+			}
+			from, err := srcRC.resolveParentChild(e.name)
+			if err != nil {
+				return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+			}
+			if e.check != nil {
+				info, err := source.Root.Lstat(from)
+				if err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				if !e.check.sameMetadata(info) {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, changedInput(e.name))
+				}
+			}
+			switch {
+			case e.info.IsDir():
+				removed, err := removeExistingTracked(dest, name, true)
+				if err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				if removed {
+					dstRC.invalidatePrefix(target)
+					dstRC.invalidatePrefix(name)
+				}
+				if err := dest.Root.MkdirAll(name, 0o755); err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				directories = append(directories, struct {
+					name string
+					info fs.FileInfo
+				}{target, e.info})
+			case e.info.Mode()&os.ModeSymlink != 0:
+				if _, err := removeExistingTracked(dest, name, false); err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				dstRC.invalidatePrefix(target)
+				dstRC.invalidatePrefix(name)
+				link, err := source.Root.Readlink(from)
+				if err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				if e.check != nil && link != e.check.link {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, changedInput(e.name))
+				}
+				if err := dest.Root.Symlink(link, name); err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				owner, group := ownership(e.info)
+				if uid >= 0 {
+					owner = uid
+				}
+				if gid >= 0 {
+					group = gid
+				}
+				if err := dest.Root.Lchown(name, owner, group); err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+			case e.info.Mode().IsRegular():
+				removed, err := removeExistingTracked(dest, name, false)
+				if err != nil {
+					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
+				}
+				if removed {
+					dstRC.invalidatePrefix(target)
+					dstRC.invalidatePrefix(name)
+				}
+				stat, ok := e.info.Sys().(*syscall.Stat_t)
+				var identity fileIdentity
+				if ok && stat.Nlink > 1 {
+					identity = fileIdentity{uint64(stat.Dev), stat.Ino}
+					if previous, exists := links[identity]; exists {
+						hardlinks = append(hardlinks, hardlinkJob{source: previous, dest: name})
+						pendingTargets[name] = struct{}{}
+						continue
+					}
+					links[identity] = name
+				}
+				regJobs = append(regJobs, regCopyJob{
+					from:          from,
+					name:          name,
+					origName:      e.name,
+					info:          e.info,
+					check:         e.check,
+					uid:           uid,
+					gid:           gid,
+					verifyContent: verifyContent,
+				})
+				pendingTargets[name] = struct{}{}
+			default:
+				return fmt.Errorf("copy %q to %q: unsupported source file mode %s", e.name, target, e.info.Mode())
+			}
+		}
+		if err := flushBatch(); err != nil {
+			return err
+		}
+		for i := len(directories) - 1; i >= 0; i-- {
+			d := directories[i]
+			name, err := dstRC.resolveDir(d.name)
+			if err != nil {
+				return err
+			}
+			if err := copyMetadata(dest, name, d.info, uid, gid); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func runRegCopyJobs(ctx context.Context, source, dest *FS, jobs []regCopyJob) error {
+	if len(jobs) <= 4 || runtime.NumCPU() <= 1 {
+		copyBuf := make([]byte, 256*1024)
+		for _, job := range jobs {
+			if err := executeRegCopyJob(ctx, source, dest, job, copyBuf); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	workers := min(max(runtime.NumCPU(), 2), 8)
+	if workers > len(jobs) {
+		workers = len(jobs)
+	}
+	g, gctx := errgroup.WithContext(ctx)
+	ch := make(chan regCopyJob, workers*2)
+	for range workers {
+		g.Go(func() error {
+			copyBuf := make([]byte, 256*1024)
+			for job := range ch {
+				if err := executeRegCopyJob(gctx, source, dest, job, copyBuf); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	g.Go(func() error {
+		defer close(ch)
+		for _, job := range jobs {
+			select {
+			case ch <- job:
+			case <-gctx.Done():
+				return gctx.Err()
+			}
+		}
+		return nil
+	})
+	return g.Wait()
+}
+
+func executeRegCopyJob(ctx context.Context, source, dest *FS, job regCopyJob, copyBuf []byte) error {
+	flags := os.O_RDONLY
+	if job.check != nil {
+		flags |= syscall.O_NOFOLLOW
+	}
+	in, err := source.Root.OpenFile(job.from, flags, 0)
+	if err != nil {
+		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, err)
+	}
+	if job.check != nil {
+		info, statErr := in.Stat()
+		if statErr != nil || !job.check.sameMetadata(info) {
+			return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, errors.Join(changedInput(job.origName), statErr, in.Close()))
+		}
+	}
+	out, err := dest.Root.OpenFile(job.name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, errors.Join(err, in.Close()))
+	}
+	var copyErr error
+	if job.check != nil && job.verifyContent {
+		h := sha256.New()
+		_, copyErr = io.CopyBuffer(io.MultiWriter(out, h), &contextReader{ctx: ctx, r: in}, copyBuf)
+		if hex.EncodeToString(h.Sum(nil)) != job.check.digest {
+			copyErr = errors.Join(copyErr, changedInput(job.origName))
+		}
+		info, statErr := in.Stat()
+		if statErr != nil || !job.check.sameMetadata(info) {
+			copyErr = errors.Join(copyErr, changedInput(job.origName), statErr)
+		}
+	} else {
+		copyErr = copyRegularFD(ctx, out, in, job.info.Size(), copyBuf)
+		if copyErr == nil && job.check != nil {
+			info, statErr := in.Stat()
+			if statErr != nil || !sameExactStat(job.check.info, info) {
+				copyErr = errors.Join(changedInput(job.origName), statErr)
+			}
+		}
+	}
+	var metaErr error
+	if copyErr == nil {
+		owner, group := ownership(job.info)
+		if job.uid >= 0 {
+			owner = job.uid
+		}
+		if job.gid >= 0 {
+			group = job.gid
+		}
+		metaErr = applyFDMetadata(out, owner, group, job.info.Mode(), job.info.ModTime(), nil)
+	}
+	if err := errors.Join(copyErr, metaErr, in.Close(), out.Close()); err != nil {
+		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, err)
+	}
+	return nil
+}
+
+// CopyFromLayers hardlinks COPY --from=<stage> regular files directly from
+// immutable backing cache layers (srcLayers, top-to-bottom) into an empty
+// unmounted overlay upper directory (upperDir), avoiding both overlayfs mounts
+// and file byte copies whenever semantics allow.
+func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir string, sources []string, destination string, uid, gid int, ignoreOwnership bool) error {
+	if len(srcLayers) == 0 || len(sources) == 0 {
+		return ErrFallbackCopy
+	}
+	for _, layer := range srcLayers {
+		if !sameDevicePath(layer, upperDir) {
+			return ErrFallbackCopy
+		}
+	}
+	if len(sources) > 1 && !strings.HasSuffix(destination, "/") {
+		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
+	}
+	// Never hardlink when source and destination share any backing layer: both
+	// paths would remain visible in the merged rootfs with a shared inode,
+	// producing synthetic tar hardlinks in rootfs.Digest.
+	dstLayerSet := make(map[string]struct{}, len(dstLayers))
+	for _, l := range dstLayers {
+		dstLayerSet[l] = struct{}{}
+	}
+	for _, l := range srcLayers {
+		if _, overlap := dstLayerSet[l]; overlap {
+			return ErrFallbackCopy
+		}
+	}
+
+	for _, pattern := range sources {
+		if strings.ContainsAny(pattern, "*?[\\") {
+			return ErrFallbackCopy
+		}
+		if _, err := archivePath(strings.TrimPrefix(pattern, "/")); err != nil {
+			return err
+		}
+	}
+
+	dstClean := strings.TrimPrefix(path.Clean("/"+destination), "/")
+	if dstClean == "" {
+		dstClean = "."
+	}
+
+	// Inspect destination ancestors and target in dstLayers.
+	type dirMeta struct {
+		rel  string
+		info fs.FileInfo
+	}
+	var dstAncestors []dirMeta
+	dstIsDir := strings.HasSuffix(destination, "/") || len(sources) > 1
+	dstExistsNonEmpty := false
+
+	if dstClean != "." {
+		parts := strings.Split(dstClean, "/")
+		cur := ""
+		for i, part := range parts {
+			if cur == "" {
+				cur = part
+			} else {
+				cur += "/" + part
+			}
+			_, info, found, err := lookupInLayers(dstLayers, cur)
+			if err != nil {
+				return ErrFallbackCopy
+			}
+			if !found {
+				break
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				return ErrFallbackCopy
+			}
+			isLast := i == len(parts)-1
+			if !isLast {
+				if !info.IsDir() {
+					return ErrFallbackCopy
+				}
+				dstAncestors = append(dstAncestors, dirMeta{rel: cur, info: info})
+			} else {
+				if info.IsDir() {
+					dstIsDir = true
+					dstAncestors = append(dstAncestors, dirMeta{rel: cur, info: info})
+					nonEmpty, err := dirHasEntriesInLayers(dstLayers, cur)
+					if err != nil {
+						return ErrFallbackCopy
+					}
+					dstExistsNonEmpty = nonEmpty
+				} else {
+					// Replacing an existing file in dstLayers: safe only for single regular file;
+					// fall back to overlayfs so type replacements stay exact.
+					return ErrFallbackCopy
+				}
+			}
+		}
+	} else {
+		dstIsDir = true
+		dstExistsNonEmpty = len(dstLayers) > 0
+	}
+
+	type linkOp struct {
+		srcPath string
+		dstRel  string
+	}
+	type symlinkOp struct {
+		target string
+		dstRel string
+		uid    int
+		gid    int
+	}
+	type mkdirOp struct {
+		dstRel string
+		info   fs.FileInfo
+		uid    int
+		gid    int
+	}
+
+	var links []linkOp
+	var symlinks []symlinkOp
+	var dirs []mkdirOp
+	seenDirs := make(map[string]struct{})
+	seenTargets := make(map[string]struct{})
+
+	ensureDir := func(rel string) error {
+		if rel == "" || rel == "." {
+			return nil
+		}
+		if _, ok := seenDirs[rel]; ok {
+			return nil
+		}
+		if err := os.MkdirAll(filepath.Join(upperDir, rel), 0o755); err != nil {
+			return err
+		}
+		for cur := rel; cur != "" && cur != "."; cur = path.Dir(cur) {
+			seenDirs[cur] = struct{}{}
+		}
+		return nil
+	}
+
+	for _, ancestor := range dstAncestors {
+		if err := ensureDir(ancestor.rel); err != nil {
+			return err
+		}
+		o, g := ownership(ancestor.info)
+		dirs = append(dirs, mkdirOp{dstRel: ancestor.rel, info: ancestor.info, uid: o, gid: g})
+	}
+
+	for _, rawSrc := range sources {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		srcClean := strings.TrimPrefix(path.Clean("/"+rawSrc), "/")
+		if srcClean == "" {
+			srcClean = "."
+		}
+		// Reject symlinks anywhere along srcClean ancestors in srcLayers.
+		if srcClean != "." {
+			parts := strings.Split(srcClean, "/")
+			cur := ""
+			for _, part := range parts {
+				if cur == "" {
+					cur = part
+				} else {
+					cur += "/" + part
+				}
+				_, info, found, err := lookupInLayers(srcLayers, cur)
+				if err != nil {
+					return ErrFallbackCopy
+				}
+				if !found {
+					return fmt.Errorf("COPY source %q does not exist", rawSrc)
+				}
+				if info.Mode()&os.ModeSymlink != 0 {
+					return ErrFallbackCopy
+				}
+			}
+		}
+		srcLayerPath, srcInfo, found, err := lookupInLayers(srcLayers, srcClean)
+		if err != nil {
+			return ErrFallbackCopy
+		}
+		if !found {
+			return fmt.Errorf("COPY source %q does not exist", rawSrc)
+		}
+
+		base := dstClean
+		if !srcInfo.IsDir() && dstIsDir {
+			if base == "." {
+				base = path.Base(srcClean)
+			} else {
+				base = path.Join(base, path.Base(srcClean))
+			}
+		}
+
+		visitEntry := func(fullPath, relUnderSrc string, info fs.FileInfo) error {
+			target := base
+			if relUnderSrc != "" && relUnderSrc != "." {
+				if target == "." {
+					target = relUnderSrc
+				} else {
+					target = path.Join(target, relUnderSrc)
+				}
+			}
+			if _, dup := seenTargets[target]; dup {
+				return ErrFallbackCopy
+			}
+			if dstExistsNonEmpty && target != "." {
+				_, existingInfo, exists, err := lookupInLayers(dstLayers, target)
+				if err != nil {
+					return ErrFallbackCopy
+				}
+				if exists {
+					// Symlink or type mismatch in lower layer requires overlay whiteout/copy-up.
+					if existingInfo.Mode()&os.ModeSymlink != 0 || existingInfo.IsDir() != info.IsDir() {
+						return ErrFallbackCopy
+					}
+				}
+			}
+			seenTargets[target] = struct{}{}
+
+			switch {
+			case info.IsDir():
+				if err := ensureDir(target); err != nil {
+					return err
+				}
+				o, g := ownership(info)
+				if !ignoreOwnership {
+					if uid >= 0 {
+						o = uid
+					}
+					if gid >= 0 {
+						g = gid
+					}
+				}
+				if target != "." {
+					dirs = append(dirs, mkdirOp{dstRel: target, info: info, uid: o, gid: g})
+				}
+			case info.Mode()&os.ModeSymlink != 0:
+				linkTarget, err := os.Readlink(fullPath)
+				if err != nil {
+					return err
+				}
+				if err := ensureDir(path.Dir(target)); err != nil {
+					return err
+				}
+				o, g := ownership(info)
+				if !ignoreOwnership {
+					if uid >= 0 {
+						o = uid
+					}
+					if gid >= 0 {
+						g = gid
+					}
+				}
+				symlinks = append(symlinks, symlinkOp{target: linkTarget, dstRel: target, uid: o, gid: g})
+			case info.Mode().IsRegular():
+				if !ignoreOwnership && (uid >= 0 || gid >= 0) {
+					o, g := ownership(info)
+					if (uid >= 0 && o != uid) || (gid >= 0 && g != gid) {
+						return ErrFallbackCopy
+					}
+				}
+				if err := ensureDir(path.Dir(target)); err != nil {
+					return err
+				}
+				links = append(links, linkOp{srcPath: fullPath, dstRel: target})
+			default:
+				return ErrFallbackCopy
+			}
+			return nil
+		}
+
+		if !srcInfo.IsDir() {
+			if err := visitEntry(srcLayerPath, "", srcInfo); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := walkMergedLayers(ctx, srcLayers, srcClean, visitEntry); err != nil {
+			return err
+		}
+	}
+
+	// Execute symlinks.
+	for _, sym := range symlinks {
+		dstFull := filepath.Join(upperDir, sym.dstRel)
+		if err := os.Symlink(sym.target, dstFull); err != nil {
+			return err
+		}
+		if err := os.Lchown(dstFull, sym.uid, sym.gid); err != nil {
+			return err
+		}
+	}
+
+	// Execute hardlinks (in parallel for large trees).
+	if len(links) <= 64 || runtime.NumCPU() <= 1 {
+		for _, op := range links {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := os.Link(op.srcPath, filepath.Join(upperDir, op.dstRel)); err != nil {
+				if errors.Is(err, unix.EXDEV) || errors.Is(err, unix.EMLINK) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+					return ErrFallbackCopy
+				}
+				return err
+			}
+		}
+	} else {
+		workers := min(max(runtime.NumCPU(), 2), 8)
+		g, gctx := errgroup.WithContext(ctx)
+		ch := make(chan linkOp, workers*8)
+		for range workers {
+			g.Go(func() error {
+				for op := range ch {
+					if err := os.Link(op.srcPath, filepath.Join(upperDir, op.dstRel)); err != nil {
+						if errors.Is(err, unix.EXDEV) || errors.Is(err, unix.EMLINK) || errors.Is(err, unix.EPERM) || errors.Is(err, unix.EACCES) {
+							return ErrFallbackCopy
+						}
+						return err
+					}
+				}
+				return nil
+			})
+		}
+		g.Go(func() error {
+			defer close(ch)
+			for _, op := range links {
+				select {
+				case ch <- op:
+				case <-gctx.Done():
+					return gctx.Err()
+				}
+			}
+			return nil
+		})
+		if err := g.Wait(); err != nil {
+			return err
+		}
+	}
+
+	// Restore directory metadata in reverse order.
+	for i := len(dirs) - 1; i >= 0; i-- {
+		d := dirs[i]
+		dstFull := filepath.Join(upperDir, d.dstRel)
+		if err := os.Chown(dstFull, d.uid, d.gid); err != nil {
+			return err
+		}
+		if err := os.Chmod(dstFull, d.info.Mode()); err != nil {
+			return err
+		}
+		if err := os.Chtimes(dstFull, d.info.ModTime(), d.info.ModTime()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isOverlayWhiteout(info fs.FileInfo) bool {
+	if info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Rdev == 0
+}
+
+func isOverlayOpaqueDir(fullPath string) (bool, error) {
+	var buf [8]byte
+	n, err := unix.Lgetxattr(fullPath, "user.overlay.opaque", buf[:])
+	if errors.Is(err, unix.ENODATA) || errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.ENOENT) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return n == 1 && buf[0] == 'y', nil
+}
+
+// layerEntryResult describes the result of walking rel component-by-component
+// inside a single overlayfs backing layer without following any symlinks.
+type layerEntryResult struct {
+	fullPath     string
+	info         fs.FileInfo
+	found        bool
+	whitedOut    bool
+	nonDirParent bool
+	opaque       bool
+}
+
+// inspectInLayer resolves rel inside layer strictly component-by-component
+// confined by os.OpenRoot so symlinks in any layer can never be traversed or
+// escape into the host filesystem.
+func inspectInLayer(layer, rel string) (layerEntryResult, error) {
+	clean := strings.TrimPrefix(path.Clean("/"+rel), "/")
+	if clean == "" || clean == "." {
+		info, err := os.Lstat(layer)
+		if err != nil {
+			return layerEntryResult{}, err
+		}
+		if isOverlayWhiteout(info) {
+			return layerEntryResult{found: true, whitedOut: true, info: info, opaque: true}, nil
+		}
+		opaque := false
+		if info.IsDir() {
+			opaque, err = isOverlayOpaqueDir(layer)
+			if err != nil {
+				return layerEntryResult{}, err
+			}
+		}
+		return layerEntryResult{fullPath: layer, info: info, found: true, opaque: opaque}, nil
+	}
+
+	root, err := os.OpenRoot(layer)
+	if err != nil {
+		return layerEntryResult{}, err
+	}
+	defer root.Close()
+
+	parts := strings.Split(clean, "/")
+	cur := ""
+	ancestorOpaque := false
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		info, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return layerEntryResult{opaque: ancestorOpaque}, nil
+		}
+		if err != nil {
+			return layerEntryResult{}, err
+		}
+		isLast := i == len(parts)-1
+		if isOverlayWhiteout(info) {
+			return layerEntryResult{found: isLast, whitedOut: true, info: info, opaque: true}, nil
+		}
+		if !isLast {
+			if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+				return layerEntryResult{nonDirParent: true, opaque: true}, nil
+			}
+			opq, err := isOverlayOpaqueDir(filepath.Join(layer, cur))
+			if err != nil {
+				return layerEntryResult{}, err
+			}
+			if opq {
+				ancestorOpaque = true
+			}
+			continue
+		}
+		// Every ancestor 0..i-1 has been verified as a real non-symlink dir inside layer.
+		full := filepath.Join(layer, cur)
+		opq := ancestorOpaque
+		if info.IsDir() {
+			dirOpq, err := isOverlayOpaqueDir(full)
+			if err != nil {
+				return layerEntryResult{}, err
+			}
+			if dirOpq {
+				opq = true
+			}
+		}
+		return layerEntryResult{
+			fullPath: full,
+			info:     info,
+			found:    true,
+			opaque:   opq,
+		}, nil
+	}
+	return layerEntryResult{}, nil
+}
+
+// DirExistsInLayers checks whether dirPath already exists as a real non-symlink
+// directory across top-to-bottom overlayfs layers, respecting whiteouts, opaque
+// directories, and non-directory/symlink replacements without traversing symlinks.
+func DirExistsInLayers(layers []string, dirPath string) bool {
+	clean := strings.TrimPrefix(path.Clean("/"+dirPath), "/")
+	if clean == "" || clean == "." {
+		return true
+	}
+	parts := strings.Split(clean, "/")
+	cur := ""
+	for i, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		_, info, found, err := lookupInLayers(layers, cur)
+		if err != nil || !found {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return false
+		}
+		if i == len(parts)-1 {
+			return true
+		}
+	}
+	return false
+}
+
+func lookupInLayers(layers []string, rel string) (string, fs.FileInfo, bool, error) {
+	for _, layer := range layers {
+		res, err := inspectInLayer(layer, rel)
+		if err != nil {
+			return "", nil, false, err
+		}
+		if res.whitedOut || res.nonDirParent {
+			return "", nil, false, nil
+		}
+		if res.found {
+			return res.fullPath, res.info, true, nil
+		}
+		if res.opaque {
+			return "", nil, false, nil
+		}
+	}
+	return "", nil, false, nil
+}
+
+func dirHasEntriesInLayers(layers []string, rel string) (bool, error) {
+	for _, layer := range layers {
+		res, err := inspectInLayer(layer, rel)
+		if err != nil {
+			return false, err
+		}
+		if res.whitedOut || res.nonDirParent {
+			return false, nil
+		}
+		if !res.found {
+			if res.opaque {
+				return false, nil
+			}
+			continue
+		}
+		if !res.info.IsDir() {
+			return false, nil
+		}
+		entries, err := os.ReadDir(res.fullPath)
+		if err != nil {
+			return false, err
+		}
+		if len(entries) > 0 {
+			return true, nil
+		}
+		if res.opaque {
+			return false, nil
+		}
+	}
+	return false, nil
+}
+
+func walkMergedLayers(ctx context.Context, layers []string, rootRel string, visit func(fullPath, relUnderSrc string, info fs.FileInfo) error) error {
+	var walkDir func(relUnderSrc string, activeLayers []string) error
+	walkDir = func(relUnderSrc string, activeLayers []string) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		type childRec struct {
+			name         string
+			fullPath     string
+			info         fs.FileInfo
+			whitedOut    bool
+			childLayers  []string
+			opaqueCutoff bool
+		}
+		children := make(map[string]*childRec)
+		var names []string
+
+		for _, layer := range activeLayers {
+			dirRel := rootRel
+			if relUnderSrc != "" {
+				if dirRel == "." {
+					dirRel = relUnderSrc
+				} else {
+					dirRel = path.Join(dirRel, relUnderSrc)
+				}
+			}
+			fullDir := layer
+			if dirRel != "." {
+				fullDir = filepath.Join(layer, dirRel)
+			}
+			info, err := os.Lstat(fullDir)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if isOverlayWhiteout(info) || !info.IsDir() {
+				break
+			}
+			entries, err := os.ReadDir(fullDir)
+			if err != nil {
+				return err
+			}
+			for _, de := range entries {
+				name := de.Name()
+				cFull := filepath.Join(fullDir, name)
+				cInfo, err := de.Info()
+				if err != nil {
+					return err
+				}
+				rec, exists := children[name]
+				if !exists {
+					rec = &childRec{name: name, fullPath: cFull, info: cInfo}
+					if isOverlayWhiteout(cInfo) {
+						rec.whitedOut = true
+					}
+					children[name] = rec
+					names = append(names, name)
+				}
+				if !rec.whitedOut && rec.info.IsDir() && !rec.opaqueCutoff {
+					if isOverlayWhiteout(cInfo) || !cInfo.IsDir() {
+						rec.opaqueCutoff = true
+					} else {
+						rec.childLayers = append(rec.childLayers, layer)
+						opaque, err := isOverlayOpaqueDir(cFull)
+						if err != nil {
+							return err
+						}
+						if opaque {
+							rec.opaqueCutoff = true
+						}
+					}
+				}
+			}
+			opaque, err := isOverlayOpaqueDir(fullDir)
+			if err != nil {
+				return err
+			}
+			if opaque {
+				break
+			}
+		}
+
+		slices.Sort(names)
+		for _, name := range names {
+			rec := children[name]
+			if rec.whitedOut {
+				continue
+			}
+			childRel := name
+			if relUnderSrc != "" {
+				childRel = relUnderSrc + "/" + name
+			}
+			if err := visit(rec.fullPath, childRel, rec.info); err != nil {
+				return err
+			}
+			if rec.info.IsDir() {
+				if err := walkDir(childRel, rec.childLayers); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	// Visit root dir itself first (preserving directory metadata on destination).
+	topPath, topInfo, found, err := lookupInLayers(layers, rootRel)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return ErrFallbackCopy
+	}
+	if err := visit(topPath, "", topInfo); err != nil {
+		return err
+	}
+	// Filter active layers for rootRel down to any whiteout, non-dir, symlink
+	// ancestor, or opaque cutoff without ever following symlinks.
+	var rootLayers []string
+	for _, layer := range layers {
+		res, err := inspectInLayer(layer, rootRel)
+		if err != nil {
+			return err
+		}
+		if res.whitedOut || res.nonDirParent {
+			break
+		}
+		if !res.found {
+			if res.opaque {
+				break
+			}
+			continue
+		}
+		if !res.info.IsDir() {
+			break
+		}
+		rootLayers = append(rootLayers, layer)
+		if res.opaque {
+			break
+		}
+	}
+	return walkDir("", rootLayers)
+}
+
+func selectSources(ctx context.Context, f *FS, sources []string, matcher *patternmatcher.PatternMatcher) ([]selection, error) {
+	if len(sources) == 0 {
+		return nil, errors.New("COPY has no sources")
+	}
+	var selected []selection
+	for _, pattern := range sources {
+		name := strings.TrimPrefix(pattern, "/")
+		if _, err := archivePath(name); err != nil {
+			return nil, err
+		}
+		matches, err := expandGlob(f, path.Clean(name))
+		if err != nil {
+			return nil, err
+		}
+		if len(matches) == 0 {
+			return nil, fmt.Errorf("COPY source %q does not exist", pattern)
+		}
+		found := false
+		for _, match := range matches {
+			resolved, err := f.Resolve(match, false)
+			if err != nil {
+				return nil, err
+			}
+			info, err := f.Root.Lstat(resolved)
+			if err != nil {
+				return nil, fmt.Errorf("read COPY source %q: %w", match, err)
+			}
+			if info.Mode()&os.ModeSymlink != 0 {
+				if matcher != nil {
+					excluded, err := matcher.MatchesOrParentMatches(resolved)
+					if err != nil {
+						return nil, err
+					}
+					if excluded {
+						continue
+					}
+				}
+				// Resolve keeps absolute and parent-relative targets inside the source root.
+				if resolved, err = f.Resolve(resolved, true); err != nil {
+					return nil, err
+				}
+				if info, err = f.Root.Lstat(resolved); err != nil {
+					return nil, fmt.Errorf("read COPY source %q: %w", match, err)
+				}
+			}
+			var entries []entry
+			if err := walkSource(ctx, f, resolved, info, matcher, &entries); err != nil {
+				return nil, err
+			}
+			if len(entries) > 0 {
+				selected = append(selected, selection{match, resolved, info, entries})
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("COPY source %q is excluded by .dockerignore", pattern)
+		}
+	}
+	return selected, nil
+}
+
+func expandGlob(f *FS, pattern string) ([]string, error) {
+	if !strings.ContainsAny(pattern, "*?[\\") {
+		return []string{pattern}, nil
+	}
+	parts := strings.Split(pattern, "/")
+	candidates := []string{"."}
+	for _, part := range parts {
+		var next []string
+		for _, parent := range candidates {
+			resolved, err := f.Resolve(parent, true)
+			if err != nil {
+				return nil, err
+			}
+			dir, err := f.Root.Open(resolved)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			children, readErr := dir.ReadDir(-1)
+			if err := errors.Join(readErr, dir.Close()); err != nil {
+				return nil, err
+			}
+			for _, child := range children {
+				match, err := path.Match(part, child.Name())
+				if err != nil {
+					return nil, err
+				}
+				if match {
+					next = append(next, path.Join(parent, child.Name()))
+				}
+			}
+		}
+		candidates = next
+	}
+	slices.Sort(candidates)
+	return candidates, nil
+}
+
+func walkSource(ctx context.Context, f *FS, name string, info fs.FileInfo, matcher *patternmatcher.PatternMatcher, entries *[]entry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	excluded := false
+	if matcher != nil && name != "." {
+		var err error
+		excluded, err = matcher.MatchesOrParentMatches(name)
+		if err != nil {
+			return err
+		}
+	}
+	if !excluded {
+		*entries = append(*entries, entry{name: name, info: info})
+	}
+	if !info.IsDir() || (excluded && !matcher.Exclusions()) {
+		return nil
+	}
+	dir, err := f.Root.Open(name)
+	if err != nil {
+		return err
+	}
+	children, readErr := dir.ReadDir(-1)
+	if err := errors.Join(readErr, dir.Close()); err != nil {
+		return err
+	}
+	slices.SortFunc(children, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for _, child := range children {
+		childInfo, err := child.Info()
+		if err != nil {
+			return err
+		}
+		childName := child.Name()
+		if name != "." {
+			childName = name + "/" + childName
+		}
+		if err := walkSource(ctx, f, childName, childInfo, matcher, entries); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type fileIdentity struct{ device, inode uint64 }
+
+func copyMetadata(dest *FS, name string, info fs.FileInfo, uid, gid int) error {
+	owner, group := ownership(info)
+	if uid >= 0 {
+		owner = uid
+	}
+	if gid >= 0 {
+		group = gid
+	}
+	if err := dest.Root.Chown(name, owner, group); err != nil {
+		return err
+	}
+	if err := dest.Root.Chmod(name, info.Mode()); err != nil {
+		return err
+	}
+	return dest.Root.Chtimes(name, info.ModTime(), info.ModTime())
+}
+
+func ownership(info fs.FileInfo) (int, int) {
+	if stat, ok := info.Sys().(*syscall.Stat_t); ok {
+		return int(stat.Uid), int(stat.Gid)
+	}
+	return os.Getuid(), os.Getgid()
+}
+
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r *contextReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}

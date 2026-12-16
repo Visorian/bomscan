@@ -1,0 +1,19 @@
+[
+  {
+    "request": {
+      "body": null,
+      "identity": "token",
+      "method": "GET",
+      "url": "https://api.github.com/repos/Visorian/bomscan/actions/artifacts?name=bomscan-sboms.json&per_page=100"
+    },
+    "response": {
+      "body": {
+        "artifacts": [],
+        "total_count": 0
+      },
+      "link": null,
+      "location": null,
+      "status": 200
+    }
+  }
+]

@@ -1,0 +1,168 @@
+<script setup lang="ts" vapor>
+import { computed } from 'vue'
+
+import type { FeedRepository } from '../../../shared/findings-model.ts'
+import type { FindingCounts } from '../../utils/findings-filters.ts'
+import { plural, severities } from '../../utils/findings-order.ts'
+import { repositoryIssue } from '../../utils/repository-status.ts'
+import AppIcon from '../app/AppIcon.vue'
+import { repositoryDisplayName, repositoryLabel, SHORT_SHA } from './finding-row.ts'
+
+const { counts, picked, repositories } = defineProps<{
+  /** Open findings of every repository, whatever else is picked. */
+  readonly counts: FindingCounts
+  readonly picked: string | null
+  readonly repositories: readonly FeedRepository[]
+  readonly refreshing: boolean
+  readonly refreshTarget: string | null
+}>()
+const emit = defineEmits<{ repository: [name: string | null]; refresh: [name: string] }>()
+
+const byName = computed(() => new Map(repositories.map((entry) => [entry.repository, entry])))
+const most = computed(() => Math.max(1, ...counts.repositories.map((entry) => entry.total ?? 0)))
+const anyResults = computed(() => counts.repositories.some((entry) => entry.total !== null))
+
+/** The source and freshness of the repository's image findings. */
+function images(entry: FeedRepository | undefined): { text: string; gap: boolean } | null {
+  if (entry === undefined || entry.imageState === 'none') {
+    return null
+  }
+  if (entry.contract === 'imported') {
+    return { gap: false, text: `Imported, ${plural(entry.images.length, 'image')}` }
+  }
+  if (entry.contract === 'bomscan-engine') {
+    return entry.imageState === 'stale'
+      ? { gap: true, text: 'Previous Dockerfile SBOMs, last scan failed' }
+      : { gap: false, text: 'Dockerfile SBOMs without CI attestation' }
+  }
+  const { position } = entry
+  if (position === null) {
+    return entry.imageState === 'stale'
+      ? { gap: true, text: 'Previous GitHub Actions SBOMs, last read failed' }
+      : { gap: false, text: 'GitHub Actions SBOMs, build unknown' }
+  }
+  const parts = [`GitHub Actions build ${position.sha.slice(0, SHORT_SHA)}`]
+  if (position.behind === 0) {
+    parts.push(`head of ${position.branch}`)
+  } else if (position.behind !== null) {
+    parts.push(`${plural(position.behind, 'commit')} behind ${position.branch}`)
+  }
+  if (position.newer !== null && position.newer !== 'none') {
+    parts.push(`newer build ${position.newer.sha.slice(0, SHORT_SHA)} not scanned`)
+  }
+  if (entry.imageState === 'stale') {
+    parts.push('last read failed')
+  }
+  const newer = position.newer !== null && position.newer !== 'none'
+  return { gap: entry.imageState === 'stale' || newer, text: parts.join(', ') }
+}
+
+function lockfiles(entry: FeedRepository | undefined): { text: string; gap: boolean } | null {
+  if (entry === undefined || entry.contract === 'imported') {
+    return null
+  }
+  const { lockfiles: coverage } = entry
+  const issue = repositoryIssue(entry)
+  if (issue !== null) {
+    return { gap: true, text: issue }
+  }
+  if (!coverage.collected) {
+    return { gap: true, text: 'Lockfiles not read' }
+  }
+  if (coverage.complete) {
+    if (entry.imageState !== 'none') {
+      return null
+    }
+    return coverage.lockfiles.length > 0
+      ? { gap: false, text: 'GitHub lockfiles only' }
+      : { gap: true, text: 'No lockfiles or image SBOMs' }
+  }
+  const read = coverage.lockfiles.filter((lockfile) => lockfile.state === 'read').length
+  return { gap: true, text: `${read} of ${plural(coverage.lockfiles.length, 'lockfile')} read` }
+}
+
+function owner(name: string): string {
+  const display = repositoryDisplayName(name)
+  const slash = display.indexOf('/')
+  return slash === -1 ? '' : display.slice(0, slash + 1)
+}
+
+function short(name: string): string {
+  const display = repositoryDisplayName(name)
+  return display.slice(display.indexOf('/') + 1)
+}
+</script>
+
+<template>
+  <nav class="repositories" aria-label="Repositories">
+    <ul>
+      <li>
+        <button
+          type="button"
+          class="repository"
+          :aria-pressed="picked === null"
+          @click="emit('repository', null)"
+        >
+          <span class="repository-name"><b>All repositories</b></span>
+          <span class="repository-total">{{ anyResults ? counts.total : '—' }}</span>
+        </button>
+      </li>
+      <li v-for="entry in counts.repositories" :key="entry.repository">
+        <button
+          type="button"
+          class="repository"
+          :aria-pressed="picked === entry.repository"
+          @click="emit('repository', picked === entry.repository ? null : entry.repository)"
+        >
+          <span class="repository-name"
+            ><span class="repository-owner">{{ owner(entry.repository) }}</span
+            ><b>{{ short(entry.repository) }}</b
+            ><template v-if="byName.get(entry.repository)?.contract === 'imported'">
+              (imported)</template
+            ></span
+          >
+          <span class="repository-total">{{ entry.total ?? '—' }}</span>
+          <span v-if="entry.total !== null" class="repository-bar" aria-hidden="true"
+            ><span
+              v-for="level in severities"
+              :key="level"
+              :data-severity="level"
+              :style="{ width: `${(entry.severities[level] / most) * 100}%` }"
+          /></span>
+          <span
+            v-if="lockfiles(byName.get(entry.repository)) || images(byName.get(entry.repository))"
+            class="repository-facts"
+          >
+            <span
+              v-if="lockfiles(byName.get(entry.repository))"
+              class="repository-fact"
+              :data-gap="lockfiles(byName.get(entry.repository))?.gap"
+              ><AppIcon :name="entry.total === null ? 'warning' : 'lockfile'" />{{
+                lockfiles(byName.get(entry.repository))?.text
+              }}</span
+            >
+            <span
+              v-if="images(byName.get(entry.repository))"
+              class="repository-fact"
+              :data-gap="images(byName.get(entry.repository))?.gap"
+              ><AppIcon name="image" />{{ images(byName.get(entry.repository))?.text }}</span
+            >
+          </span>
+        </button>
+        <button
+          type="button"
+          class="button button-icon repository-refresh"
+          :aria-label="`Refresh ${repositoryLabel(entry.repository)}`"
+          :title="`Refresh ${repositoryLabel(entry.repository)}`"
+          :aria-disabled="refreshing"
+          @click="refreshing ? undefined : emit('refresh', entry.repository)"
+        >
+          <AppIcon
+            name="refresh"
+            :class="{ spinning: refreshing && refreshTarget === entry.repository }"
+          />
+        </button>
+      </li>
+    </ul>
+  </nav>
+</template>

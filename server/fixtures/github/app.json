@@ -1,0 +1,301 @@
+[
+  {
+    "request": {
+      "body": null,
+      "identity": "app",
+      "method": "GET",
+      "url": "https://api.github.com/app"
+    },
+    "response": {
+      "body": {
+        "id": 100001,
+        "slug": "bomscan-test-app",
+        "name": "bomscan-test-app",
+        "client_id": "Iv23li00000000000000",
+        "html_url": "https://github.com/apps/bomscan-test-app",
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        },
+        "owner": {
+          "id": 900001,
+          "login": "example-app-owner",
+          "type": "User"
+        }
+      },
+      "link": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "app",
+      "method": "GET",
+      "url": "https://api.github.com/app/installations?per_page=100"
+    },
+    "response": {
+      "body": [
+        {
+          "id": 200001,
+          "app_id": 100001,
+          "html_url": "https://github.com/organizations/Visorian/settings/installations/200001",
+          "suspended_at": null,
+          "repository_selection": "selected",
+          "permissions": {
+            "actions": "read",
+            "contents": "read",
+            "metadata": "read"
+          },
+          "account": {
+            "login": "Visorian",
+            "id": 64328473,
+            "type": "Organization"
+          }
+        },
+        {
+          "id": 200002,
+          "app_id": 100001,
+          "html_url": "https://github.com/settings/installations/200002",
+          "suspended_at": null,
+          "repository_selection": "selected",
+          "permissions": {
+            "actions": "read",
+            "contents": "read",
+            "metadata": "read"
+          },
+          "account": {
+            "login": "itpropro",
+            "id": 15030951,
+            "type": "User"
+          }
+        }
+      ],
+      "link": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "app",
+      "method": "GET",
+      "url": "https://api.github.com/app/installations?per_page=100"
+    },
+    "response": {
+      "body": [
+        {
+          "id": 200001,
+          "app_id": 100001,
+          "html_url": "https://github.com/organizations/Visorian/settings/installations/200001",
+          "suspended_at": null,
+          "repository_selection": "selected",
+          "permissions": {
+            "actions": "read",
+            "contents": "read",
+            "metadata": "read"
+          },
+          "account": {
+            "login": "Visorian",
+            "id": 64328473,
+            "type": "Organization"
+          }
+        },
+        {
+          "id": 200002,
+          "app_id": 100001,
+          "html_url": "https://github.com/settings/installations/200002",
+          "suspended_at": null,
+          "repository_selection": "selected",
+          "permissions": {
+            "actions": "read",
+            "contents": "read",
+            "metadata": "read"
+          },
+          "account": {
+            "login": "itpropro",
+            "id": 15030951,
+            "type": "User"
+          }
+        }
+      ],
+      "link": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": {
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        }
+      },
+      "identity": "app",
+      "method": "POST",
+      "url": "https://api.github.com/app/installations/200002/access_tokens"
+    },
+    "response": {
+      "body": {
+        "expires_at": "2026-11-17T10:22:38Z",
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        },
+        "repository_selection": "selected",
+        "token": "recorded-installation-token-itpropro"
+      },
+      "link": null,
+      "status": 201
+    }
+  },
+  {
+    "request": {
+      "body": {
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        }
+      },
+      "identity": "app",
+      "method": "POST",
+      "url": "https://api.github.com/app/installations/200001/access_tokens"
+    },
+    "response": {
+      "body": {
+        "expires_at": "2026-11-17T10:22:38Z",
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        },
+        "repository_selection": "selected",
+        "token": "recorded-installation-token-visorian"
+      },
+      "link": null,
+      "status": 201
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "installation:itpropro",
+      "method": "GET",
+      "url": "https://api.github.com/installation/repositories?per_page=100"
+    },
+    "response": {
+      "body": {
+        "repositories": [
+          {
+            "id": 732784276,
+            "name": "nuxt-oidc-auth",
+            "full_name": "itpropro/nuxt-oidc-auth",
+            "private": false,
+            "html_url": "https://github.com/itpropro/nuxt-oidc-auth",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "itpropro",
+              "id": 15030951,
+              "type": "User"
+            }
+          },
+          {
+            "id": 921949850,
+            "name": "azurefetch",
+            "full_name": "itpropro/azurefetch",
+            "private": false,
+            "html_url": "https://github.com/itpropro/azurefetch",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "itpropro",
+              "id": 15030951,
+              "type": "User"
+            }
+          },
+          {
+            "id": 1189845933,
+            "name": "radius-flake",
+            "full_name": "itpropro/radius-flake",
+            "private": false,
+            "html_url": "https://github.com/itpropro/radius-flake",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "itpropro",
+              "id": 15030951,
+              "type": "User"
+            }
+          }
+        ],
+        "total_count": 3
+      },
+      "link": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "installation:visorian",
+      "method": "GET",
+      "url": "https://api.github.com/installation/repositories?per_page=100"
+    },
+    "response": {
+      "body": {
+        "repositories": [
+          {
+            "id": 200002,
+            "name": "new-repo",
+            "full_name": "Visorian/new-repo",
+            "private": false,
+            "html_url": "https://github.com/Visorian/new-repo",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "Visorian",
+              "id": 64328473,
+              "type": "Organization"
+            }
+          },
+          {
+            "id": 1295828749,
+            "name": "azureargus",
+            "full_name": "Visorian/azureargus",
+            "private": false,
+            "html_url": "https://github.com/Visorian/azureargus",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "Visorian",
+              "id": 64328473,
+              "type": "Organization"
+            }
+          },
+          {
+            "id": 1384357435,
+            "name": "diagram-canvas-skill",
+            "full_name": "Visorian/diagram-canvas-skill",
+            "private": false,
+            "html_url": "https://github.com/Visorian/diagram-canvas-skill",
+            "default_branch": "main",
+            "archived": false,
+            "owner": {
+              "login": "Visorian",
+              "id": 64328473,
+              "type": "Organization"
+            }
+          }
+        ],
+        "total_count": 3
+      },
+      "link": null,
+      "status": 200
+    }
+  }
+]

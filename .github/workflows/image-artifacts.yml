@@ -1,0 +1,82 @@
+name: Image artifacts
+
+# Publishes the artifact bomscan's server reads, from pinned public images, so the reader tests can
+# replay a real upload and download: bomscan-sboms.json from this repository's image-sbom action, in
+# both of its modes.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/image-artifacts.yml
+      - actions/image-sbom/**
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/image-artifacts.yml
+      - actions/image-sbom/**
+
+permissions: {}
+
+jobs:
+  sboms:
+    name: Publish image SBOMs with the action
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: actions/image-sbom
+
+      # docker-cli has no attestation, so bomscan-engine generates its SBOM natively; its plugins
+      # share Go modules across multiple binaries, recorded as multiple occurrences per component.
+      # BellSoft attests hardened-base with the key published at
+      # https://download.bell-sw.com/pki/cosign-bellsoft.pub.
+      - name: Collect and upload the SBOMs
+        id: sboms
+        uses: ./actions/image-sbom
+        with:
+          images: >-
+            [{"service": "docker-cli", "sbom": "generated", "reference":
+            "docker.io/library/docker@sha256:cd58b396e427d1ee8cddcc3f3b7e8d8c2ba45755c5dd5b821b6e615e1ccf4586"},
+            {"service": "hardened-base", "reference":
+            "docker.io/bellsoft/hardened-base@sha256:587dd3ad24ef5997431f639f8644af2d3ab3efb93eac05c81186d949cd7a020d"}]
+          public-keys: |
+            -----BEGIN PUBLIC KEY-----
+            MIICIjANBgkqhkiG9w0BAQEFAAOCAg8AMIICCgKCAgEAxbc9pzFc+/aQiCOnIrKi
+            vCQYvbwkH5sptR02eSSoN38C6S/UoR8v0o11g6P/04KPfefvbIRYnouleAKLy5Ve
+            s5PE0gxlQO7NsiFTV+MofC2+xH+GCUfWsEewwtZFaSB/w5mUEcntEyDo/c01SSnr
+            LOmuNjkc53vBguf86nLby9pKdH976ybZ1N1oaZYvix0wMO/RJsQ/veellEquECjD
+            gpdeu/FiX2+bp7OVymvSIRXsevlGs43B9Pe0drPfxOGWtQKvubQgO/yf62y0s/E8
+            SZobCWklz7PsxgJtWg3bK/SMvj42I+AtFfX6EFvLX/xa9RzFs2h9Fch/w1oPf+Nq
+            cGunamYyb7+tZD9tTfzu3mBx4HBEvV9LoYH0esc0DgeawdDZK63zb7t24T4lQUdK
+            3XJSrBMKslrV7PhH6m4eP5JFFyfP3CxaW76YMY/6ht6eUhE4UYhyjnJMkm8YQsxS
+            RH8kSsQkHB/8UxWK+SAzj+vafPR8KoorRZj9/rYlOfWs4CtAmVmabS6AESvCW9//
+            VPjE6adt0sbS44vfS3ruV4/EpmXv9augb4Y3C+kp5CzbS9Un3+P04kXUPA6z+tus
+            n3sBcHMcpHbXgv08lzecrPwEv+w1R2N5+m1bNEibseDbqTAWpd925Ghr+YVzOMwy
+            6X07yVpK7jAZ6GHGi1BSwM0CAwEAAQ==
+            -----END PUBLIC KEY-----
+
+      - name: Check the artifact
+        env:
+          SBOMS: ${{ steps.sboms.outputs.path }}
+          ARTIFACT_ID: ${{ steps.sboms.outputs.artifact-id }}
+          BUILD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+
+          test -n "$ARTIFACT_ID"
+          jq -e --arg sha "$BUILD_SHA" --argjson run "$GITHUB_RUN_ID" '
+            .schema == "bomscan.sboms/v1"
+            and (.scannedAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
+            and .build.sha == $sha and .build.runId == $run
+            and ([.images[] | [.service, .source]] == [["docker-cli", "engine"], ["hardened-base", "attestation"]])
+            and all(.images[]; .digest == (.reference | split("@")[1])
+              and .sbom.bomFormat == "CycloneDX" and (.sbom.components | length) > 0)
+            and any(.images[0].sbom.components[]; (.evidence.occurrences // [] | length) > 1)
+          ' "$SBOMS"
+          jq -r '.images[] | "\(.service): \(.sbom.components | length) components from \(.source)"' "$SBOMS"

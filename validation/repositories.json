@@ -1,0 +1,84 @@
+{
+  "schemaVersion": "bomscan.repository-validation/v1",
+  "scope": "Validation of the migrated engine on internal repositories. Only outcomes, aggregate counts and tool identities are kept; service names, per-image detail, source revisions, file paths, Dockerfile and artifact hashes and package lists stay local.",
+  "receiptSchema": "bomscan.receipt/v1",
+  "platform": "linux/amd64",
+  "javascriptRuntime": "Bun 1.4.4",
+  "engineSHA256": "cd776e3769333002a20ec01cb7aa6e330213f59d076d7319ba3659e887c101c8",
+  "syftSHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098",
+  "repositories": [
+    {
+      "repository": "go-cli",
+      "status": "passed",
+      "subject": "Compiled release CLI from a clean HEAD archive in a synthetic FROM scratch carrier; not a published image.",
+      "goCoverage": {
+        "expectedBinaryModuleCount": 29,
+        "directLinkedModules": 12,
+        "transitiveLinkedModules": 17,
+        "missingBinaryModules": [],
+        "components": 31,
+        "packageEdges": 30
+      },
+      "reference": {
+        "allComponentsEqualExceptBOMRef": true,
+        "allPackageEdgesEqual": true
+      },
+      "cases": [
+        {
+          "case": "fresh",
+          "cached": false
+        },
+        {
+          "case": "exact-hit",
+          "cached": true
+        },
+        {
+          "case": "changed",
+          "cached": false
+        }
+      ],
+      "cacheResult": "The exact rerun reused the fresh SBOM and filesystem digest; the changed input produced a new digest and SBOM."
+    },
+    {
+      "repository": "bun-services",
+      "status": "passed",
+      "subject": "All three production Dockerfiles, compared with independently built Podman images from the same inputs.",
+      "inputNormalization": "In disposable copies, both builders used the selected immutable platform manifest digest of the original Bun base tag. All other instructions were unchanged.",
+      "aggregate": {
+        "productionDockerfiles": 3,
+        "baselineComponents": 843,
+        "finalComponents": 845,
+        "baselineFieldsAndEdgesPreservedInAll": true,
+        "extraPackages": 2,
+        "extraEvidenceKinds": ["bun-module-boundary"],
+        "hostPathsAbsentInAll": true,
+        "warmExactSBOMBytesInAll": true,
+        "warmExactFilesystemDigestInAll": true
+      },
+      "extraEvidenceNote": "The two extra packages came from retained Bun module boundaries in a shipped server bundle whose bytes matched the independent Podman build.",
+      "cacheChecks": {
+        "exactSBOMAndFilesystemReusePassed": true
+      }
+    }
+  ],
+  "localChecks": [
+    "bun run check: strict TypeScript, Bun unit tests, Go tests/vet, engine and frontend builds",
+    "BOMSCAN_E2E=1 bun test: real Bun-to-Go-to-Syft fresh collection, exact cache reuse and changed dependency invalidation",
+    "Go TestProductionArtifacts: real RUN/COPY, named users and ownership, ignored HEALTHCHECK, concurrent builds, ambient Syft config isolation, failure and cancellation",
+    "Pinned Syft rebuilt from upstream source and patch; resulting executable checksum matched",
+    "Playwright CLI: actual Findings/Inventory/Settings navigation, status refresh, Bun/engine/Syft readiness, desktop/mobile layout and no console errors",
+    "Post-review IIFE and lexer recovery fixtures fail before the fixes and pass after; registry/cache/transport environment propagation is covered",
+    "Pinned Syft source build checksum also matches with conflicting host GOFLAGS, GOAMD64, GOEXPERIMENT and GOWORK settings",
+    "Full native Go suite with BOMSCAN_E2E_SYFT and -count=1 passed, including TestExitedRunReleasesLargeSpecWriter."
+  ],
+  "limits": [
+    "These are inventory correctness checks, not controlled speed comparisons or a claim of complete vulnerability coverage.",
+    "The engine uses different evidence paths than the prototype. This changes filesystem fingerprints even when package inventories match.",
+    "Minified client JavaScript shipped without source maps keeps its bundled dependencies unidentified, a coverage gap.",
+    "Source maps with empty mappings and no sourcesContent do not add package identities.",
+    "Source-map evidence is limited to 8 MiB per map; indexed maps are unsupported.",
+    "Some Go main-module versions, .NET runtime-pack advisory names and statically linked runtime libraries retain cataloger or matching limitations.",
+    "No source lockfile inventory is substituted for the completed production filesystem.",
+    "Fresh RUN outputs can contain generated build identifiers. Equal package inventories do not imply byte-identical filesystems across independent builds."
+  ]
+}

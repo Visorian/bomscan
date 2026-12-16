@@ -1,0 +1,15 @@
+/*
+ * Global styles in cascade layers, lowest first. Component styles stay outside any layer, so a
+ * component's own rules always win over these without raising specificity.
+ */
+@layer tokens, base, controls, app;
+
+@import './styles/media.css';
+@import './styles/tokens.css';
+@import './styles/base.css';
+@import './styles/controls.css';
+@import './styles/shell.css';
+@import './styles/settings.css';
+@import './styles/findings.css';
+@import './styles/remediation.css';
+@import './styles/inventory.css';

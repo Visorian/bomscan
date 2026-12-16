@@ -1,0 +1,288 @@
+# Inventory engine
+
+`engine/` is the current implementation. Bun invokes `bomscan-engine` as a
+separate Go process through `server/engine.ts` or `bun run inventory`. A refresh
+runs it for the repositories whose computed-SBOM switch is on, as the README's
+"Computed image SBOMs" section describes; the HTTP API exposes no other build
+execution.
+
+## Choosing the runtime
+
+Computed builds run either with the native engine on the server's host or with
+the [unkernel runtime](#unkernel-runtime). `BOMSCAN_ENGINE_RUNTIME` selects
+`auto`, `native` or `unkernel`; unset or empty means `auto`, and any other value
+stops the server with the accepted values.
+
+`auto` checks the runtimes in order:
+
+1. The native engine, when the native check finds nothing missing. It needs
+   Linux on amd64 with unprivileged user namespaces, `newuidmap`, `newgidmap`
+   and Git, besides the built engine. Syft is optional.
+2. The unkernel runtime, when the runner, Node, Git and `flock` are there and
+   the runner's `runtime` answer checks out.
+3. None. Computed builds stay unavailable, and Settings and the refresh list
+   what each runtime lacks under its name.
+
+The server decides once per process, the first time a refresh or Settings needs
+the runtime, and keeps that choice until it restarts. A runtime that starts
+working later takes effect after a restart, so a running server keeps building
+for one runtime and platform. `native` and
+`unkernel` force their runtime, which is checked again at each refresh. Remote
+OCI imports always run the native engine.
+
+## Production filesystem
+
+The engine parses an existing Dockerfile and selects stages reachable through
+FROM, COPY and stage bind mounts. It executes the supported instructions using
+rootless user, mount and PID namespaces and kernel overlayfs. It does not start
+the application. HEALTHCHECK and STOPSIGNAL are parsed and do not mutate the
+filesystem being cataloged.
+
+A stage can fetch its base and run independent instructions while another
+stage builds. It waits at the first `COPY --from` or `RUN --mount=from` that
+reads another stage. A stage that inherits another stage through `FROM` still
+waits for it to finish. Stages that share a writable cache mount run in order.
+
+`build-batch` prepares multiple targets at once. With `--cataloger syft`,
+one Syft process scans a prepared filesystem while other targets build.
+On two CPUs the defaults allow two targets with two stages each. Use
+`--target-concurrency` and `--stage-concurrency` to limit memory use.
+Match batch events by target index or ID, since targets can finish out of order.
+
+RUN receives the image's environment and user, private process/device mounts and
+declared cache mounts. Registry credentials remain outside the command's image
+environment. Build networking uses the host network. Stage inputs and bind
+mounts are read-only. Failed or cancelled instructions publish no successful
+snapshot or final artifact directory.
+
+BuildKit is used for Dockerfile parsing and expansion, not its build engine or
+daemon. OCI/registry I/O uses go-containerregistry. Ignore matching uses Moby's
+pattern matcher. Namespace and filesystem operations use Linux syscalls.
+The native engine uses no emulation; the [unkernel runtime](#unkernel-runtime)
+runs the same engine inside an emulated aarch64 guest.
+
+## Inventory boundary
+
+After the selected production stage finishes, the engine records evidence for
+copied native ELF files and retained JavaScript package identities. It fingerprints
+the read-only production filesystem. The native cataloger scans the underlying
+layers and merges the evidence in memory. Syft scans the mounted filesystem
+with the evidence written to temporary files.
+
+The fingerprint hashes a normalized tar stream, including bytes, ownership,
+permissions, links and relevant extended attributes. It excludes filesystem
+timestamps. Only files on the mount contribute to the fingerprint, so the two
+catalogers can produce different build digests. The fingerprint does not identify
+image configuration such as CMD, and it is not a registry manifest digest.
+
+Native evidence requires a final regular ELF file to be byte-identical to a
+dpkg-owned ELF file in a completed build stage. It omits packages already
+represented by the final package database. The stage's ownership record is
+evidence, not authentication of original distro bytes after a RUN modifies them.
+
+Dockerfile builds, registry scans (`fetch` and `sbom --scan-missing`) and the
+browser's Docker and OCI archive scanner all look for versioned Bun module
+boundaries and JavaScript source maps. Bomscan records a package when a map
+ships its source content or points to a valid position in the generated script.
+For layered images it checks the script and map after applying replacements and
+deletions, even when the files came from different layers. The layer cache keeps
+evidence and line widths without retaining the source text.
+
+The `bomscan:bundled-js` property identifies the evidence for each package.
+Source content proves that the image contains those bytes. It cannot prove the
+application runs that code. When minification strips the markers and no map
+survives, Bomscan leaves the package unidentified.
+
+For eligible Linux Go builds with `CGO_ENABLED=0`, the engine can use
+`go list -deps` to record module information without linking the executable.
+In a Go workspace it uses the command's module as the main module and includes
+imported workspace modules as dependencies. Use `--no-shims` when you need
+evidence from linked code, such as Syft's Go cryptography settings. If a
+Dockerfile copies an executable built outside the recipe, provide that file
+in the build context.
+
+The default `--cataloger auto` uses the native cataloger first. It applies
+file replacements and whiteouts before resolving dependencies and combines
+locations for repeated packages. If it detects an unsupported ecosystem in
+the final filesystem, it runs Syft or fails if Syft is unavailable. Keep
+`auto` and pass `--syft=''` to disable fallback even when Syft is on `PATH`.
+This applies to `build`, `build-batch`, `fetch` and `sbom --scan-missing`.
+Explicit `--cataloger native` skips the unsupported ecosystem check.
+Use `--cataloger syft` for Syft's full component metadata, including CPEs and
+license information.
+
+Syft uses its image cataloger set and imports embedded SBOMs. File metadata and
+file digest catalogers are disabled; the executable cataloger remains enabled.
+A private empty configuration and removal of inherited `SYFT_*` settings prevent
+ambient host exclusions. Bomscan adds bundle evidence to Syft's results,
+matching exact package URLs to preserve Syft's metadata and avoid duplicates.
+
+Fetch preserves the selected registry image and catalogs its squashed OCI
+filesystem. It does not inject build-only evidence into the image. Receipts
+distinguish the registry digest from a reconstructed filesystem subject.
+
+Use `fetch --no-export-image` when you only need the SBOM and receipt. This
+skips the output image directory for both catalogers. With a shared `--cache`,
+concurrent native scans download and catalog each missing layer once. A hit
+on the image SBOM skips layer downloads even if the cached blobs were evicted.
+Tags still resolve at the registry. Omit the flag to export the OCI layout.
+
+## Reuse
+
+OCI blobs are verified at admission. A cached build trusts its local OCI inputs
+and unpacked bases. Cache entries publish atomically. Failed downloads,
+commands and cancelled work do not become completed snapshots.
+
+The host checks whether it can reuse the entire build or batch before entering
+user namespaces. Digest references work offline. For each distinct tag and
+platform, the host requests the manifest digest with `HEAD`. For an image index,
+it looks up the platform image the worker selected for that index digest.
+Stages and batch targets share each lookup. If a lookup fails or any target
+misses the cache, the worker resolves tags afresh for the whole build or batch.
+The engine never saves a tag's digest across builds.
+
+COPY plans hash live selected inputs with ownership normalized to the image's
+COPY semantics. A cache miss hashes the bytes actually written. Relevant edits
+between observations fail the build rather than storing an incorrect snapshot.
+
+An unchanged instruction can reuse its snapshot. When every reachable stage and
+final filesystem snapshot is a cache hit, the engine can reuse the recorded
+canonical tar-stream fingerprint for that exact committed snapshot stack and
+engine executable identity (distinguishing replacement snapshots committed under
+the same instruction key via per-commit snapshot IDs and filesystem metadata),
+skipping final evidence generation and `rootfs.Digest` only after verifying the
+cataloged SBOM checksum. Pass `--verify` to `build` or `build-batch` to always
+recompute evidence and the filesystem fingerprint before catalog lookup.
+
+Local cache trust boundary: warm digest reuse trusts the local engine cache
+directory (`snapshots/`, `bases/`, `digests/`, `sboms/`) not to be modified by
+untrusted code; keep separate cache directories across trust boundaries. Any
+snapshot miss, missing or unusable digest record, or missing or corrupt catalog
+falls back to full evidence generation and fingerprinting, and corrupt catalogs
+regenerate. `bomscan.receipt/v1` and the canonical tar-stream SHA-256 subject
+format are unchanged.
+
+## Opt-in cold dependency caching
+
+For Go Dockerfiles that omit BuildKit `--mount=type=cache`, `bomscan-engine`
+provides an opt-in local read-through `GOPROXY` cache:
+
+- **Enablement:** Disabled by default. Enable in the CLI with
+  `--dep-cache-goproxy-scope <scope>` (and optional
+  `--dep-cache-goproxy-upstream <url>`, defaulting to
+  `https://proxy.golang.org`), or in batch manifests via
+  `depCacheGoproxyScope` / `depCacheGoproxyUpstream`. In the server, enable via
+  the operator environment variable `BOMSCAN_GOPROXY_CACHE=repository` (one
+  isolated cache per repository) or `BOMSCAN_GOPROXY_CACHE=owner` (shared only
+  within one GitHub owner), with optional `BOMSCAN_GOPROXY_UPSTREAM`.
+  Repositories cannot select or cross trust scopes.
+- **Isolation:** Each trust scope maps to a private `0700` directory under
+  `<cache>/dep-cache/goproxy/<sha256(scope)>/`. When an enabled `RUN` executes
+  without an explicit Dockerfile `ENV`/`ARG` `GOPROXY`, the engine starts an
+  ephemeral loopback HTTP server (`127.0.0.1:0`) with a per-build 256-bit
+  random path token (`GOPROXY=http://127.0.0.1:<port>/<token>,direct`) and
+  shuts it down as soon as build stages finish or cancel. `RUN` never mounts or
+  writes the cache directory directly, and unauthorized requests on the shared
+  host loopback receive `403`. Affected `RUN` snapshot keys include the logical
+  scope hash and upstream URL (excluding ephemeral ports/tokens) so snapshots
+  never cross-reuse across disabled/enabled modes or distinct trust scopes.
+- **Persistence and integrity:** Only `200 OK` immutable canonical Go module
+  version artifacts (`/@v/<canonical-version>.info`, `.mod`, `.zip`) persist
+  between builds, stored with per-object SHA-256 checksums that are verified
+  before serving and self-heal on corruption. Mutable branch/revision queries
+  (such as `/@v/main.info`), listings (`/@v/list`, `/@latest`), and non-`200`
+  responses are forwarded without caching, and HTTPS upstreams refuse plaintext
+  HTTP redirects. Requests to `/sumdb/` return `404` so Go continues to enforce
+  `go.sum` and `GOSUMDB` verification directly.
+
+## unkernel runtime
+
+`engine-vm/` runs the engine's `build`, `build-batch` and `check-namespaces`
+inside an [unkernel](https://github.com/pithings/unkernel) guest, so the server
+can use it as the engine executable on a host without user namespaces or
+amd64. It answers `version` and `runtime` without booting: `runtime` prints the
+SDK version, the pinned kernel and Debian image digests and the arm64 engine's
+digest. It includes a Syft digest only when the guest has Syft. It first
+checks that Node is 24.11 or newer with working JSPI, that the SDK and
+any installed Syft match their pins, and that the engine matches the
+build record `build:engine --platform linux/arm64` wrote beside it, whose
+version it reports.
+
+- **Verification.** Before each boot the runner compares the kernel, Debian
+  image, engine and optional Syft SHA-256 digests with their pins. It keeps the digests
+  in `tool-hashes/` under `BOMSCAN_VM_DIR`. It reuses a digest only when the
+  device, inode, size, modification time and change time match the file it
+  hashed. A miss or unreadable entry triggers a full hash. The runner replaces
+  each entry atomically if the file stayed unchanged during the read.
+  In the guest, separate markers under `/var/lib/bomscan-vm` record each
+  placed tool's identity and verified digest. The guest skips placement and
+  `sha256sum` only when both still match.
+- **Two processes.** The supervisor (`src/main.ts`) takes an exclusive `flock`
+  on `setup.lock` in its state directory and passes the lock's open file
+  description to the VM process (`src/vm.ts`), which boots the guest with the
+  SDK. The lock is released only when both have exited, and a process exit is
+  what guarantees the SDK closed its disks. Under the lock the supervisor
+  removes run directories that killed runners left in `runs/`, then creates
+  the invocation's own there. The guest gets 8 seconds to shut down, after
+  which the SDK stops it.
+- **Disks.** The setup image (`setup.img`, created from the kernel's bundled
+  data disk template) is the guest's `/data`. The distro's root overlay keeps
+  its upper layer there, so packages, subordinate IDs, the engine and any
+  installed Syft persist. A one-line marker records the setup, and another the last
+  successful `check-namespaces` with the tools' digests. Builds also attach
+  `cache.img`, a sparse ext4 disk mounted at `/scratch`. The guest lets ext4
+  replay its journal and formats the disk only if the mount fails. It checks
+  the mount with `findmnt` before starting the engine. Overlay upper and work
+  directories need ext4 because the root overlay refuses an upper directory
+  and 9p lacks extended attributes. The guest clears `/scratch/cache/work`
+  and `/scratch/out` on each build and keeps the other engine caches on disk.
+  `check-namespaces` uses only the setup image.
+- **Disk limit.** Under `setup.lock`, the host creates `cache.img` when missing
+  and replaces it before a build if its size differs from
+  `BOMSCAN_VM_SCRATCH_GIB` (default 32) or its allocated blocks exceed
+  `BOMSCAN_VM_CACHE_MAX_GIB` (default 16, or half the disk size when that is
+  smaller). Set the cap to a whole number of GiB from zero to one less than
+  the disk size. The SDK cannot discard blocks the guest frees, so the host
+  counts allocated bytes as `stat.blocks * 512`.
+- **Paths.** Each outermost build context is mounted read-only over 9p at
+  `/mnt/bomscan/context/<n>`, and nested contexts resolve inside it. The engine
+  gets `--cache /scratch/cache`, the guest's Syft path or an empty string, and
+  outputs under
+  `/scratch/out/<n>`, because it publishes with `RENAME_NOREPLACE`, which 9p
+  refuses. A batch manifest is rewritten with the same mapping, including
+  `privateContexts`.
+- **Outputs and events.** The engine's stdout and stderr stream to the
+  runner's as they arrive. On each batch `done` event, and after a single build
+  exits 0, the guest copies that output into a staging directory the
+  supervisor created beside the requested host output (and its parent, if
+  missing). The host then creates the output directory, which fails if
+  anything is there, and moves the files in, `receipt.json` last. Outputs of
+  failed or cancelled targets are never published, and cleanup removes only
+  the staging directories the runner created.
+- **Stopping.** SIGTERM, SIGINT, or the server named by
+  `BOMSCAN_ENGINE_PARENT` going away sends the guest engine SIGTERM, or stops
+  the guest while it boots. The VM process gets 15 seconds before SIGKILL,
+  within the server's 20-second grace period. The parent PID stays on the host.
+- **Environment.** Only the proxy variables reach the guest engine. Registry
+  credentials stay on the host.
+
+The checks that need the guest run by hand, against a scratch state directory:
+
+```nu
+let state = (mktemp -d -p /tmp bomscan-vm.XXXXXX)
+with-env { BOMSCAN_VM_DIR: $state } {
+  engine-vm/src/main.ts check-namespaces
+  engine-vm/src/main.ts build --file Dockerfile --output ($state | path join out) engine/examples/production
+}
+```
+
+The first `check-namespaces` sets up the guest, which takes about a minute.
+Later boots take about 3 seconds, and the example builds in about 10.
+
+The Syft patch uses the license library's existing lazy scanner and preserves
+license discovery. Its upstream commit, patch SHA-256, native Go build flags,
+and official release checksum are pinned in [tools/syft.json](../tools/syft.json).
+
+See [CI integration](ci.md) for cache ownership, runner requirements and artifact
+handling, and [repository validation](../validation/repositories.json) for the
+tested inputs and remaining coverage limits.

@@ -1,0 +1,184 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Plan, verify, and build release artifacts without tagging or publishing
+        type: boolean
+        default: true
+      version:
+        description: Optional explicit SemVer X.Y.Z override (without leading v)
+        type: string
+        required: false
+        default: ''
+      sha:
+        description: Optional commit SHA on main's first-parent history (defaults to main head)
+        type: string
+        required: false
+        default: ''
+
+concurrency:
+  group: bomscan-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Plan and verify release
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+      sha: ${{ steps.verify.outputs.sha }}
+      version: ${{ steps.verify.outputs.version }}
+      tag: ${{ steps.verify.outputs.tag }}
+      previous_tag: ${{ steps.verify.outputs.previous_tag }}
+      already_tagged: ${{ steps.verify.outputs.already_tagged }}
+      is_latest: ${{ steps.verify.outputs.is_latest }}
+    steps:
+      - name: Check out main history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Resolve dispatch inputs
+        id: resolve
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SHA: ${{ inputs.sha }}
+        run: bash scripts/release.sh resolve
+
+      - name: Plan SemVer and verify CI runs
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+          REQUESTED_VERSION: ${{ steps.resolve.outputs.requested_version }}
+          PLAN_OUT: ${{ runner.temp }}/plan.json
+        run: bash scripts/release.sh verify
+
+      - name: Upload release plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan.json
+          retention-days: 7
+          if-no-files-found: error
+
+  build:
+    name: Build release archives
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: engine/go.sum
+
+      - name: Download release plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-plan
+          path: ${{ runner.temp }}/plan
+
+      - name: Build static engine archives and release notes
+        env:
+          DRY_RUN: ${{ needs.verify.outputs.dry_run }}
+          TARGET_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          PLAN_PATH: ${{ runner.temp }}/plan/plan.json
+          OUT_DIR: ${{ runner.temp }}/release-assets
+        run: bash scripts/release.sh build
+
+      - name: Upload verified release bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-bundle
+          path: |
+            ${{ runner.temp }}/release-assets/bomscan-engine_${{ needs.verify.outputs.version }}_linux_amd64.tar.gz
+            ${{ runner.temp }}/release-assets/bomscan-engine_${{ needs.verify.outputs.version }}_linux_arm64.tar.gz
+            ${{ runner.temp }}/release-assets/SHA256SUMS
+            ${{ runner.temp }}/release-assets/RELEASE_NOTES.md
+            ${{ runner.temp }}/release-assets/plan.json
+            ${{ runner.temp }}/release-assets/SOURCE_SHA
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    name: Tag and publish GitHub Release
+    needs:
+      - verify
+      - build
+    if: inputs.dry_run == false && github.ref == 'refs/heads/main' && needs.verify.outputs.dry_run == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Mint optional Release App token
+        id: app-token
+        if: vars.RELEASE_APP_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token || github.token }}
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      - name: Download verified release bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-bundle
+          path: ${{ runner.temp }}/release-assets
+
+      - name: Create or verify annotated release tag
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          TARGET_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+        run: bash scripts/release.sh tag
+
+      - name: Publish GitHub Release from verified assets
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
+          ASSETS_DIR: ${{ runner.temp }}/release-assets
+          TARGET_SHA: ${{ needs.verify.outputs.sha }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: bash scripts/release.sh publish

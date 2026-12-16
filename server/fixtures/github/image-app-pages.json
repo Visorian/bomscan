@@ -1,0 +1,296 @@
+[
+  {
+    "request": {
+      "body": null,
+      "identity": "app",
+      "method": "GET",
+      "url": "https://api.github.com/app/installations?per_page=100"
+    },
+    "response": {
+      "body": [
+        {
+          "id": 200001,
+          "app_id": 100001,
+          "suspended_at": null,
+          "repository_selection": "selected",
+          "permissions": {
+            "actions": "read",
+            "contents": "read",
+            "metadata": "read"
+          },
+          "account": {
+            "login": "Visorian",
+            "id": 64328473,
+            "type": "Organization"
+          }
+        }
+      ],
+      "link": null,
+      "location": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": {
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        }
+      },
+      "identity": "app",
+      "method": "POST",
+      "url": "https://api.github.com/app/installations/200001/access_tokens"
+    },
+    "response": {
+      "body": {
+        "expires_at": "2026-11-17T14:39:38Z",
+        "permissions": {
+          "actions": "read",
+          "contents": "read",
+          "metadata": "read"
+        },
+        "repository_selection": "selected",
+        "token": "recorded-installation-token-visorian"
+      },
+      "link": null,
+      "location": null,
+      "status": 201
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "installation:visorian",
+      "method": "GET",
+      "url": "https://api.github.com/repos/Visorian/bomscan/actions/artifacts?name=bomscan-sboms.json&per_page=5"
+    },
+    "response": {
+      "body": {
+        "artifacts": [
+          {
+            "id": 300014,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T13:14:39Z",
+            "expires_at": "2026-12-17T13:14:38Z",
+            "workflow_run": {
+              "id": 300027,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "35096adb88c2e4e40a8f3aa18c77d4888aaff7c5"
+            }
+          },
+          {
+            "id": 300013,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T13:17:02Z",
+            "expires_at": "2026-12-17T13:17:01Z",
+            "workflow_run": {
+              "id": 300028,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "1bfc827d5ce58bc99d3a3b06e0ede6a91bc869f3"
+            }
+          },
+          {
+            "id": 300012,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T13:12:56Z",
+            "expires_at": "2026-12-17T13:12:55Z",
+            "workflow_run": {
+              "id": 300026,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "1b54334b5b689f806124c78a4d1b5bd2a3119f8c"
+            }
+          },
+          {
+            "id": 300011,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T12:43:15Z",
+            "expires_at": "2026-12-17T12:43:14Z",
+            "workflow_run": {
+              "id": 300025,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "8ec94c45dd78c9ecddbf96a0285a2f706753c037"
+            }
+          },
+          {
+            "id": 300010,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T12:40:07Z",
+            "expires_at": "2026-12-17T12:40:07Z",
+            "workflow_run": {
+              "id": 300024,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "2fe0498d7c5e3406c5ded12afe15b5195eb1a757"
+            }
+          }
+        ],
+        "total_count": 12
+      },
+      "link": "<https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=2>; rel=\"next\", <https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=3>; rel=\"last\"",
+      "location": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "installation:visorian",
+      "method": "GET",
+      "url": "https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=2"
+    },
+    "response": {
+      "body": {
+        "artifacts": [
+          {
+            "id": 300009,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T12:03:49Z",
+            "expires_at": "2026-12-17T12:03:47Z",
+            "workflow_run": {
+              "id": 300023,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "dbdbc676a5f9dc51a2b0af24683dd798217ec300"
+            }
+          },
+          {
+            "id": 300008,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T11:38:03Z",
+            "expires_at": "2026-12-17T11:38:02Z",
+            "workflow_run": {
+              "id": 300021,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "89fdba914e0efabfe2659003751ede338d136928"
+            }
+          },
+          {
+            "id": 300007,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T11:39:58Z",
+            "expires_at": "2026-12-17T11:39:57Z",
+            "workflow_run": {
+              "id": 300022,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "89fdba914e0efabfe2659003751ede338d136928"
+            }
+          },
+          {
+            "id": 300006,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T11:33:12Z",
+            "expires_at": "2026-12-17T11:33:12Z",
+            "workflow_run": {
+              "id": 300020,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "dc0aeaef075cf9dca0e8ad81c2490ba3aac611d2"
+            }
+          },
+          {
+            "id": 300005,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T10:48:54Z",
+            "expires_at": "2026-12-17T10:48:53Z",
+            "workflow_run": {
+              "id": 300019,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "05c45164d7b18548cb84bab1abdf9a30870e6ede"
+            }
+          }
+        ],
+        "total_count": 12
+      },
+      "link": "<https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=1>; rel=\"prev\", <https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=3>; rel=\"next\", <https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=3>; rel=\"last\", <https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=1>; rel=\"first\"",
+      "location": null,
+      "status": 200
+    }
+  },
+  {
+    "request": {
+      "body": null,
+      "identity": "installation:visorian",
+      "method": "GET",
+      "url": "https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=3"
+    },
+    "response": {
+      "body": {
+        "artifacts": [
+          {
+            "id": 300004,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T10:01:21Z",
+            "expires_at": "2026-12-17T10:01:20Z",
+            "workflow_run": {
+              "id": 300018,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "63e461b02b8ac05b860615ba76f06aa6db1858f3"
+            }
+          },
+          {
+            "id": 300003,
+            "name": "bomscan-sboms.json",
+            "size_in_bytes": 631642,
+            "expired": false,
+            "created_at": "2026-11-17T09:57:13Z",
+            "expires_at": "2026-12-17T09:57:13Z",
+            "workflow_run": {
+              "id": 300017,
+              "repository_id": 300002,
+              "head_repository_id": 300002,
+              "head_branch": "feat/plan-1-bomscan",
+              "head_sha": "34d3d331f38117c85735834ae2677548384ecc95"
+            }
+          }
+        ],
+        "total_count": 12
+      },
+      "link": "<https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=2>; rel=\"prev\", <https://api.github.com/repositories/300002/actions/artifacts?name=bomscan-sboms.json&per_page=5&page=1>; rel=\"first\"",
+      "location": null,
+      "status": 200
+    }
+  }
+]

@@ -1,0 +1,288 @@
+<script setup lang="ts" vapor>
+import { computed, ref, useId, watch } from 'vue'
+
+import type { FeedRepository } from '../../../shared/findings-model.ts'
+import { apiRequest } from '../../composables/api-request.ts'
+import { direct, pages, modeName, modeSummary, routeUnavailable } from '../../composables/engine.ts'
+import type { RefreshState } from '../../composables/use-findings.ts'
+import { downloadSbom } from '../../composables/use-imports.ts'
+import { plural } from '../../utils/findings-order.ts'
+import { isRateLimit, localProblem } from '../../utils/github-limit.ts'
+import { repositoryIssue } from '../../utils/repository-status.ts'
+import AppIcon from '../app/AppIcon.vue'
+import { repositoryLabel } from './finding-row.ts'
+
+const { refresh, repositories, publicRepositories } = defineProps<{
+  readonly refresh: RefreshState
+  readonly repositories: readonly FeedRepository[]
+  readonly publicRepositories: readonly string[]
+  readonly previousLimits: ReadonlyMap<string, readonly string[]>
+}>()
+const emit = defineEmits<{ retry: [repository: string] }>()
+const downloadError = ref('')
+async function download(repository: string): Promise<void> {
+  downloadError.value = ''
+  try {
+    await downloadSbom(repository, `${repository}.cdx.json`)
+  } catch (error) {
+    downloadError.value = error instanceof Error ? error.message : 'Could not download the SBOM.'
+  }
+}
+async function cancel(): Promise<void> {
+  await apiRequest('/api/direct/cancel', { method: 'POST' })
+}
+const expanded = ref(false)
+const detailsId = useId()
+const now = ref(Date.now())
+const second = 1000
+const minute = 60
+watch(
+  () => refresh.running,
+  (running, _, cleanup) => {
+    if (running) {
+      now.value = Date.now()
+      const timer = setInterval(() => {
+        now.value = Date.now()
+      }, second)
+      cleanup(() => clearInterval(timer))
+    }
+  },
+  { immediate: true },
+)
+
+const elapsed = computed(() => {
+  const end = refresh.running ? now.value : refresh.finishedAt
+  if (refresh.startedAt === null || end === null) {
+    return null
+  }
+  const seconds = Math.max(0, Math.floor((end - refresh.startedAt) / second))
+  return seconds < minute ? `${seconds}s` : `${Math.floor(seconds / minute)}m ${seconds % minute}s`
+})
+
+const imports = { local: 'Local import', oci: 'OCI import', mixed: 'Local and OCI import' }
+const sources = new Map([
+  ['attestation', 'Attestation'],
+  ['syft', 'Syft'],
+  ['oci', 'OCI artifact'],
+  ['file', 'File'],
+  ['engine', 'bomscan-engine'],
+])
+
+function imageSource(entry: FeedRepository): string {
+  switch (entry.contract) {
+    case 'bomscan-sboms.json': {
+      return 'GitHub Actions artifact'
+    }
+    case 'bomscan-engine': {
+      return 'Built from Dockerfiles'
+    }
+    case 'imported': {
+      return entry.importKind === null ? 'Imported SBOM' : imports[entry.importKind]
+    }
+    case null: {
+      return 'No image SBOM'
+    }
+  }
+}
+
+function producers(entry: FeedRepository): string {
+  return [...new Set(entry.images.map(({ source }) => sources.get(source) ?? source))].join(', ')
+}
+
+function readLocks(entry: FeedRepository): string[] {
+  return entry.lockfiles.lockfiles
+    .filter((lock) => lock.state === 'read' || lock.kept)
+    .map((lock) => lock.path)
+}
+
+// These are the inputs behind the displayed results, even while a refresh is still running.
+const inputs = computed(() => {
+  const contracts = new Set(repositories.map((entry) => entry.contract))
+  const names: string[] = []
+  if (repositories.some((entry) => readLocks(entry).length > 0)) {
+    names.push('GitHub lockfiles')
+  }
+  if (contracts.has('bomscan-sboms.json')) {
+    names.push('GitHub Actions SBOMs')
+  }
+  if (contracts.has('bomscan-engine')) {
+    names.push('Dockerfile SBOMs')
+  }
+  if (contracts.has('imported')) {
+    names.push('imported SBOMs')
+  }
+  const images = repositories.some((entry) => entry.contract !== null)
+  const label = images ? new Intl.ListFormat('en').format(names) : 'GitHub lockfiles only'
+  return { images, label: names.length > 0 ? label : null }
+})
+const matched = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
+</script>
+
+<template>
+  <div class="scan-status">
+    <button
+      class="scan-overview"
+      type="button"
+      :aria-expanded="expanded"
+      :aria-controls="detailsId"
+      @click="expanded = !expanded"
+    >
+      <span class="scan-engine"
+        ><AppIcon name="engine" />
+        <template v-if="pages"
+          ><strong>{{ modeName }}</strong
+          ><span :class="{ 'scan-warning': routeUnavailable }">{{ modeSummary }}</span></template
+        >
+        <template v-else
+          ><strong>{{ refresh.scanner?.browser ? 'Browser (Linux Wasm)' : 'Server' }}</strong>
+          <span>OSV-Scanner {{ refresh.scanner?.version }}</span></template
+        >
+      </span>
+      <span class="scan-inputs">
+        <AppIcon :name="inputs.images ? 'image' : 'lockfile'" />
+        <span>
+          <template v-if="inputs.label"
+            >{{ refresh.running ? 'Previous results from ' : '' }}{{ inputs.label }}</template
+          >
+          <template v-else>{{
+            refresh.running ? 'Checking scan inputs…' : 'No scan inputs yet'
+          }}</template>
+          <span v-if="previousLimits.size" class="scan-warning">{{
+            ` · ${plural(previousLimits.size, 'earlier failure')}`
+          }}</span>
+        </span>
+      </span>
+      <span class="scan-toggle">Scan details <AppIcon name="chevron" /></span>
+    </button>
+    <div v-if="refresh.running" class="scan-live">
+      <AppIcon name="refresh" class="spinning" />
+      <div role="status">
+        <div v-if="refresh.activity">
+          <strong v-if="refresh.activity.repository">{{
+            repositoryLabel(refresh.activity.repository)
+          }}</strong>
+          {{ refresh.activity.step }}
+        </div>
+        <div v-if="refresh.building">{{ refresh.building }}</div>
+        <div v-if="!refresh.activity && !refresh.building">Updating findings…</div>
+      </div>
+      <button v-if="direct" type="button" class="text-button" @click="cancel">Cancel</button>
+      <span class="scan-duration">
+        <span v-if="refresh.activity?.total && refresh.activity.total > 1"
+          >{{ refresh.activity.current }} of {{ refresh.activity.total }}</span
+        >
+        {{ elapsed }}
+      </span>
+    </div>
+    <div v-if="expanded" :id="detailsId" class="scan-details">
+      <details v-if="refresh.recent.length" class="scan-activity" :open="refresh.running">
+        <summary>Recent activity</summary>
+        <ol>
+          <li v-for="(event, index) in refresh.recent" :key="index">
+            <time :datetime="new Date(event.at).toISOString()">{{
+              eventTime.format(event.at)
+            }}</time>
+            <span
+              ><strong v-if="event.repository">{{ repositoryLabel(event.repository) }}</strong
+              >{{ ` ${event.step}` }}</span
+            >
+          </li>
+        </ol>
+      </details>
+      <p v-if="downloadError" role="alert" class="error">{{ downloadError }}</p>
+      <p v-if="pages">
+        {{ direct ? 'OSV API' : `OSV-Scanner ${refresh.scanner?.version}` }} ·
+        {{
+          direct
+            ? 'Files are read on this device. Package identities go to OSV.'
+            : 'The Linux engine runs in this tab.'
+        }}
+      </p>
+      <div class="scan-caption">
+        <strong>{{
+          refresh.running && repositories.length ? 'Previous scan inputs' : 'Scan inputs'
+        }}</strong>
+        <span v-if="!refresh.running && elapsed">Last refresh took {{ elapsed }}</span>
+      </div>
+      <p v-if="!repositories.length">
+        Refresh a repository to see its lockfiles and image SBOM sources here.
+      </p>
+      <div v-for="entry in repositories" :key="entry.repository" class="scan-entry">
+        <div>
+          <strong>{{ repositoryLabel(entry.repository) }}</strong>
+          <span v-if="entry.matchError" class="scan-warning">{{
+            direct ? 'Scan incomplete' : 'OSV match failed'
+          }}</span>
+          <span v-else-if="entry.matchedAt">Checked {{ matched.format(entry.matchedAt) }}</span>
+          <span v-else class="scan-warning">{{ repositoryIssue(entry) ?? 'Not yet matched' }}</span>
+          <button
+            v-if="direct && entry.contract === null && entry.lockfiles.collected"
+            type="button"
+            class="text-button"
+            @click="download(entry.repository)"
+          >
+            Download SBOM
+          </button>
+          <details v-if="previousLimits.has(entry.repository)" class="rate-details">
+            <summary class="scan-warning">GitHub rate limit on an earlier refresh</summary>
+            <p v-for="problem in previousLimits.get(entry.repository)" :key="problem">
+              {{ localProblem(problem) }}
+            </p>
+            <button
+              type="button"
+              class="text-button"
+              :disabled="refresh.running"
+              @click="emit('retry', entry.repository)"
+            >
+              Retry {{ repositoryLabel(entry.repository) }}
+            </button>
+          </details>
+        </div>
+        <div v-if="entry.contract !== 'imported'">
+          <b v-if="readLocks(entry).length">{{
+            plural(readLocks(entry).length, 'GitHub lockfile')
+          }}</b>
+          <span>{{ readLocks(entry).join(', ') }}</span>
+          <span v-if="!entry.lockfiles.complete" class="scan-warning">{{
+            isRateLimit(entry.lockfiles.problem)
+              ? 'Incomplete coverage'
+              : (entry.lockfiles.problem ?? 'Incomplete coverage')
+          }}</span>
+        </div>
+        <div v-else>Stored snapshot, rechecked without downloading</div>
+        <div>
+          <b
+            >{{ imageSource(entry)
+            }}<template v-if="entry.artifactId !== null"> #{{ entry.artifactId }}</template></b
+          >
+          <span v-if="entry.contract === 'bomscan-sboms.json'">{{ entry.contract }}</span>
+          <span
+            v-if="
+              entry.contract === null &&
+              publicRepositories.includes(entry.repository) &&
+              !entry.imageError
+            "
+            >Public access skips GitHub Actions</span
+          >
+          <span v-if="entry.images.length"
+            >{{ plural(entry.images.length, 'image') }} · {{ producers(entry) }}</span
+          >
+          <span v-if="entry.imageState === 'stale'" class="scan-warning"
+            >Using the previous SBOM</span
+          >
+          <span v-else-if="refresh.reused.has(entry.repository)">Reused unchanged SBOMs</span>
+          <span
+            v-if="
+              entry.imageError &&
+              !isRateLimit(entry.imageError) &&
+              entry.imageError !== entry.lockfiles.problem
+            "
+            class="scan-warning"
+            >{{ entry.imageError }}</span
+          >
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

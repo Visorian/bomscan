@@ -1,0 +1,6 @@
+diff --git a/dist/_chunks/core.mjs b/dist/_chunks/core.mjs
+--- a/dist/_chunks/core.mjs
++++ b/dist/_chunks/core.mjs
+@@ -13662,1 +13662,1 @@ async function fetchOver(connect, input, init) {
+-	if (req.body) {
++	if (init?.body != null || req.body) {

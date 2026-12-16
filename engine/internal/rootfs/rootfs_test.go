@@ -1,0 +1,396 @@
+package rootfs
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/moby/patternmatcher"
+	"golang.org/x/sys/unix"
+)
+
+type tarEntry struct {
+	name, data, link string
+	kind             byte
+}
+
+func archive(t *testing.T, entries ...tarEntry) func() (io.ReadCloser, error) {
+	t.Helper()
+	var buffer bytes.Buffer
+	w := tar.NewWriter(&buffer)
+	for _, entry := range entries {
+		kind := entry.kind
+		if kind == 0 {
+			kind = tar.TypeReg
+		}
+		h := &tar.Header{Name: entry.name, Typeflag: kind, Linkname: entry.link,
+			Mode: 0o755, Uid: os.Getuid(), Gid: os.Getgid()}
+		if kind == tar.TypeReg {
+			h.Size = int64(len(entry.data))
+		}
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, entry.data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data := buffer.Bytes()
+	return func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
+}
+
+func TestLayersRetainOnlySurvivingFiles(t *testing.T) {
+	directory := t.TempDir()
+	f, err := Open(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	ctx := context.Background()
+	base := archive(t,
+		tarEntry{name: "dir/old", data: "builder-only"},
+		tarEntry{name: "deleted", data: "old"},
+	)
+	if err := applyLayer(ctx, f, base, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	upper := archive(t,
+		tarEntry{name: "dir/new", data: "production"},
+		tarEntry{name: "dir/.wh..wh..opq"},
+		tarEntry{name: "deleted", data: "replacement"},
+		tarEntry{name: ".wh.deleted"},
+		tarEntry{name: "alias", kind: tar.TypeSymlink, link: "/dir"},
+		tarEntry{name: "alias/through", data: "confined"},
+		tarEntry{name: "hardlink", kind: tar.TypeLink, link: "dir/new"},
+	)
+	if err := applyLayer(ctx, f, upper, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"dir/new": "production", "deleted": "replacement", "dir/through": "confined", "hardlink": "production",
+	} {
+		got, err := os.ReadFile(filepath.Join(directory, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v; want %q", name, got, err, want)
+		}
+	}
+	for _, name := range []string{"dir/old", ".wh.deleted", "dir/.wh..wh..opq"} {
+		if _, err := os.Lstat(filepath.Join(directory, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s survived: %v", name, err)
+		}
+	}
+	a, err := os.Stat(filepath.Join(directory, "dir/new"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(filepath.Join(directory, "hardlink"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(a, b) {
+		t.Fatal("hardlink was materialized as a different inode")
+	}
+}
+
+func TestArchivesCannotWriteOutsideImageRoot(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(parent, "outside")
+	if err := os.WriteFile(outside, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := applyLayer(context.Background(), f, archive(t,
+		tarEntry{name: "escape", kind: tar.TypeSymlink, link: "../../outside"},
+		tarEntry{name: "escape", data: "replaces link"},
+		tarEntry{name: "absolute", kind: tar.TypeSymlink, link: "/confined"},
+		tarEntry{name: "absolute/file", data: "inside image"},
+	), false, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(outside)
+	if err != nil || string(got) != "untouched" {
+		t.Fatalf("host file changed: %q, %v", got, err)
+	}
+	got, err = os.ReadFile(filepath.Join(root, "confined/file"))
+	if err != nil || string(got) != "inside image" {
+		t.Fatalf("absolute image symlink was not rooted: %q, %v", got, err)
+	}
+	for _, name := range []string{"../outside", ".wh..."} {
+		err := applyLayer(context.Background(), f, archive(t, tarEntry{name: name, data: "bad"}), false, nil)
+		if err == nil {
+			t.Fatalf("accepted unsafe archive path %q", name)
+		}
+	}
+}
+
+func TestCopyDirectoryContentsAndIgnoreReinclusion(t *testing.T) {
+	source, dest := t.TempDir(), t.TempDir()
+	for name, data := range map[string]string{
+		"src/package.json": "production", "src/ignored/dead": "builder-only", "src/ignored/keep": "retained",
+	} {
+		full := filepath.Join(source, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("/etc/passwd", filepath.Join(source, "src/link")); err != nil {
+		t.Fatal(err)
+	}
+	matcher, err := patternmatcher.New([]string{"src/ignored", "!src/ignored/keep"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hashInputs := func() string {
+		t.Helper()
+		inputs, err := OpenContext(source, matcher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer inputs.Close()
+		plan, err := inputs.Plan(ctx, []string{"src"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan.Digest
+	}
+	before := hashInputs()
+	if err := Copy(ctx, source, dest, []string{"src"}, "/app/", os.Getuid(), os.Getgid(), matcher); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"app/package.json", "app/ignored/keep"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"app/src", "app/ignored/dead"} {
+		if _, err := os.Lstat(filepath.Join(dest, name)); !os.IsNotExist(err) {
+			t.Fatalf("unexpected copy result %s: %v", name, err)
+		}
+	}
+	if link, err := os.Readlink(filepath.Join(dest, "app/link")); err != nil || link != "/etc/passwd" {
+		t.Fatalf("symlink = %q, %v", link, err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "src/ignored/dead"), []byte("changed ignored file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	after := hashInputs()
+	if after != before {
+		t.Fatalf("ignored file invalidated copy hash: %s -> %s", before, after)
+	}
+	if err := os.Chmod(filepath.Join(source, "src/package.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	after = hashInputs()
+	if after == before {
+		t.Fatalf("file mode did not invalidate copy hash: %s", after)
+	}
+}
+
+func TestCopyPreservesHardlinksAndRejectsTraversal(t *testing.T) {
+	source, dest := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(source, "first"), []byte("content"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(source, "first"), filepath.Join(source, "second")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Copy(context.Background(), source, dest, []string{"*"}, "/bin/", -1, -1, nil); err != nil {
+		t.Fatal(err)
+	}
+	a, err := os.Stat(filepath.Join(dest, "bin/first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.Stat(filepath.Join(dest, "bin/second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(a, b) || a.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
+		t.Fatal("copy lost hardlink identity or file ownership")
+	}
+	err = Copy(context.Background(), source, dest, []string{"../outside"}, "/bad", -1, -1, nil)
+	if err == nil || !strings.Contains(err.Error(), "traverses") {
+		t.Fatalf("traversal was not rejected: %v", err)
+	}
+}
+
+// Mirrors BuildKit's testCopySymlinks: dockerfile2llb sets FollowSymlinks, so a source that is
+// itself a symlink is copied as its target under the link's name; nested links stay links.
+func TestCopyFollowsSourceSymlinks(t *testing.T) {
+	parent := t.TempDir()
+	source, dest := filepath.Join(parent, "source"), t.TempDir()
+	for name, data := range map[string]string{
+		"bar": "bar-contents", "sub/lfile": "lfile-contents", "sub/subfile": "subfile-contents",
+		"sub/baz": "baz-contents", "opt/dir/file": "dir-contents", "opt/file": "file-contents",
+		"inside": "confined-contents",
+	} {
+		full := filepath.Join(source, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(parent, "inside"), []byte("host-contents"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"foo": "bar", "sub/l0": "subfile", "sub/l1": "second", "sub/second": "baz",
+		"opt/link": "/opt/dir", "opt/flink": "file", "opt/dir/nested": "file", "opt/escape": "../../inside",
+	} {
+		if err := os.Symlink(target, filepath.Join(source, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(dest, "context"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	inputs, err := OpenContext(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inputs.Close()
+	for _, c := range []struct {
+		sources     []string
+		destination string
+	}{
+		{[]string{"foo"}, "/"}, {[]string{"sub/l*"}, "/alllinks/"},
+		{[]string{"opt/link"}, "/dst"}, {[]string{"/opt/flink"}, "/dstfile"}, {[]string{"opt/escape"}, "/escaped"},
+	} {
+		if err := Copy(ctx, source, dest, c.sources, c.destination, -1, -1, nil); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := inputs.Plan(ctx, c.sources)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := plan.Copy(ctx, filepath.Join(dest, "context"), c.destination, -1, -1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, root := range []string{dest, filepath.Join(dest, "context")} {
+		for name, want := range map[string]string{
+			"foo": "bar-contents", "alllinks/l0": "subfile-contents", "alllinks/lfile": "lfile-contents",
+			"alllinks/l1": "baz-contents", "dst/file": "dir-contents", "dstfile": "file-contents",
+			"escaped": "confined-contents",
+		} {
+			full := filepath.Join(root, name)
+			info, err := os.Lstat(full)
+			if err != nil || !info.Mode().IsRegular() {
+				t.Fatalf("%s is not a regular file: %v, %v", full, info, err)
+			}
+			if got, err := os.ReadFile(full); err != nil || string(got) != want {
+				t.Fatalf("%s = %q, %v; want %q", full, got, err, want)
+			}
+		}
+		if link, err := os.Readlink(filepath.Join(root, "dst/nested")); err != nil || link != "file" {
+			t.Fatalf("nested symlink = %q, %v", link, err)
+		}
+	}
+}
+
+func TestCopyFromLayersRejectsLowerLayerSymlinkEscape(t *testing.T) {
+	hostSecretDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(hostSecretDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hostSecretDir, "sub", "id_ed25519"), []byte("HOST-SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Upper layer L0 has real directory app/sub with an innocent file.
+	l0 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(l0, "app", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(l0, "app", "sub", "legit.txt"), []byte("ok"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Lower layer L1 has symlink app -> hostSecretDir.
+	l1 := t.TempDir()
+	if err := os.Symlink(hostSecretDir, filepath.Join(l1, "app")); err != nil {
+		t.Fatal(err)
+	}
+
+	upper := t.TempDir()
+	dstBase := t.TempDir()
+	err := CopyFromLayers(context.Background(), []string{l0, l1}, []string{dstBase}, upper, []string{"/app/sub"}, "/loot/", -1, -1, true)
+	if err != nil && !errors.Is(err, ErrFallbackCopy) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, statErr := os.Lstat(filepath.Join(upper, "loot", "id_ed25519")); !os.IsNotExist(statErr) {
+		t.Fatalf("SECURITY ESCAPE: host secret leaked into upper snapshot: %v", statErr)
+	}
+	if err == nil {
+		got, readErr := os.ReadFile(filepath.Join(upper, "loot", "legit.txt"))
+		if readErr != nil || string(got) != "ok" {
+			t.Fatalf("legit file missing: %q, %v", got, readErr)
+		}
+	}
+
+	// Overlapping srcLayers and dstLayers must fall back so inodes are not shared across paths.
+	overlapUpper := t.TempDir()
+	if err := CopyFromLayers(context.Background(), []string{l0}, []string{l0}, overlapUpper, []string{"/app/sub"}, "/copy/", -1, -1, true); !errors.Is(err, ErrFallbackCopy) {
+		t.Fatalf("expected ErrFallbackCopy for overlapping layers, got %v", err)
+	}
+}
+
+func TestDirExistsInLayersRespectsOpaqueAndSymlinks(t *testing.T) {
+	hostDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(hostDir, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: opaque upper /app hides lower /app/x.
+	l0 := t.TempDir()
+	l1 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(l0, "app"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(l1, "app", "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Lsetxattr(filepath.Join(l0, "app"), "user.overlay.opaque", []byte("y"), 0); err != nil {
+		if errors.Is(err, unix.ENOTSUP) || errors.Is(err, unix.EOPNOTSUPP) {
+			t.Skip("filesystem does not support user xattrs")
+		}
+		t.Fatal(err)
+	}
+	if DirExistsInLayers([]string{l0, l1}, "/app/x") {
+		t.Fatal("DirExistsInLayers ignored opaque directory on /app")
+	}
+
+	// Case 2: lower symlink /link -> hostDir must NOT be followed for /link/x.
+	l2 := t.TempDir()
+	if err := os.Symlink(hostDir, filepath.Join(l2, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if DirExistsInLayers([]string{l2}, "/link/x") {
+		t.Fatal("DirExistsInLayers traversed symlink into host filesystem")
+	}
+}

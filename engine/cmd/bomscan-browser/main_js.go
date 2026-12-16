@@ -1,0 +1,56 @@
+// The dedicated browser worker supplies a synchronous, slice-based File reader.
+// No archive bytes leave the worker.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"runtime/debug"
+	"syscall/js"
+
+	"github.com/Visorian/bomscan/engine/internal/imagearchive"
+)
+
+var version = "dev"
+
+type browserFile struct {
+	read js.Value
+}
+
+func (f browserFile) ReadAt(p []byte, off int64) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	data := f.read.Invoke(off, len(p))
+	n := js.CopyBytesToGo(p, data)
+	if n != len(p) {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, nil
+}
+
+func scan() (result []byte, err error) {
+	defer func() {
+		if e := recover(); e != nil {
+			err = fmt.Errorf("cannot read the image archive: %v", e)
+		}
+	}()
+	global := js.Global()
+	file := browserFile{global.Get("readArchive")}
+	size := int64(global.Get("archiveSize").Float())
+	name := global.Get("archiveName").String()
+	return imagearchive.Scan(context.Background(), file, size, name, version, func(current, total int) {
+		global.Call("layerProgress", current, total)
+	})
+}
+
+func main() {
+	debug.SetMemoryLimit(192 << 20)
+	output, err := scan()
+	if err != nil {
+		js.Global().Call("scanResult", "", err.Error())
+		return
+	}
+	js.Global().Call("scanResult", string(output), "")
+}

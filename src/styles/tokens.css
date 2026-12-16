@@ -1,0 +1,91 @@
+/*
+ * Every color, type size and radius the app uses. Components and the other style files refer to
+ * these names instead of literal values, so a theme changes in this one place. Each color names
+ * its light and its dark value; the page follows the system setting.
+ */
+@font-face {
+  font-family: 'Atkinson Hyperlegible Next';
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('../assets/fonts/atkinson-hyperlegible-next.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Atkinson Hyperlegible Mono';
+  font-style: normal;
+  font-weight: 200 800;
+  font-display: swap;
+  src: url('../assets/fonts/atkinson-hyperlegible-mono.woff2') format('woff2');
+}
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* Surfaces, lines and text, from the page back to the strongest text. */
+    --bg: light-dark(#f3f4f6, #101216);
+    --surface: light-dark(#ffffff, #171a1f);
+    --raised: light-dark(#eceef2, #1f2329);
+    --sunken: light-dark(#f7f8fa, #13161a);
+    --line: light-dark(#e0e3e8, #272c33);
+    --line-strong: light-dark(#c6ccd4, #3a414b);
+    --text: light-dark(#14171c, #e8ebef);
+    --muted: light-dark(#4d5562, #a9b0bb);
+    --faint: light-dark(#5f6875, #8e97a3);
+
+    /* The one accent: selection, focus and the primary action. */
+    --accent: light-dark(#3346c9, #95a3ff);
+    --accent-soft: light-dark(#e6e9fb, #232a4d);
+    --on-accent: light-dark(#ffffff, #0d1030);
+
+    /* States. */
+    --danger: light-dark(#b3261e, #ff8f86);
+    --danger-soft: light-dark(#fcebea, #3a1d1d);
+    --warning: light-dark(#8a5300, #f2c26b);
+    --warning-soft: light-dark(#fdf3df, #33280f);
+    --ready: light-dark(#17703f, #79d49c);
+
+    /* Severities, as text and as fills. */
+    --critical: light-dark(#b0183f, #ff7896);
+    --high: light-dark(#b9420a, #ffa067);
+    --medium: light-dark(#8a6200, #f0cc5a);
+    --low: light-dark(#2f5fae, #8db4f7);
+    --unrated: light-dark(#5f6875, #9aa3ae);
+    --critical-fill: light-dark(#d8345a, #ff7896);
+    --high-fill: light-dark(#ee7a36, #ffa067);
+    --medium-fill: light-dark(#e5b72e, #f0cc5a);
+    --low-fill: light-dark(#5b8ce6, #8db4f7);
+    --unrated-fill: light-dark(#a5adb8, #79828e);
+
+    /* Type scale, in a ratio near 1.2 above the body size. */
+    --text-xs: 12px;
+    --text-sm: 13px;
+    --text-md: 14px;
+    --text-base: 15px;
+    --text-lg: 17px;
+    --text-xl: 20px;
+    --text-2xl: 26px;
+    --text-display: 40px;
+
+    /* Corners: containers, controls, tags. */
+    --radius: 10px;
+    --radius-md: 7px;
+    --radius-sm: 4px;
+
+    --shadow-pop: 0 12px 32px light-dark(rgb(20 23 28 / 14%), rgb(0 0 0 / 45%));
+
+    --topbar: 52px;
+    --font-sans: 'Atkinson Hyperlegible Next', system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --font-mono: 'Atkinson Hyperlegible Mono', ui-monospace, 'SFMono-Regular', monospace;
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    line-height: 1.5;
+    color: var(--text);
+    background: var(--bg);
+    font-synthesis: none;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+}

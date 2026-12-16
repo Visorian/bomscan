@@ -1,0 +1,69 @@
+{
+  "version": "1.57.2",
+  "platform": "linux/amd64",
+  "verification": "Built with the host's native Go from the pinned upstream commit and verified lazy-license patch, then recorded in a sibling .provenance.json sidecar binding its SHA-256 to the pinned inputs. Unmodified official release binaries are also accepted via upstream.executableSha256 without executing unverified candidates.",
+  "upstream": {
+    "version": "1.57.2",
+    "executableSha256": "17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a8023ef408625f1d96ec5",
+    "releaseArchiveSha256": "ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b",
+    "verification": "Matched syft_1.57.2_checksums.txt of the upstream v1.57.2 release, whose Sigstore bundle verifies against the release workflow at the tagged commit.",
+    "source": "https://github.com/anchore/syft",
+    "sourceCommit": "1a72047fd46c72e0a12ee77e24b23d2316753d08"
+  },
+  "patch": {
+    "file": "syft-lazy-license.patch",
+    "sha256": "eb7bd82f9aba22913c5d7833ca5e34319c2560c2833196c7aef30579d1477399",
+    "change": "Use licensecheck.Scan, whose built-in scanner initializes once on the first content scan, instead of eagerly compiling the same built-in license matcher. Coverage options and license matching remain enabled."
+  },
+  "build": {
+    "minGoVersion": "1.27.4",
+    "gitDescription": "v1.57.2-bomscan-lazy-license",
+    "environment": {
+      "CGO_ENABLED": "0",
+      "GOMAXPROCS": "2",
+      "GOTOOLCHAIN": "local",
+      "GOOS": "linux",
+      "GOARCH": "amd64",
+      "GOAMD64": "v1",
+      "GOFLAGS": "",
+      "GOEXPERIMENT": "",
+      "GOWORK": "off"
+    },
+    "arguments": [
+      "go",
+      "build",
+      "-p",
+      "2",
+      "-trimpath",
+      "-buildvcs=false",
+      "-ldflags",
+      "-s -w -X main.version=1.57.2 -X main.gitCommit=1a72047fd46c72e0a12ee77e24b23d2316753d08 -X main.gitDescription=v1.57.2-bomscan-lazy-license",
+      "-o",
+      "tools/syft",
+      "./cmd/syft"
+    ],
+    "workingDirectory": "Upstream source checkout after applying the recorded patch; choose the output path for the destination."
+  },
+  "validation": {
+    "method": "Compared component, license and dependency records against the same upstream source build; exercised real package LICENSE discovery.",
+    "records": "validation/experiments.json#/syftStartupStudy"
+  },
+  "linuxArm64": {
+    "platform": "linux/arm64",
+    "verification": "Cross-built from the same commit, patch and recipe with exactly the Go version below, for the unkernel guest. Accepted only by its executable SHA-256, because an arm64 binary can't run on the amd64 host that builds it. The official release binary is accepted by upstream.executableSha256.",
+    "upstream": {
+      "executableSha256": "2bbe674996bbe831dcc68fa50b0c5e68acd728c5d9da7cc68d88713a9ef6b748",
+      "releaseArchiveSha256": "8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6",
+      "verification": "Matched syft_1.57.2_checksums.txt of the upstream v1.57.2 release."
+    },
+    "build": {
+      "goVersion": "go1.27.4",
+      "environment": {
+        "GOARCH": "arm64",
+        "GOARM64": "v8.0"
+      },
+      "omitEnvironment": ["GOAMD64"],
+      "executableSha256": "ca22ea723f62e6fd402154995f2e5f0b012cd0c7bd96aa613efb767e872adeb7"
+    }
+  }
+}

@@ -1,0 +1,243 @@
+package recipe_test
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/Visorian/bomscan/engine/internal/recipe"
+
+	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+)
+
+func planOrder(r *recipe.Recipe, target string) ([]int, error) {
+	plan, err := r.PlanGraph(target)
+	if err != nil {
+		return nil, err
+	}
+	return plan.Order, nil
+}
+
+func TestPlanIncludesStageMountAndExcludesDevelopment(t *testing.T) {
+	dockerfile := `ARG BASE=example.invalid/runtime
+FROM ${BASE} AS manifests
+WORKDIR /app
+COPY package.json ./
+FROM manifests AS runtime-dependencies
+RUN --mount=type=cache,id=packages,target=/root/.cache,sharing=locked install-runtime
+FROM manifests AS builder
+RUN build
+RUN --mount=type=bind,from=runtime-dependencies,source=/app/node_modules,target=/runtime/node_modules ["record", "/runtime/node_modules"]
+FROM builder AS development
+RUN fail-if-reached
+FROM ${BASE} AS production
+COPY --from=builder --chown=10001:10001 /app/dist /app/dist
+USER 10001:10001
+ENTRYPOINT ["runtime", "--no-install"]
+CMD ["/app/dist/index.js"]
+`
+	parsed, err := recipe.Parse(strings.NewReader(dockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := planOrder(parsed, "production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(order, []int{0, 1, 2, 4}) {
+		t.Fatalf("build order = %v", order)
+	}
+	command, ok := parsed.Stages[2].Commands[1].(*instructions.RunCommand)
+	if !ok {
+		t.Fatal("stage verification is not a RUN command")
+	}
+	if command.PrependShell {
+		t.Fatal("JSON RUN acquired a shell")
+	}
+	mount := instructions.GetMounts(command)[0]
+	if mount.Type != instructions.MountTypeBind || !mount.ReadOnly || mount.From != "runtime-dependencies" {
+		t.Fatalf("stage bind mount = %+v", mount)
+	}
+}
+
+func TestUnsupportedSemanticsFailWithSourceLine(t *testing.T) {
+	for _, command := range []string{
+		"ADD archive.tar /app",
+		"COPY --link source /app",
+		"RUN --network=none command",
+		"RUN --mount=type=secret,id=token,target=/run/token command",
+		"RUN --mount=type=bind,from=earlier,source=/app,target=/app,rw command",
+		"USER invalid:group:extra",
+		"CMD run-server",
+	} {
+		t.Run(command, func(t *testing.T) {
+			_, err := recipe.Parse(strings.NewReader("FROM scratch AS earlier\nFROM scratch AS production\n" + command + "\n"))
+			if err == nil || !strings.Contains(err.Error(), "Dockerfile:3:") {
+				t.Fatalf("expected source-located rejection, got %v", err)
+			}
+		})
+	}
+}
+
+func TestNamedUsersAndRuntimeHealthchecks(t *testing.T) {
+	dockerfile := `FROM scratch AS development
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD false
+FROM scratch AS production
+COPY --chown=bun:bun source /app/
+USER bun
+HEALTHCHECK --interval=30s CMD ["false"]
+`
+	parsed, err := recipe.Parse(strings.NewReader(dockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	order, err := planOrder(parsed, "production")
+	if err != nil || !reflect.DeepEqual(order, []int{1}) {
+		t.Fatalf("production plan = %v, %v", order, err)
+	}
+	for _, healthcheck := range []string{
+		"HEALTHCHECK --interval=invalid CMD false",
+		"HEALTHCHECK --unknown=30s CMD false",
+		"HEALTHCHECK not-a-command",
+	} {
+		if _, err := recipe.Parse(strings.NewReader("FROM scratch\n" + healthcheck + "\n")); err == nil {
+			t.Fatalf("accepted invalid runtime metadata: %s", healthcheck)
+		}
+	}
+}
+
+func TestStopSignalMetadataValidation(t *testing.T) {
+	dockerfile := `FROM scratch AS base
+ARG STOP_SIG=SIGTERM
+STOPSIGNAL SIGTERM
+STOPSIGNAL "SIGTERM"
+STOPSIGNAL 'SIGINT'
+STOPSIGNAL TERM
+STOPSIGNAL sigint
+STOPSIGNAL 15
+STOPSIGNAL 015
+STOPSIGNAL SIGRTMIN+3
+STOPSIGNAL RTMAX-1
+STOPSIGNAL $STOP_SIG
+STOPSIGNAL "$STOP_SIG"
+`
+	if _, err := recipe.Parse(strings.NewReader(dockerfile)); err != nil {
+		t.Fatalf("rejected valid STOPSIGNAL instructions: %v", err)
+	}
+	for _, line := range []string{
+		"STOPSIGNAL",
+		"STOPSIGNAL --flag SIGTERM",
+		"STOPSIGNAL SIGTERM SIGKILL",
+		`STOPSIGNAL ""`,
+		"STOPSIGNAL 0",
+		"STOPSIGNAL 65",
+		"STOPSIGNAL -1",
+		"STOPSIGNAL +15",
+		"STOPSIGNAL SIG",
+		"STOPSIGNAL SIGNOPE",
+		"STOPSIGNAL SIGRTMIN+01",
+		"STOPSIGNAL RTMAX-014",
+		"STOPSIGNAL RTMIN+16",
+		"STOPSIGNAL RTMAX-15",
+	} {
+		t.Run(line, func(t *testing.T) {
+			if _, err := recipe.Parse(strings.NewReader("FROM scratch\n" + line + "\n")); err == nil {
+				t.Fatalf("accepted invalid STOPSIGNAL: %s", line)
+			}
+		})
+	}
+}
+
+func TestInvalidStageDependenciesFailBeforePlanning(t *testing.T) {
+	for _, dockerfile := range []string{
+		"FROM scratch AS production\nCOPY --from=later /app /app\nFROM scratch AS later\n",
+		"FROM scratch AS production\nCOPY --from=missing /app /app\n",
+		"FROM scratch AS production\nCOPY --from=production /app /app\n",
+		"FROM scratch AS same\nFROM scratch AS same\n",
+	} {
+		if _, err := recipe.Parse(strings.NewReader(dockerfile)); err == nil {
+			t.Fatalf("accepted invalid stage graph: %s", dockerfile)
+		}
+	}
+}
+
+func TestIgnoreReincludedFileInsideExcludedDirectory(t *testing.T) {
+	matcher, err := recipe.ReadIgnore(strings.NewReader(".git\n**/node_modules\noutput\n!output/runtime.json\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]bool{
+		".git/config":                   true,
+		"apps/portal/node_modules/a.js": true,
+		"output/build.log":              true,
+		"output/runtime.json":           false,
+		"apps/portal/index.ts":          false,
+	} {
+		got, err := matcher.MatchesOrParentMatches(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("excluded(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestFromResolvesOnlyEarlierStages(t *testing.T) {
+	dockerfile := `FROM alpine AS alpine
+FROM node AS builder
+FROM alpine AS production
+FROM scratch AS node
+`
+	parsed, err := recipe.Parse(strings.NewReader(dockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for target, want := range map[string][]int{"alpine": {0}, "builder": {1}, "production": {0, 2}} {
+		order, err := planOrder(parsed, target)
+		if err != nil || !reflect.DeepEqual(order, want) {
+			t.Fatalf("plan %s = %v, %v; want %v", target, order, err, want)
+		}
+	}
+	for index, want := range []bool{false, false, true, false} {
+		if _, found := parsed.BaseStage(index); found != want {
+			t.Errorf("stage %d base resolves to a stage: %v, want %v", index, found, want)
+		}
+	}
+}
+
+func TestPlanGraphTracksDirectDependenciesAndOmitsUnreachable(t *testing.T) {
+	dockerfile := `FROM scratch AS base
+FROM base AS left
+FROM scratch AS right
+FROM scratch AS unused
+RUN fail
+FROM left AS consumer
+COPY --from=right /a /a
+RUN --mount=type=bind,from=base,source=/b,target=/b echo ok
+`
+	parsed, err := recipe.Parse(strings.NewReader(dockerfile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := parsed.PlanGraph("consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrder := []int{0, 1, 2, 4}
+	if !reflect.DeepEqual(plan.Order, wantOrder) {
+		t.Fatalf("order = %v, want %v", plan.Order, wantOrder)
+	}
+	if _, unreachable := plan.Dependencies[3]; unreachable {
+		t.Fatalf("unreachable stage 3 present in dependencies: %v", plan.Dependencies)
+	}
+	wantDeps := map[int][]int{
+		0: nil,
+		1: {0},
+		2: nil,
+		4: {1, 2, 0},
+	}
+	if !reflect.DeepEqual(plan.Dependencies, wantDeps) {
+		t.Fatalf("dependencies = %v, want %v", plan.Dependencies, wantDeps)
+	}
+}

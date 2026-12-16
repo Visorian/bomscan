@@ -1,0 +1,290 @@
+/* The settings page: its status, the section list and the forms as cards. */
+@layer app {
+  #settings > .notice {
+    margin-bottom: var(--section-gap);
+  }
+  .settings-layout {
+    display: grid;
+    gap: var(--section-gap);
+    grid-template-columns: 200px minmax(0, 800px);
+    align-items: start;
+  }
+  .settings-nav {
+    position: sticky;
+    top: calc(var(--topbar) + 20px);
+  }
+  .settings-nav ul {
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .settings-nav a {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 9px 10px;
+    border-radius: var(--radius-md);
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .settings-nav svg {
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+  }
+  .settings-nav a[aria-current] {
+    background: var(--surface);
+    color: var(--text);
+    box-shadow:
+      inset 3px 0 0 var(--accent),
+      inset 0 0 0 1px var(--line);
+  }
+  .settings-nav a:hover {
+    background: var(--raised);
+    color: var(--text);
+  }
+  .settings-page {
+    display: grid;
+    gap: var(--section-gap);
+    min-width: 0;
+  }
+  .settings-page > div,
+  .settings-fields > *,
+  .settings-section form {
+    min-width: 0;
+  }
+  .settings-page,
+  .settings-fields,
+  .settings-field {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settings-section {
+    overflow-wrap: anywhere;
+    min-width: 0;
+    padding: 22px 24px 20px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    scroll-margin-top: calc(var(--topbar) + 20px);
+  }
+  .settings-section:focus {
+    outline: none;
+  }
+  .settings-section-heading {
+    margin-bottom: 20px;
+  }
+  .settings-title-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+  }
+  .settings-section-heading p {
+    max-width: 72ch;
+    margin: 6px 0 0;
+    color: var(--muted);
+    line-height: 1.6;
+  }
+  .settings-section p a,
+  .github-actions a:not(.button),
+  .notice a {
+    color: var(--accent);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .github-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+  }
+  .device-code {
+    user-select: all;
+    font-size: var(--text-lg);
+    letter-spacing: 0.08em;
+    font-weight: 700;
+  }
+  .private-settings {
+    margin-top: var(--section-gap);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: var(--radius);
+    overflow-wrap: anywhere;
+  }
+  .private-settings > summary {
+    padding: 16px 24px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .private-settings .settings-section {
+    border: 0;
+    border-radius: 0 0 var(--radius) var(--radius);
+    border-top: 1px solid var(--line);
+  }
+  .settings-fields {
+    display: grid;
+    gap: 18px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .settings-field {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .settings-field input,
+  .settings-field textarea,
+  .settings-field select {
+    width: 100%;
+    min-width: 0;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-weight: 400;
+  }
+  .settings-field input:disabled,
+  .settings-field textarea:disabled,
+  .settings-field select:disabled {
+    background: var(--raised);
+    color: var(--muted);
+  }
+  .settings-field input,
+  .settings-field select {
+    height: 38px;
+    padding-inline: 10px;
+  }
+  .settings-field textarea {
+    padding: 9px 10px;
+    resize: vertical;
+    line-height: 1.6;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+  }
+  .settings-field input::placeholder,
+  .settings-field textarea::placeholder {
+    color: var(--faint);
+  }
+  .settings-narrow {
+    max-width: 430px;
+  }
+  .settings-key {
+    display: grid;
+    gap: 10px;
+  }
+  .settings-saved-state {
+    margin-left: 8px;
+    color: var(--muted);
+    font-size: var(--text-xs);
+    font-weight: 400;
+  }
+  .settings-browser {
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    background: var(--sunken);
+  }
+  .settings-browser summary {
+    padding: 12px 16px;
+    cursor: pointer;
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+  .settings-browser summary::marker {
+    color: var(--faint);
+  }
+  .settings-browser-body {
+    display: grid;
+    gap: 16px;
+    padding: 2px 16px 16px;
+  }
+  .settings-callback .text-button {
+    margin-left: 6px;
+  }
+  .settings-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    font-size: var(--text-sm);
+  }
+  .settings-check input {
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--accent);
+  }
+  .settings-section input[type='checkbox'] {
+    accent-color: var(--accent);
+  }
+  .settings-help {
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    line-height: 1.6;
+  }
+  .settings-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin: 4px -24px 0;
+    padding: 16px 24px 0;
+    border-top: 1px solid var(--line);
+  }
+  .settings-unsaved {
+    color: var(--warning);
+    font-size: var(--text-sm);
+    font-weight: 700;
+  }
+  .settings-feedback {
+    margin: 12px 0 0;
+    color: var(--muted);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+  .settings-feedback.error {
+    color: var(--danger);
+  }
+  /* On touch, fields stay at 16 px so focusing one doesn't zoom the page. */
+  @media (pointer: coarse) {
+    .settings-field input,
+    .settings-field select,
+    .settings-field textarea {
+      font-size: max(16px, var(--text-md));
+    }
+    .settings-field input,
+    .settings-field select {
+      height: 44px;
+    }
+  }
+  @media (--tablet) {
+    .settings-layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+  }
+  @media (--phone) {
+    .settings-section,
+    .private-settings > summary {
+      padding: 16px 14px;
+    }
+    .settings-footer {
+      margin-inline: -14px;
+      padding-inline: 14px;
+    }
+    .settings-section .button {
+      max-width: 100%;
+      height: auto;
+      min-height: 40px;
+      white-space: normal;
+    }
+  }
+}

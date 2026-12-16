@@ -1,0 +1,14 @@
+extends:
+  - node_modules/@visorian/code-standards/lefthook.yml
+
+pre-commit:
+  jobs:
+    # Named as in the shared hooks, which keeps their order: format, then lint.
+    - name: format
+    # browser/ lints with its own config and install; the root lint leaves it out.
+    - name: oxlint
+      exclude:
+        - 'browser/**'
+    - name: browser-oxlint
+      glob: 'browser/**/*.{js,mjs,cjs,ts,mts,cts}'
+      run: bun run --cwd browser lint

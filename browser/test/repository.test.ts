@@ -1,0 +1,137 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { githubSbom } from '../loader/repository.ts'
+
+async function scan(sources: Record<string, string>, budget = 59) {
+  let remaining = budget
+  const tree = Object.entries(sources).map(([path, text], index) => ({
+    path,
+    type: 'blob',
+    size: text.length,
+    sha: index.toString(16).padStart(40, '0'),
+  }))
+  return await githubSbom(
+    'sample/app',
+    new AbortController().signal,
+    () => {},
+    async (url) => {
+      if (remaining === 0) {
+        return new Response(null, { status: 429 })
+      }
+      remaining -= 1
+      if (url.endsWith('trees/HEAD?recursive=1')) {
+        return Response.json({ truncated: false, tree })
+      }
+      const selected = tree.find(({ sha }) => url.endsWith(`/blobs/${sha}`))
+      assert.ok(selected)
+      return new Response(sources[selected.path], {
+        headers: { 'x-ratelimit-remaining': String(remaining) },
+      })
+    },
+  )
+}
+
+test('retains the lockfile path, scope and peer status of each occurrence of a package', async () => {
+  const { coverage, locations } = await scan({
+    'api/bun.lock': JSON.stringify({
+      workspaces: { '': { peerDependencies: { '@lib/ui': '^1' } } },
+      packages: { '@lib/ui': ['@lib/ui@1.2.3', '', {}] },
+    }),
+    'web/package-lock.json': JSON.stringify({
+      packages: {
+        'node_modules/@lib/ui': { version: '1.2.3', dev: true },
+        'node_modules/plugin': { version: '1.0.0', peerDependencies: { '@lib/ui': '*' } },
+      },
+    }),
+    'docs/pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  examples/minimal:
+    devDependencies:
+      '@lib/ui':
+        version: 1.2.3
+snapshots:
+  '@lib/ui@1.2.3': {}
+  unresolved@1.0.0: {}`,
+    'docs/examples/minimal/package.json': '{"peerDependencies":{"@lib/ui":"*"}}',
+  })
+  assert.equal(coverage.complete, true)
+  assert.deepEqual(locations.get('pkg:npm/%40lib/ui@1.2.3'), [
+    { kind: 'lockfile', path: 'api/bun.lock', scope: 'runtime', peer: true },
+    { kind: 'lockfile', path: 'web/package-lock.json', scope: 'dev', peer: true },
+    { kind: 'lockfile', path: 'docs/pnpm-lock.yaml', scope: 'dev', peer: true },
+  ])
+  assert.equal(locations.get('pkg:npm/unresolved@1.0.0')?.[0]?.scope, null)
+})
+
+test('keeps readable versions while reporting excluded formats and local Go replacements', async () => {
+  const { coverage, locations } = await scan({
+    'cmd/go.mod':
+      'module sample\nrequire (\nexample.org/one v1.2.3\nexample.org/two v1.2.0\n)\nreplace example.org/two => ../two',
+    'web/yarn.lock': '',
+  })
+  assert.equal(coverage.complete, false)
+  assert.equal(
+    coverage.lockfiles.find((lock) => lock.path === 'web/yarn.lock')?.state,
+    'unsupported',
+  )
+  assert.equal(coverage.treeProblem?.includes('cmd/go.mod'), true)
+  assert.deepEqual(locations.get('pkg:golang/example.org/one@v1.2.3'), [
+    { kind: 'lockfile', path: 'cmd/go.mod', scope: null },
+  ])
+})
+
+test('reserves the last GitHub request for a lockfile and reports missing peer information', async () => {
+  const { coverage, locations } = await scan(
+    {
+      'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      ui:
+        version: 1.0.0
+snapshots:
+  ui@1.0.0: {}`,
+      'package.json': '{"peerDependencies":{"ui":"*"}}',
+      'api/go.mod': 'module api\nrequire example.org/one v1.2.3',
+    },
+    3,
+  )
+  assert.equal(coverage.complete, false)
+  assert.equal(coverage.treeProblem?.includes('Peer information'), true)
+  assert.deepEqual(locations.get('pkg:npm/ui@1.0.0'), [
+    { kind: 'lockfile', path: 'pnpm-lock.yaml', scope: 'runtime' },
+  ])
+  assert.ok(locations.has('pkg:golang/example.org/one@v1.2.3'))
+})
+
+const malformed = /broken\/package-lock\.json/u
+test('a malformed nested lockfile identifies its path instead of reporting a complete scan', async () => {
+  await assert.rejects(scan({ 'broken/package-lock.json': '{"packages":[1]}' }), malformed)
+})
+
+const missingRepo = /repository not found or inaccessible/iu
+const missingBlob = /could not read go\.mod.*404/iu
+const unsupportedFile = /yarn\.lock.*Direct/u
+const emptyRepo = /empty repository/iu
+
+const requestFailure = async (status: number, found = false) =>
+  await githubSbom(
+    'sample/project',
+    new AbortController().signal,
+    () => {},
+    async (url) =>
+      found && url.includes('trees/')
+        ? Response.json({
+            truncated: false,
+            tree: [{ path: 'go.mod', type: 'blob', size: 15, sha: 'a'.repeat(40) }],
+          })
+        : new Response(null, { status }),
+  )
+
+test('distinguishes a missing or private repository, an empty repository and a missing blob', async () => {
+  await assert.rejects(requestFailure(404), missingRepo)
+  await assert.rejects(requestFailure(409), emptyRepo)
+  await assert.rejects(requestFailure(404, true), missingBlob)
+  await assert.rejects(scan({ 'yarn.lock': '# yarn lockfile v1' }), unsupportedFile)
+})

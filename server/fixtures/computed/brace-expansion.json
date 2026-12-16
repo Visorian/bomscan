@@ -1,0 +1,23 @@
+{
+  "checkout": {
+    "commit": "f268d173f9ca73ba5f5018955d7ae16f3f0e7d63",
+    "tags": ["v1.2.3"]
+  },
+  "dockerfile": {
+    "path": "Dockerfile",
+    "service": "bomscan"
+  },
+  "document": "{\"$schema\":\"http://cyclonedx.org/schema/bom-1.7.schema.json\",\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.7\",\"serialNumber\":\"urn:uuid:12d08302-f6d4-415f-a601-107960ea4435\",\"version\":1,\"metadata\":{\"timestamp\":\"2026-11-17T16:25:36+01:00\",\"tools\":{\"components\":[{\"type\":\"application\",\"author\":\"anchore\",\"name\":\"syft\",\"version\":\"1.55.0\"}]},\"component\":{\"bom-ref\":\"a907b226afcba031\",\"type\":\"file\",\"name\":\"filesystem@sha256:8bb44ca085902ce2f38324a81a37574838b07bb3d65a5c9b9cdb81a7a4fdb04f\"}},\"components\":[{\"bom-ref\":\"pkg:npm/brace-expansion@1.1.11?package-id=1715e037815d2e06\",\"type\":\"library\",\"name\":\"brace-expansion\",\"version\":\"1.1.11\",\"cpe\":\"cpe:2.3:a:juliangruber:brace-expansion:1.1.11:*:*:*:*:node.js:*:*\",\"purl\":\"pkg:npm/brace-expansion@1.1.11\",\"properties\":[{\"name\":\"syft:package:foundBy\",\"value\":\"javascript-package-cataloger\"},{\"name\":\"syft:package:language\",\"value\":\"javascript\"},{\"name\":\"syft:package:type\",\"value\":\"npm\"},{\"name\":\"syft:package:metadataType\",\"value\":\"javascript-npm-package\"},{\"name\":\"syft:location:0:path\",\"value\":\"/app/node_modules/brace-expansion/package.json\"}]}]}\n",
+  "receipt": "{\n  \"schemaVersion\": \"bomscan.receipt/v1\",\n  \"filesystemDigest\": \"sha256:8bb44ca085902ce2f38324a81a37574838b07bb3d65a5c9b9cdb81a7a4fdb04f\",\n  \"platform\": {\n    \"architecture\": \"amd64\",\n    \"os\": \"linux\"\n  },\n  \"build\": {\n    \"dockerfileSha256\": \"c9f5d38e4c28ee7dde3ac619ce58eaabd01925e48fc6c3c021623d61f4116e38\",\n    \"stages\": [\n      \"production\"\n    ],\n    \"bases\": {\n      \"scratch\": \"scratch\"\n    },\n    \"snapshotSha256\": \"91ebbf70637850d7ff5c8d341d2ffc3f393947a4aae15fdfe7d4be0cd41e72ec\"\n  },\n  \"sbom\": {\n    \"file\": \"sbom.cdx.json\",\n    \"sha256\": \"bf72c226f874c680670aa338efac3e217721a8aea19d7fee1cbc14c36a225e7e\",\n    \"cached\": false\n  }\n}\n",
+  "recordedAt": "2026-11-17T15:25:36.373Z",
+  "tools": {
+    "engine": {
+      "sha256": "cd776e3769333002a20ec01cb7aa6e330213f59d076d7319ba3659e887c101c8",
+      "version": "0.1.0"
+    },
+    "syft": {
+      "sha256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098",
+      "version": "1.55.0"
+    }
+  }
+}

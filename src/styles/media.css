@@ -1,0 +1,10 @@
+/*
+ * Named breakpoints. Lightning CSS replaces the names with these queries when it compiles the style
+ * sheets, which style.css imports after this file; it adds no rules of its own.
+ */
+@custom-media --tablet (max-width: 900px);
+@custom-media --phone (max-width: 640px);
+@custom-media --small (max-width: 420px);
+/* Wide enough for the Findings repository rail beside the list. */
+@custom-media --wide (min-width: 1100px);
+@custom-media --narrow (max-width: 1099px);

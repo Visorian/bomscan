@@ -1,0 +1,146 @@
+{
+  "schemaVersion": "bomscan.experiments/v1",
+  "scope": "The prototype experiments used production images before the migration to Bomscan. Only aggregate measurements and conclusions are kept; internal revisions, paths, service names and records stay in the local-only archive. These are not timings of the current Bomscan executable.",
+  "runtimeStudy": {
+    "warm": {
+      "pairs": 3,
+      "arms": {
+        "baseline": {
+          "medianSeconds": 20.352429147809744,
+          "seconds": [20.352429147809744, 19.997043516952544, 21.416092708241194],
+          "rangeSeconds": [19.997043516952544, 21.416092708241194],
+          "cpuSeconds": [28.996034000000005, 28.681069, 28.872392999999967]
+        },
+        "optimized": {
+          "medianSeconds": 4.703010132536292,
+          "seconds": [4.537997082807124, 4.703010132536292, 4.913435561582446],
+          "rangeSeconds": [4.537997082807124, 4.913435561582446],
+          "cpuSeconds": [5.039350999999996, 5.2083929999999725, 5.388110000000047]
+        }
+      },
+      "reductionPercent": 76.89214344695354,
+      "allPackageComponentsAndEdgesEqual": true,
+      "hitCounts": [9, 9, 9],
+      "resourceLimits": {
+        "memoryMaxBytes": 12616466432,
+        "tasksMax": 4032,
+        "cumulativePeakBytes": 401240064,
+        "memoryEvents": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0"
+      }
+    },
+    "oneServiceChangedNineTargetSweep": {
+      "pairs": 3,
+      "arms": {
+        "baseline": {
+          "medianSeconds": 26.057139402721077,
+          "seconds": [27.244127561803907, 25.67263724375516, 26.057139402721077],
+          "rangeSeconds": [25.67263724375516, 27.244127561803907],
+          "cpuSeconds": [42.499496, 40.63475699999998, 41.04612599999999]
+        },
+        "optimized": {
+          "medianSeconds": 11.70968258427456,
+          "seconds": [12.017873430158943, 11.70968258427456, 11.351541512645781],
+          "rangeSeconds": [11.351541512645781, 12.017873430158943],
+          "cpuSeconds": [18.890461000000013, 19.258100000000017, 18.464422999999925]
+        }
+      },
+      "reductionPercent": 55.061519212459096,
+      "allPackageComponentsAndEdgesEqual": true,
+      "hitCounts": [8, 8, 8],
+      "resourceLimits": {
+        "memoryMaxBytes": 12616466432,
+        "tasksMax": 4032,
+        "cumulativePeakBytes": 1328750592,
+        "memoryEvents": "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\nsock_throttled 0"
+      },
+      "outputIdentityNote": "Independent builds of the changed service produce different filesystem fingerprints in each arm while preserving all package component fields and edges. Both arms execute RUN; both outputs are fingerprinted. Eight unchanged service filesystems match the historical fingerprints. A second service also executes RUN because its broad context COPY includes the edit, but its final bytes stay unchanged and its SBOM is reused."
+    },
+    "method": "Full CLI elapsed time. Three sequential interleaved pairs for each workload, same 24-CPU host, same patched Syft in both runtime arms, total 12GiB benchmark+registry cap. Original source checkout unchanged. Original verified base bytes replayed locally for the control; optimized pinned resolution also works after registry stops. No cold-from-zero claim.",
+    "shipped": [
+      "checked live-context COPY",
+      "content-keyed SBOM reuse with output checksum and original catalog timestamp/serial",
+      "local pinned-base resolution; fresh tags; fetch verification retained",
+      "confined openat2 native provenance lookups",
+      "file metadata/digest cataloger removal; executable cataloger retained",
+      "lazy upstream license-library scanner in external Syft"
+    ],
+    "prototypeOnly": {
+      "fingerprintSyftOverlap": "Implemented and tested on two frozen service trees; digest/package/license/edge parity passed. Useful miss-phase gain on the larger tree, inconclusive on the smaller one. Not integrated into the default path because content-keyed lookup must fingerprint before deciding whether Syft is needed; avoid speculative scans on cache hits.",
+      "scheduler": "Not implemented. Prior cold observations are network-sensitive and do not establish a scheduler gain. Step/phase timing logs are implemented for critical-path measurement.",
+      "separateSyftHelper": "Withdrawn in the model discussion; existing lazy library scanner supplies a much smaller tested change."
+    },
+    "limitations": [
+      "Warm page cache; local verified registry replay omits real registry latency in both arms.",
+      "Source-only outputs are not byte-reproducible between arms; package fields and package edges are equal and each actual output gets its own fingerprint.",
+      "Three measured pairs per workload, not a statistical confidence claim.",
+      "The initial source fixture/report-path experiment was invalid and excluded; warm controls were completely repeated after correction.",
+      "Cold-from-zero latest code and global/stage scheduling have not been benchmarked.",
+      "Prototype fingerprint overlap is not included in the shipped end-to-end reduction."
+    ],
+    "measuredBinarySHA256": "5fa092bb990323a3d36e2a441c2b0906537b6dbae5cab0a916c5e24ab51bf38e",
+    "deliveredBinarySHA256": "789c6ef8f93d2a695db2aa1ef9f9f3dce131dd4ec957bdeb689ac394acc55de4"
+  },
+  "scannerStudy": {
+    "recommendation": "Keep raw CycloneDX as the canonical inventory and retain the OSV workflow. Grype is an optional local check.",
+    "grypeVersion": "0.121.3",
+    "syftVersion": "1.55.0",
+    "existingOsvVersion": "2.7.0",
+    "evaluation": "Grype offline on nine frozen production-image CycloneDX SBOMs, four native Syft JSON controls, and four OSV-normalized CycloneDX controls. A rebuilt image verifies the producer correction using two formats from one Syft run. Explicitly labeled metadata, distro, and CPE counterfactuals are separate from unmodified inputs.",
+    "databaseArchiveSHA256": "dd51add686f29657dd7d71af8dc61d33cbb3e99772e263d2949b7adec4ce4102",
+    "databaseFileSHA256": "0d88908b8b37598b4b61a296a35a74e9b796c1ee477699827f91345a8981c6df",
+    "allNineCatalogerParityChecksPass": true,
+    "grypeExecutableSHA256": "30f8f7de5dda71952a20d4955034d30a081a5d10e6bd00d67ce78b56fd0251dc",
+    "officialSyftExecutableSHA256": "64c9631c3560336c55c549df0de08cd577d02399c9de807ac390960a4ed5c351",
+    "comparisonMethod": "Fresh default versus file-digest/file-metadata disabled Syft catalogs on nine retained production OCI layouts. Executable cataloger retained. Exact same Grype executable/config/database for both arms, updates disabled. Network namespace has no external connectivity. Match equality preserves every match field, normalizing only array/map ordering; package equality excludes only bom-ref and normalizes ordering.",
+    "snapshotCaveat": "Live OSV responses retained in scanner results; no immutable OSV database snapshot was captured. The two scanners use different feed snapshots, so this is not a controlled accuracy benchmark."
+  },
+  "syftStartupStudy": {
+    "sourceCommit": "f15c3343e29dfb20cf6d82c820e7090b49808c96",
+    "licensecheckVersion": "v0.3.1",
+    "method": "Three alternating pairs per target using same-source same-toolchain binaries, sequential, warm page cache, all default image plus embedded SBOM catalogers. Every component field including licenses and file components and every mapped dependency entry compares equal except bom-ref.",
+    "measuredBinarySHA256": {
+      "baseline": "02933d3c1c715bed4d2b5db97b94670176b9dc54c2b6c45e9f16ec90fa08ebc4",
+      "lazy": "6972631149344990e00317b0d1066190df9433ebcd3bf2c373640886feb0402a"
+    },
+    "deliveryBinarySHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098",
+    "deliveryDifference": "Same patched source as the measured lazy binary, with version/VCS linker identity, stripping and buildvcs=false.",
+    "patchSHA256": "eb7bd82f9aba22913c5d7833ca5e34319c2560c2833196c7aef30579d1477399",
+    "allComparedComponentLicenseFieldsAndDependencyEntriesEqual": true,
+    "aggregate": {
+      "empty": {
+        "baselineMedian": 0.7400589012540877,
+        "lazyMedian": 0.07666115509346128,
+        "savingSeconds": 0.6633977461606264,
+        "reductionPercent": 89.6412089681574,
+        "range": {
+          "baseline": [0.725176960695535, 0.8826899561099708],
+          "lazy": [0.0764498496428132, 0.10787416389212012]
+        }
+      },
+      "smallerService": {
+        "baselineMedian": 1.7262588050216436,
+        "lazyMedian": 1.442460069898516,
+        "savingSeconds": 0.2837987351231277,
+        "reductionPercent": 16.440103552118853,
+        "range": {
+          "baseline": [1.6825621463358402, 1.7612646939232945],
+          "lazy": [1.2548132040537894, 1.4427960207685828]
+        }
+      },
+      "largerService": {
+        "baselineMedian": 3.886429308913648,
+        "lazyMedian": 3.614276961889118,
+        "savingSeconds": 0.2721523470245302,
+        "reductionPercent": 7.002632117875917,
+        "range": {
+          "baseline": [3.723661607131362, 4.006817284971476],
+          "lazy": [3.3434928017668426, 3.750949513167143]
+        }
+      }
+    },
+    "licenseFixture": "Apache-2.0 detected identically from a package LICENSE file with no license metadata.",
+    "scopedUpstreamTests": "CGO_ENABLED=0 GOMAXPROCS=2 go test -p 2 ./internal/licenses ./syft/pkg -run Test.*(License|Scanner) -count=1 passed.",
+    "quietWindow": "Parent coordinated a quiet window with other builds/checks/scans paused.",
+    "aggregateTargets": "empty: an empty filesystem; smallerService and largerService: two retained internal production images."
+  }
+}

@@ -1,0 +1,119 @@
+{
+  "schemaVersion": "bomscan.catalog-comparison/v1",
+  "date": "2026-12-14",
+  "platform": "linux/amd64",
+  "cpu": "AMD Ryzen AI 9 HX 370",
+  "cpus": 2,
+  "engine": {
+    "sha256": "80cea1bf28a0f114c5efad739079171427993d86790432ab7ced88f2c5a0d36c",
+    "goVersion": "go1.27.4"
+  },
+  "previousEngine": {
+    "sha256": "5aa92855b0df1134dfb1cf035458bdf7416575036f48ce92bcf1b4466e696694",
+    "goVersion": "go1.27.4"
+  },
+  "syft": {
+    "executableSha256": "a3368fdcfd946c97b182f3760d52d4ff9247828c68b4d4e69046a2e4ee76b11c",
+    "goVersion": "go1.27.4",
+    "kind": "patched",
+    "patchSha256": "eb7bd82f9aba22913c5d7833ca5e34319c2560c2833196c7aef30579d1477399",
+    "sourceCommit": "1a72047fd46c72e0a12ee77e24b23d2316753d08",
+    "version": "1.57.2"
+  },
+  "method": {
+    "scope": "Native CLI wall time to catalog local OCI images and write CycloneDX output on two cores of a shared Linux host. The timings exclude downloads, Dockerfile builds, vulnerability matching and browser execution.",
+    "preparation": "Run fetch with image export enabled to seed each local OCI cache. Use the platform manifest digests below. Warm the tool hashes for both modes. Symlink only the oci and tool-hashes directories into a fresh cache per invocation. Leave the OS page cache warm.",
+    "command": "GOMAXPROCS=2 unshare -rn taskset -c 1,3 engine/bin/bomscan-engine fetch --platform linux/amd64 --image IMAGE --no-export-image --cataloger MODE --syft .tools/syft --cache CACHE --output OUT",
+    "timing": "Measure process launch to exit with a monotonic clock. For each image, warm up each configuration once. Run the previous engine (auto), current engine (auto) and current engine (syft) one at a time for nine rounds. Move the first configuration to the end after each round. Divide the Syft median by the current auto median for speedup. Calculate time saved as 100 × (1 − current auto median / previous auto median).",
+    "checks": "Verify a cache miss, the pinned image digest and the selected tool on every run. Compare full CycloneDX documents between Bomscan versions except for serial number and timestamp. Compare package URLs and operating system name and version against Syft. Hash sorted package URLs as UTF-8 lines ending in LF.",
+    "trials": 9
+  },
+  "cases": [
+    {
+      "name": "Metrics Server",
+      "image": "registry.k8s.io/metrics-server/metrics-server@sha256:5dd31abb8093690d9624a53277a00d2257e7e57e6766be3f9f54cf9f54cddbc1",
+      "version": "v0.8.0",
+      "auto": {
+        "medianMs": 82.652,
+        "samplesMs": [100.584, 91.515, 82.652, 84.294, 86.434, 76.687, 80.681, 82.276, 73.211]
+      },
+      "syft": {
+        "medianMs": 993.052,
+        "samplesMs": [
+          1170.698, 1108.564, 1044.231, 988.311, 994.505, 948.944, 993.052, 921.2, 914.133
+        ]
+      },
+      "speedup": 12.015,
+      "previousAuto": {
+        "medianMs": 219.174,
+        "samplesMs": [
+          251.632, 246.017, 219.411, 217.486, 220.483, 203.354, 207.554, 204.894, 219.174
+        ]
+      },
+      "timeSavedPercent": 62.29,
+      "packages": {
+        "shared": 100,
+        "autoOnly": 0,
+        "syftOnly": 0,
+        "purlSha256": "7f583ab6d63d8cedd0da991f01e7a62c3eabab149359e8228dbfee54b3adcc5a"
+      }
+    },
+    {
+      "name": "CoreDNS",
+      "image": "docker.io/coredns/coredns@sha256:3429e3bbffb1e839470c4a3541d4d78aca84a1394c75a539d0200c58c63196ac",
+      "auto": {
+        "medianMs": 89.994,
+        "samplesMs": [80.877, 91.324, 91.876, 96.916, 90.522, 89.994, 87.817, 87.761, 85.764]
+      },
+      "syft": {
+        "medianMs": 1004.45,
+        "samplesMs": [
+          1004.45, 1074.396, 969.7, 1033.145, 1045.136, 1065.22, 915.307, 897.666, 958.937
+        ]
+      },
+      "speedup": 11.161,
+      "previousAuto": {
+        "medianMs": 241.782,
+        "samplesMs": [
+          222.602, 247.478, 255.999, 241.828, 241.782, 247.276, 226.527, 216.669, 233.955
+        ]
+      },
+      "timeSavedPercent": 62.78,
+      "packages": {
+        "shared": 202,
+        "autoOnly": 0,
+        "syftOnly": 0,
+        "purlSha256": "62445ef1cd9ebb8f3f81b9e155abd71be3362d7c4699bb89cd6c255eefd320e2"
+      }
+    },
+    {
+      "name": "Flux Source Controller",
+      "image": "ghcr.io/fluxcd/source-controller@sha256:e6276631595dea8a87dc2f527b95476fe9c9cdd9a765584748357b5cf0be6ed3",
+      "version": "v1.7.4",
+      "auto": {
+        "medianMs": 145.72,
+        "samplesMs": [
+          147.851, 138.366, 130.387, 134.206, 172.586, 166.435, 140.645, 151.144, 145.72
+        ]
+      },
+      "syft": {
+        "medianMs": 698.02,
+        "samplesMs": [698.02, 674.006, 681.37, 687.878, 709.043, 786.35, 696.227, 853.943, 802.825]
+      },
+      "speedup": 4.79,
+      "previousAuto": {
+        "medianMs": 368.322,
+        "samplesMs": [
+          362.763, 342.466, 368.322, 347.231, 352.377, 441.074, 372.507, 451.573, 403.794
+        ]
+      },
+      "timeSavedPercent": 60.44,
+      "packages": {
+        "shared": 337,
+        "autoOnly": 0,
+        "syftOnly": 0,
+        "purlSha256": "a34da4121ffac138c494ac4a6c572354c09b3e78144fac568a88a3fed14ad5a6"
+      }
+    }
+  ]
+}
