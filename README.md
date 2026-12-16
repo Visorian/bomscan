@@ -145,7 +145,7 @@ The tests replay GitHub responses recorded from the real API in `server/fixtures
 `actions/image-sbom` is a composite action, so it runs in your build job after your registry login and reads the images with the same credentials:
 
 ```yaml
-- uses: Visorian/bomscan/actions/image-sbom@ca9f17331c38fb1398431f2b43b6c30e147d77d9 # engine v0.5.0
+- uses: Visorian/bomscan/actions/image-sbom@313453d3667d985226eeaf243dda7ca049c78523 # engine v0.5.0
   with:
     images: >-
       [{"service": "api", "reference": "registry.example.com/api@sha256:…"},
@@ -164,8 +164,16 @@ The tests replay GitHub responses recorded from the real API in `server/fixtures
 | `upload`               | `true`                         | Whether to upload `bomscan-sboms.json` as an unarchived workflow artifact. Set `false` to consume the `path` output directly without uploading.                                                                                                                                   |
 | `normalize`            | `true`                         | Whether to normalize each CycloneDX SBOM through `osv-sbom.jq`. Set `false` to preserve raw CycloneDX documents (e.g. for OCI archives).                                                                                                                                          |
 | `token`                | `github.token` on `github.com` | Token with `contents: read` on `Visorian/bomscan` to download the pinned `bomscan-engine` release archive from an internal/private repository. The default only covers `Visorian/bomscan` itself; other repositories must pass a read-only token or pre-seed `RUNNER_TOOL_CACHE`. |
+| `report`               | `off`                          | `preview` or `complementary` compares scanner results you already have for the bundle's images with the repository's Dependabot alerts, as [docs/findings-report.md](docs/findings-report.md) describes. `off` adds no step and no permission.                                    |
+| `report-findings`      | empty                          | Path of the `bomscan.findings/v1` scanner results for this bundle. Required when `report` is on.                                                                                                                                                                                  |
+| `report-evidence`      | empty                          | Path of the `bomscan.source-evidence/v1` file that names the source line of each shipped package.                                                                                                                                                                                 |
+| `report-services`      | empty                          | JSON array of every service of the report's scope. Required when `report` is on.                                                                                                                                                                                                  |
+| `report-scope`         | `images`                       | The scope's name, which keeps one code scanning category per repository and scope.                                                                                                                                                                                                |
+| `source-root`          | `github.workspace`             | The caller's checkout, which must contain the build commit.                                                                                                                                                                                                                       |
 
 For an attested image the action verifies the CycloneDX attestation against each key in turn with cosign 3.1.6 and takes the one predicate it finds; an image no key verifies fails the job. For a generated image it runs `bomscan-engine` 0.5.0 (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. Set `syft-fallback: false` to fail on those images without downloading Syft or publishing an incomplete bundle. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux X64 and ARM64 runners. Unless `normalize` is set to `false`, each SBOM then passes through `osv-sbom.jq`, which prepares it for OSV-Scanner: Debian packages take their source package name and version and their major release in the purl distro, and Go's standard library loses the `go` version prefix. The action outputs `path`, the file on the runner, and `artifact-id` (empty when `upload` is `false`).
+
+With `report` set, a last step runs after the artifact upload. It reads the caller's scanner results for the bundle, every Dependabot alert of the repository with `github.token`, and the caller's source evidence at the build commit. It writes a job summary and, for a complete report of at most 20 results, a SARIF 2.1.0 file. In `complementary` mode a trusted run at the head of the default branch uploads that file to code scanning. The action runs no scanner. [docs/findings-report.md](docs/findings-report.md) documents the input contracts, permissions, runner requirements, decisions and a worked example.
 
 `.github/workflows/image-artifacts.yml` runs the action on pinned public images in both modes: `docker:28-cli` generated with `bomscan-engine`, and BellSoft's `hardened-base`, verified with the key BellSoft publishes.
 
@@ -594,6 +602,7 @@ Each finding shows one remediation state, and a command or snippet only where a 
 | `server/image-inventory.ts`      | Stores image inventories, refreshes them and reports stale or missing ones             |
 | `server/scanned-build.ts`        | Where an artifact's build stands on the default branch                                 |
 | `actions/image-sbom/`            | The composite action that publishes `bomscan-sboms.json` from CI                       |
+| `actions/image-sbom/report/`     | The action's opt-in comparison with Dependabot alerts, its SARIF report and upload     |
 | `server/lockfile-*.ts`           | Lockfile collector, its supported formats and the stored lockfile inventories          |
 | `server/osv-scanner.ts`          | The pinned osv-scanner: download, checksum, offline extraction and matching            |
 | `server/refresh.ts`              | The combined refresh, on request and on a schedule                                     |

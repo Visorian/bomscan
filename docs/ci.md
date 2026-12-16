@@ -234,7 +234,9 @@ matches an image's SBOM against OSV only when it arrives as the
 normalizes, or as bomscan's own computation.
 
 Store scanner version, matching configuration, SBOM checksum and the advisory
-database or feed snapshot identity with each result. Retain the database itself
+database or feed snapshot identity with each result. The `image-sbom` action can
+compare such results for its bundle with the repository's Dependabot alerts, as
+[findings-report.md](findings-report.md) describes. Retain the database itself
 when exact replay is required. Advisory updates can be matched against retained
 SBOMs without rebuilding their source. The SBOM cache does not cache scanner
 findings.
