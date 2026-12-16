@@ -45,7 +45,7 @@ The step fails for a broken input contract and when GitHub rejects or fails to p
 
 ## Runner requirements
 
-The report runs on the same Linux runner as the action. GitHub downloads the whole Bomscan repository for `uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5`, and the report step runs its TypeScript from that download with Node.js type stripping. Nothing is installed and no checkout of Bomscan is needed. The runner needs Node.js 24 or newer and `git` on `PATH`.
+The report runs on the same Linux runner as the action. GitHub downloads the whole Bomscan repository for `uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b`, and the report step runs its TypeScript from that download with Node.js type stripping. Nothing is installed and no checkout of Bomscan is needed. The runner needs Node.js 24 or newer and `git` on `PATH`.
 Check out the caller's repository at the build commit. `actions/checkout` on a push already has it. A pull request checks out a merge commit by default, so a preview on a pull request needs `ref: ${{ github.event.pull_request.head.sha }}`.
 
 A workflow that checks out only `actions/image-sbom` with a sparse checkout and uses the local path can't run the report, because the report also reads `shared/` and `server/package-identity.ts`.
@@ -216,7 +216,7 @@ jobs:
         with:
           node-version: '24'
       # Keep your registry login, build and input preparation steps here.
-      - uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5
+      - uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b
         with:
           images: >-
             [{"service": "api", "reference": "registry.example.com/api@sha256:…"},

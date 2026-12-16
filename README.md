@@ -181,7 +181,7 @@ The tests replay GitHub responses recorded from the real API in `server/fixtures
 `actions/image-sbom` is a composite action, so it runs in your build job after your registry login and reads the images with the same credentials:
 
 ```yaml
-- uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5 # engine v0.6.0
+- uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b # engine v0.6.1
   with:
     images: >-
       [{"service": "api", "reference": "registry.example.com/api@sha256:…"},
@@ -207,7 +207,7 @@ The tests replay GitHub responses recorded from the real API in `server/fixtures
 | `report-scope`         | `images`                       | The scope's name, which keeps one code scanning category per repository and scope.                                                                                                                                                             |
 | `source-root`          | `github.workspace`             | The caller's checkout, which must contain the build commit.                                                                                                                                                                                    |
 
-For an attested image the action verifies the CycloneDX attestation against each key in turn with cosign 3.1.6 and takes the one predicate it finds; an image no key verifies fails the job. For a generated image it runs `bomscan-engine` 0.6.0 (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. Set `syft-fallback: false` to fail on those images without downloading Syft or publishing an incomplete bundle. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux X64 and ARM64 runners. Unless `normalize` is set to `false`, each SBOM then passes through `osv-sbom.jq`, which prepares it for OSV-Scanner: Debian packages take their source package name and version and their major release in the purl distro, and Go's standard library loses the `go` version prefix. The action outputs `path`, the file on the runner, and `artifact-id` (empty when `upload` is `false`).
+For an attested image the action verifies the CycloneDX attestation against each key in turn with cosign 3.1.6 and takes the one predicate it finds; an image no key verifies fails the job. For a generated image it runs `bomscan-engine` 0.6.1 (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. Set `syft-fallback: false` to fail on those images without downloading Syft or publishing an incomplete bundle. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux X64 and ARM64 runners. Unless `normalize` is set to `false`, each SBOM then passes through `osv-sbom.jq`, which prepares it for OSV-Scanner: Debian packages take their source package name and version and their major release in the purl distro, and Go's standard library loses the `go` version prefix. The action outputs `path`, the file on the runner, and `artifact-id` (empty when `upload` is `false`).
 
 With `report` set, a last step runs after the artifact upload. It reads the caller's scanner results for the bundle, every Dependabot alert of the repository with `github.token`, and the caller's source evidence at the build commit. It writes a job summary and, for a complete report of at most 20 results, a SARIF 2.1.0 file. In `complementary` mode a trusted run at the head of the default branch uploads that file to code scanning. The action runs no scanner. [docs/findings-report.md](docs/findings-report.md) documents the input contracts, permissions, runner requirements, decisions and a worked example.
 
@@ -237,7 +237,7 @@ Replace the SBOM step with the following step. Try [a read-only preview](docs/fi
 
 ```yaml
 - name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@e0134c986f591aedddfce10eb992a2d2a475bad5
+  uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b
   with:
     images: >-
       [{"service": "api",
