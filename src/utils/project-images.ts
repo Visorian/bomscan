@@ -5,9 +5,9 @@ import { fields } from '../../shared/json.ts'
 // the publishing registry, version prefix or which component of a chart to scan.
 const releaseImages = [
   {
-    repository: 'stakater/reloader',
-    component: 'Reloader controller',
-    image: 'ghcr.io/stakater/reloader:v1.4.25',
+    repository: 'coredns/coredns',
+    component: 'CoreDNS',
+    image: 'docker.io/coredns/coredns:1.15.0',
   },
   {
     repository: 'rancher/local-path-provisioner',

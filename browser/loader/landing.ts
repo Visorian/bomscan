@@ -37,7 +37,7 @@ function renderStep(): void {
   replay.classList.toggle('finished', finished)
   playback.hidden = finished
   element('stage', HTMLElement).textContent = finished
-    ? '74 components · CycloneDX 1.6'
+    ? '203 components · CycloneDX 1.6'
     : 'Scanning image'
 }
 
