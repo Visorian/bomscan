@@ -1,8 +1,21 @@
+[![bomscan. See what ships in your images.](browser/public/social-card.png)](https://visorian.github.io/bomscan/)
+
 # bomscan
 
-Finds known vulnerabilities in GitHub projects from their lockfiles and the SBOMs of the images they ship, including transitive dependencies, and compares what each project declares with what its images actually contain.
+[![Latest release][version-badge]][version] [![GitHub release downloads][downloads-badge]][downloads] [![CI on main][ci-badge]][ci] [![Apache 2.0 license][license-badge]][license]
 
-Try the [hosted browser app](https://visorian.github.io/bomscan/), install the standalone CLI from [GitHub Releases](https://github.com/Visorian/bomscan/releases/latest), or run the local dashboard server.
+[version-badge]: https://img.shields.io/github/v/release/Visorian/bomscan?label=version&labelColor=25283f&color=a5afff
+[version]: https://github.com/Visorian/bomscan/releases/latest
+[downloads-badge]: https://img.shields.io/github/downloads/Visorian/bomscan/total?label=release%20downloads&labelColor=25283f&color=76f2d0
+[downloads]: https://github.com/Visorian/bomscan/releases
+[ci-badge]: https://img.shields.io/github/actions/workflow/status/Visorian/bomscan/ci.yml?branch=main&label=CI&labelColor=25283f
+[ci]: https://github.com/Visorian/bomscan/actions/workflows/ci.yml
+[license-badge]: https://img.shields.io/github/license/Visorian/bomscan?labelColor=25283f&color=a5afff
+[license]: LICENSE
+
+Bomscan compares the packages in your lockfiles with the ones that ship in your container images. Generate a software bill of materials (SBOM) from a Dockerfile or published image and check direct and transitive dependencies for known vulnerabilities.
+
+[Try it in your browser](https://visorian.github.io/bomscan/demo.html#findings) · [CLI](#install-the-cli) · [Dashboard](#run-the-dashboard) · [GitHub Action](docs/image-sbom-action.md) · [Docs](#documentation)
 
 ## Install the CLI
 
