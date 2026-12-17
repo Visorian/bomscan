@@ -370,10 +370,7 @@
               <code>mise use -g github:Visorian/bomscan</code>
               <button type="button">Copy</button>
             </div>
-            <p>
-              Activate mise in your shell. If GitHub requires access, sign in with
-              <code>gh auth login</code>.
-            </p>
+            <p>Activate mise in your shell before running this command.</p>
           </div>
           <div data-manager="ubi" hidden>
             <div class="command">
@@ -384,8 +381,8 @@
               <button type="button">Copy</button>
             </div>
             <p>
-              Include <code>~/.local/bin</code> in your <code>PATH</code>. For private releases, set
-              <code>GITHUB_TOKEN</code> with read access to the repository.
+              Include <code>~/.local/bin</code> in your <code>PATH</code>. Set
+              <code>GITHUB_TOKEN</code> if you hit GitHub API rate limits.
             </p>
           </div>
           <div data-manager="nix" hidden>
@@ -586,7 +583,8 @@ concurrency:
               >publication rules</a
             >
             and
-            <a href="https://github.com/Visorian/bomscan#the-image-sbom-action">all action inputs</a
+            <a href="https://github.com/Visorian/bomscan/blob/main/docs/image-sbom-action.md"
+              >all action inputs</a
             >.
           </p>
         </div>

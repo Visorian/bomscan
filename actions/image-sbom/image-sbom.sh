@@ -140,7 +140,7 @@ fetch_verified_tool() {
         fail "failed to download ${asset_name} from Visorian/bomscan release ${release_tag}; verify the 'token' input has contents:read on Visorian/bomscan or pre-seed RUNNER_TOOL_CACHE"
       fi
     elif ! curl -fsSL --retry 3 -o "${dest}" "${url}"; then
-      fail "failed to download ${asset_name} from ${url}; if Visorian/bomscan is private or internal, pass a 'token' input with contents:read on Visorian/bomscan or pre-seed RUNNER_TOOL_CACHE"
+      fail "failed to download ${asset_name} from ${url}; pass a 'token' input if downloads are rate-limited or restricted, or pre-seed RUNNER_TOOL_CACHE"
     fi
   else
     curl -fsSL --retry 3 -o "${dest}" "${url}"

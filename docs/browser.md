@@ -1,0 +1,159 @@
+# Bomscan in the browser
+
+Open the [hosted browser app](https://visorian.github.io/bomscan/) on a desktop or phone and choose **Open in browser**. The landing page simulates a scan. The **Findings** dashboard checks live OSV data and saves results in your browser so you can reopen **Findings**, **Inventory**, and **Settings** without starting Linux.
+
+## Direct scans
+
+- In **Settings → Repositories**, add a public GitHub repository. In **Findings**, choose **Scan** beside its name. Bomscan reads the default branch and builds a CycloneDX SBOM from npm lockfiles (v2 and v3), pnpm lockfiles (v6 and v9), `bun.lock`, and requirements in `go.mod`, including nested files. Open **Scan details** to inspect coverage and download the SBOM.
+- In **Settings → Images and SBOMs**, open CycloneDX, SPDX 2, or Bomscan SBOM JSON files up to 32 MiB. To try it without a file, choose **Scan CoreDNS example**.
+- To inspect what shipped in a container image, choose an uncompressed Docker save or OCI `.tar` archive containing a single Linux image. Only archive scans load the Go cataloger in a WebAssembly worker. It verifies layer digests, reads slices of the selected file, and supports up to 256 layers and 2 GiB of expanded data (phones may run out of memory on smaller images).
+
+Files stay on your device. Bomscan sends package names, ecosystems, and versions to OSV. Public scans use GitHub's API to read the Git tree and supported lockfiles. Bomscan also reads up to 60 pnpm workspace manifests to label peer dependencies, or 6 if GitHub does not report remaining quota. It reserves requests for lockfiles and limits total downloaded files to 16 MiB. If a manifest is skipped, **Scan details** explains which peer labels may be missing. For a higher API limit, enter a personal access token in **Settings → GitHub access**; direct scans keep it in memory until you reload or close the tab.
+
+## Choose a scan mode
+
+Findings, Inventory, and Settings show the current scan mode. On a supported device, select **Scan mode** in Findings or Settings to switch. Opening the chooser leaves your current mode running.
+
+| Mode             | What you can scan                                                                     | How it connects                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Direct (default) | Public GitHub lockfiles, SBOM files, and (on supported browsers) local image archives | The tab contacts GitHub and OSV directly. Only an archive scan starts the Wasm cataloger. |
+| Tailscale        | Dockerfiles, registry images, repositories, and published artifacts                   | Linux runs in the tab and sends internet traffic through an approved Tailscale exit node. |
+| Bomscan relay    | The same Linux scans through a restricted set of destinations                         | A trusted computer runs the Wisp relay. Its allowlist controls which downloads work.      |
+
+Both Linux modes share the same Debian guest, disk, credentials, and build cache. Starting Linux adds your public repository names to its selection. Save any edits first because the first start may reload the page. Select **Scan mode → Switch to Direct** to shut down Linux and return to your direct scan history. To change the Linux connection, switch to Direct first.
+
+### Tailscale
+
+1. Have an administrator [set up an exit node](https://tailscale.com/docs/features/exit-nodes) and allow your device to use it. The browser needs no local relay program or Tailscale installation.
+2. Select **Scan mode → Tailscale → Connect to Tailscale**. Select **Sign in to Tailscale** and authorize the temporary `bomscan` device. If device approval is enabled, wait for an administrator to approve it.
+3. Return to the tab, choose an online exit node, and select **Use exit node**. The Linux engine waits for the selected route before installing tools or starting scans. The chosen device appears under **Scan mode**.
+
+The [unkernel browser client](https://github.com/pithings/unkernel/blob/8c60aa6/README.md#join-a-tailnet) uses WireGuard over Tailscale's DERP relays to route the guest's IPv4 internet traffic and DNS through the selected node. If the node disconnects, requests fail until it reconnects; Bomscan never switches to a Wisp server on its own.
+
+Bomscan requests an ephemeral device and keeps the node identity in memory for the session. The guest can reach tailnet devices allowed by [your access policy](https://tailscale.com/docs/reference/syntax/policy). Restrict it to destinations you intend to expose to builds, and run only Dockerfiles you trust.
+
+### Bomscan relay
+
+On a supported desktop browser, select **Scan mode → Bomscan relay**. Download `bomscan-proxy.js`, run the command shown for this site with Bun, and leave it running. Select **Test relay** to check the WebSocket connection, then **Start Linux engine**. On a phone, run the relay on a trusted computer and enter its secure WebSocket address (`wss://`). The [relay allowlist](#the-proxy) applies only to this mode.
+
+## Scan a container image
+
+Start the Linux engine and open **Settings → Repositories → Container images**. Choose **Docker Hub** or **GHCR**, enter an image with a tag or digest, and select **Scan image**. Pasting a full reference selects its registry. Bomscan resolves the image for `linux/amd64`, checks for a published SBOM, and catalogs the layers if none is available. It does not run the image or need a GitHub connection.
+
+The example menu lists these images from upstream releases, deployment manifests, and charts:
+
+| Upstream                                                                                                                                       | Component            | Release image                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------- |
+| [CoreDNS](https://hub.docker.com/r/coredns/coredns)                                                                                            | DNS server           | `docker.io/coredns/coredns:1.15.0`                  |
+| [Rancher Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.38/deploy/local-path-storage.yaml#L87)            | Provisioner          | `docker.io/rancher/local-path-provisioner:v0.0.38`  |
+| [Kyverno](https://github.com/kyverno/kyverno/blob/v1.20.0/Makefile#L6-L23)                                                                     | Admission controller | `ghcr.io/kyverno/kyverno:v1.20.0`                   |
+| [KEDA](https://github.com/kedacore/charts/blob/v2.21.1/keda/values.yaml#L21-L42)                                                               | Operator             | `ghcr.io/kedacore/keda:2.21.1`                      |
+| [External Secrets](https://github.com/external-secrets/external-secrets/blob/helm-chart-2.15.0/deploy/charts/external-secrets/values.yaml#L43) | Operator             | `ghcr.io/external-secrets/external-secrets:v2.15.0` |
+
+**Inventory** shows the resolved image and digest. **Findings** checks the saved snapshot against OSV. Choose **Rescan image** to resolve the tag again, or **Add repo** to select the source separately for lockfile checks. To scan several images together, open **Settings → Images and SBOMs**, enter a target name, and paste the publisher's tags or digests, one per line. Enable **Scan image layers if no published SBOM is available** for unsigned images.
+
+## Scan Dockerfiles from a GitHub repository
+
+Start the Linux engine before configuring builds.
+
+1. In **Settings → Repositories**, add a public repository or select one through your GitHub connection. In **Findings**, choose **Scan** beside its name to discover Dockerfiles before choosing which to run. For a public repository, you can skip this first scan if you want to run all Dockerfiles with the repository root as the build context.
+2. In **Settings → Computed SBOMs**, turn on **Scan Dockerfiles in this browser** for a repository you trust. Choose the Dockerfiles and build contexts, then save. Leave out test fixtures and base images that you do not ship.
+3. In **Findings**, choose **Scan** or the refresh button beside the repository and keep the tab open. The browser checks out the default branch and runs the selected Dockerfiles in the Linux arm64 guest, one at a time, downloading base images and dependencies without Docker or a published application image.
+4. Open **Inventory** for components and **Findings** for advisory matches. A successful scan replaces the repository's published inventory in this browser. A failure keeps the last inventory and marks it stale. To switch back, turn off the setting and refresh.
+
+Only enable builds for trusted repositories. Their `RUN` instructions execute with access to the guest's network. In Bomscan relay mode, builds that need a host outside the proxy's allowlist fail. The browser omits Syft, so a scan that needs Syft reports an error.
+
+## Build and run the static site locally
+
+Install both packages from the repository root. The build uses Bun for the dashboard and Go for the Linux binaries and WebAssembly cataloger:
+
+```sh
+bun install --frozen-lockfile
+bun install --cwd browser --frozen-lockfile
+bun run --cwd browser check
+bun run --cwd browser build
+```
+
+`browser/dist/` holds the built static site:
+
+- `index.html`, `landing.css`, and `landing.js` show the scan simulation, benchmarks, and install commands. The charts compare [Bomscan and Syft on local images](../validation/public/catalog-comparison.json) and [Bomscan and Docker plus Syft starting from source](../validation/public/source-comparison.json) on Linux.
+- `demo.html` and `assets/` serve the Vue dashboard. Older `scan.html` links redirect to Findings. Only an image archive scan loads `archive.js`, `wasm_exec.js`, and `catalog.wasm`.
+- `loader.js` and `sw.js` start the optional Linux engine. Download `bomscan-proxy.js` to run the network relay on your computer.
+- `unkernel.wasm` and `distros/<image>.erofs`: the kernel and Debian image pinned in `engine-vm/pins.json`. The build verifies the SDK's kernel and the release's `distros.json` entry and image against their SHA-256 checksums, caching checked downloads in `browser/.cache/`.
+- `app/linux-amd64/` and `app/linux-arm64/` hold the prebuilt dashboard archive with its matching engine and a `SHA256SUMS` file. The browser guest uses the ARM64 archive. Verify downloads with `sha256sum --check SHA256SUMS`.
+- `licenses/`: notices for the kernel bundle, the Debian image, and the adapted relay, with source references and unkernel's third-party notices.
+
+Serve the static site with the first command and optionally start the network relay in another terminal:
+
+```sh
+bun run --cwd browser serve
+bun run --cwd browser proxy
+```
+
+Open `http://localhost:8790/demo.html#findings` for the dashboard or `http://localhost:8790/` for the landing page. To serve the built demo with Docker on Linux from the repository root:
+
+```sh
+docker run --rm --network host -v ./browser:/site:ro oven/bun:1.4.5 bun /site/scripts/serve.ts
+```
+
+`serve` answers like a static host such as GitHub Pages: no isolation headers, single byte ranges with `206` and `Content-Range`, a stable `ETag`, and `If-None-Match` and `If-Range`. Pass `--port` to move it, and pass the new origin to the proxy with `--origin`.
+
+## How the Linux engine starts
+
+1. The dashboard checks browser features before offering Linux modes. Selecting **Connect to Tailscale** or starting Linux with a reachable relay loads the guest code and runs the SDK's `checkSupport()`.
+2. It registers `sw.js` under the site's project directory. The service worker adds cross-origin isolation headers to `demo.html`. If needed, the tab reloads once to apply those headers and resumes startup.
+3. It acquires a Web Lock for the disk. If another tab has the engine open, close it before retrying.
+4. It boots the kernel in a dedicated worker, reads the Debian image via range requests, and attaches two disks in the origin private file system (OPFS). The loader checks both disks before starting the server and warns if storage fails during a session.
+5. On first boot the guest installs Git, `uidmap`, and `e2fsprogs` in parallel with Bun and the app. The loader verifies the bundle against its build checksum. The guest verifies Bun against `browser/pins.json`, unpacks the app, and runs `bun install --frozen-lockfile --production`. An app update replaces only `~/bomscan/app`. The guest keeps Bun in `~/.local/bin` and stores the database and scanner in `~/bomscan/data`. Later starts reuse the tools and mount the build cache.
+6. It starts `bun server/index.ts --production` with `BOMSCAN_BROWSER_BUILD=1` inside the guest. The dashboard sends API requests to `http://localhost:3000/api/` inside the guest via `vm.fetch()`, keeping page cookies and authorization headers outside the guest. If the server exits, the dashboard switches back to direct scans.
+
+The guest reports the browser build through `/api/status`. In **Settings → GitHub access**, a new connection defaults to a personal access token; you can also enter a GitHub App ID and private key. Only the local server offers GitHub App callback settings.
+
+## The proxy
+
+In Bomscan relay mode, the Linux guest reaches the internet through a [Wisp](https://github.com/MercuryWorkshop/wisp-protocol) proxy running on your machine. TLS terminates inside the guest: the proxy sees only hostnames, ports, and encrypted bytes, and GitHub and OSV see the guest's requests just as they see the local server's. `browser/proxy/` implements Wisp v1 on Bun's WebSocket server and TCP sockets with no external dependencies:
+
+```sh
+bun install --cwd browser --frozen-lockfile
+bun run --cwd browser proxy
+```
+
+It listens on `ws://127.0.0.1:8791/` only, which the loader uses by default. `--port` selects another port, and each `--origin` adds a page origin that may use the proxy, replacing the defaults `http://localhost:8790` (the local loader) and `https://visorian.github.io` (the GitHub Pages site). The proxy compares the WebSocket `Origin` exactly and rejects missing or foreign origins at the handshake so other sites cannot use it. A program on your machine can still send any `Origin`; listening on loopback is what keeps it local.
+
+The proxy allows HTTPS on port 443 for the hosts below, plus HTTP on port 80 for signed Debian package indexes and packages from `deb.debian.org`:
+
+| Host                                                                   | Used for                                                   |
+| ---------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `api.github.com`                                                       | The GitHub API, including Actions artifacts and lockfiles  |
+| `github.com`                                                           | Git checkouts and release downloads of Bun and osv-scanner |
+| `release-assets.githubusercontent.com`                                 | Where those release downloads redirect                     |
+| `productionresultssa<N>.blob.core.windows.net`                         | Where Actions artifact downloads redirect                  |
+| `registry.npmjs.org`                                                   | Bomscan's production dependencies and `bun audit`          |
+| `api.osv.dev`                                                          | Matching against OSV                                       |
+| `ghcr.io`, `pkg-containers.githubusercontent.com`                      | GitHub Container Registry tokens, manifests, and layers    |
+| `auth.docker.io`, `index.docker.io`, `registry-1.docker.io`            | Docker Hub login, manifests, and layers                    |
+| `production.cloudfront.docker.com`, `production.cloudflare.docker.com` | Docker Hub layer downloads                                 |
+| `mirror.gcr.io`                                                        | Docker Hub mirror                                          |
+| `deb.debian.org`                                                       | Debian packages                                            |
+| `biceptypes.azurecr.io`, `wus3managed232.blob.core.windows.net`        | Radius Bicep type manifests and layers                     |
+| `get.helm.sh`, `get.pulumi.com`                                        | Helm and Pulumi release downloads                          |
+
+Everything else, including UDP, is refused. `browser/proxy/allowlist.ts` holds the list. The proxy logs every destination it allows or refuses and the bytes each connection carried.
+
+Desktop setup suggests `ws://127.0.0.1:8791/`. Allow local network access if the browser asks. To use a trusted remote relay, enter its secure `wss://` address. A `?wisp=` link prefills the address and connects only when you choose **Test relay** or **Start Linux engine**.
+
+## GitHub Pages
+
+`.github/workflows/browser-pages.yml` checks and builds the site on relevant pull requests and deploys `browser/dist` from `main`. Anyone can open `demo.html#findings` without a relay for public lockfiles, SBOMs, or local image archives.
+
+## Linux engine requirements and limits
+
+The Linux guest requires a secure context, WebAssembly JSPI, service workers, Web Locks, persistent browser storage, and WebSockets. On unsupported devices, **Settings → Computed SBOMs** lists what is missing while public lockfile and SBOM scans continue to work. Local image archives require WebAssembly and a worker.
+
+- **Credentials stay in the browser profile.** The guest's disk (with Bomscan's database, encrypted settings, and `settings.key`) lives in the origin private file system of the page's origin. Any code served from that origin can read it, so serve the build only from an origin hosting trusted Bomscan code. Clearing site data removes everything.
+- **The server runs only while the tab is open.** Scheduled refreshes run only while the tab stays open.
+- **One tab at a time** can use the data.
+- **GitHub access.** Device sign-in works for public repositories when configured (`BOMSCAN_GITHUB_CLIENT_ID`). For private access, use a token or a GitHub App ID and private key (the installation picker requires a callback to the local server). In Bomscan relay mode, `bun audit` can reach only the npm registry.
+- **Execution boundary.** The browser runs the arm64 engine inside the Linux guest. The proxy only forwards traffic and never runs the engine or stores scan results. Use the file picker in **Settings → Images and SBOMs** to upload JSON files from your device.
+- **Storage.** A 4 GiB data disk holds Debian changes, Bun, Bomscan, and its database. A separate sparse 32 GiB disk at `/scratch` holds the build cache and checkouts and grows as the guest writes data. Both count toward the site's storage quota; use a regular browser window for large builds because private windows have lower storage caps. Reopening the app clears temporary files from interrupted builds and keeps completed layers.
+- **Resources.** Desktop guests use up to 4 CPUs and 3.5 GiB of RAM; phones use the SDK's smaller memory budget. Large compilations can run out of memory, and an arm64 build can include different packages from a CI image built for amd64.

@@ -1,10 +1,43 @@
 # Inventory engine
 
-`engine/` is the current implementation. Bun invokes `bomscan-engine` as a
-separate Go process through `server/engine.ts` or `bun run inventory`. A refresh
-runs it for the repositories whose computed-SBOM switch is on, as the README's
-"Computed image SBOMs" section describes; the HTTP API exposes no other build
-execution.
+`engine/` is the current implementation. Bun invokes `bomscan-engine` as a separate Go process through `server/engine.ts` or `bun run inventory`. A refresh runs it for repositories whose computed-SBOM switch is enabled (see [Computed image SBOMs](#computed-image-sboms)); the HTTP API exposes no other build execution.
+
+## Computed image SBOMs
+
+For a repository whose CI publishes no image SBOM, Bomscan can compute one itself. This is experimental and off by default. [The decision record](decisions/self-computed-sboms.md) explains the design and agreement checks, and [CI integration](ci.md) covers running the engine on a CI worker.
+
+- **Enabling builds.** Settings lists, under **Computed SBOMs**, every selected repository with a Dockerfile on its default branch (`Dockerfile`, `Containerfile`, `<name>.Dockerfile`, or `Dockerfile.<name>`). Each Dockerfile maps to a service name (its directory name for a plain `Dockerfile`, the repository name at the root, the suffix/prefix name, or the path on collision). Turn a repository's switch on and exclude individual Dockerfiles if needed. A Dockerfile builds with the repository root as its build context by default, or with its own directory when configured for subdirectory files.
+- **At each refresh.** After lockfile collection, a repository with computed SBOMs enabled and no CI image artifact on its default branch (not even an expired one) is built sequentially:
+  1. Bomscan checks host prerequisites for the active runtime. On Ubuntu hosts with `kernel.apparmor_restrict_unprivileged_userns=1`, Bomscan probes `bomscan-engine check-namespaces` directly so an AppArmor profile for `bomscan-engine` works without disabling AppArmor globally.
+  2. It checks out the default-branch head commit into a temporary directory with only tags pointing at that commit (matching tag-triggered CI builds so Go module stamping sees release tags). Git credentials travel through the environment as an HTTP header for `https://github.com` and never appear in arguments, config, or logs.
+  3. It builds each enabled Dockerfile's final stage (`linux/amd64` natively, `linux/arm64` under unkernel) and stores the SBOM, approach, tool versions/SHA-256 digests, commit/tags, Dockerfile, context, platform, filesystem fingerprint, and receipt, then deletes the checkout.
+  4. The match step reads computed SBOMs alongside CI SBOMs and lockfiles.
+- **Reuse, timeouts, and cancellation.** A refresh at the same commit with unchanged Dockerfiles and tool digests keeps the stored computation. Each engine run and checkout is bounded by `BOMSCAN_BUILD_TIMEOUT_MINUTES` (default 60 minutes; Git also times out stalled transfers after 1 minute). Stopping the server cancels running checkouts and builds and cleans up processes. On failure or missing prerequisites, the previous computed inventory stays marked stale. Turning the switch off or excluding every Dockerfile removes computed images on the next refresh.
+- **CI stays authoritative on the local server.** A repository with a `bomscan-sboms.json` artifact is read from CI and never computed; a newly appearing CI artifact replaces a computed inventory on the next refresh.
+- **Display.** Findings labels computed images as `<service> (computed)` and notes they were rebuilt without attestation; Inventory records the commit, tags, Dockerfile, tool hashes, filesystem fingerprint, and limits.
+- **Limits and trust.**
+  - Builds execute `RUN` commands as your user with host networking. Enable computed SBOMs only for repositories you trust, or run Bomscan on an isolated host. Ambient registry credentials (such as `DOCKER_CONFIG`) reach the native engine for private base images; the GitHub token does not.
+  - Supported Dockerfile subset: `ADD`, `VOLUME`, `ONBUILD`, heredocs, `COPY --link` or `--chmod`, `RUN --network`, and secret/SSH/tmpfs mounts fail with the offending line; `CMD` and `ENTRYPOINT` require JSON form. Targets other than the final stage cannot be chosen from Settings yet.
+  - Mutable base tags, unlocked installs, and package upgrades resolve at build time and may differ from earlier CI builds. Cached `RUN` snapshots never expire; remove the cache to force fresh dependency resolution.
+  - Build arguments, secrets, and Git history beyond the commit and its tags are not passed. The filesystem fingerprint is not a registry digest, and nothing attests a computed SBOM.
+  - Builds require the target's own memory and disk (Umami required ~10 GiB). Native cache files live in `.data/engine-cache` (or `BOMSCAN_CACHE_DIR`) without eviction and hold files owned by subordinate IDs; remove the cache from a user namespace with matching ID maps, for example `unshare --map-root-user --map-users=1:<start>:<count> --map-groups=1:<start>:<count> -- rm -rf .data/engine-cache` using the ranges from `/etc/subuid` and `/etc/subgid`.
+
+### Building the engine, optional Syft, and CLI usage
+
+After `bun install`, build the native binary with `bun run build:engine` (outputs `engine/bin/bomscan-engine`; set `BOMSCAN_ENGINE_PATH` to override).
+
+Syft is optional. Leave `.tools/syft` absent or set `BOMSCAN_SYFT_PATH=""` to disable fallback in the server and `bun run inventory` (or pass `--syft=''` directly to `bomscan-engine`). Keep `--cataloger auto` so unsupported ecosystems fail explicitly, or pass `--cataloger syft` when you want Syft's additional CPE and license metadata.
+
+`bun run tools:install` builds the patched Syft pinned in [tools/syft.json](../tools/syft.json) into `.tools/syft` using native Go (1.27.4 or newer) and writes `.tools/syft.provenance.json`. Before invoking Syft, the server accepts either the official upstream release checksum at any path or `.tools/syft` matched by `.tools/syft.provenance.json`.
+
+You can also invoke the engine directly from the CLI (cataloging a published image needs no namespaces):
+
+```sh
+bun run inventory build --file Dockerfile --target production --output out/api ../source
+bun run inventory fetch --image ghcr.io/owner/image@sha256:... --output out/published
+```
+
+Each invocation writes `sbom.cdx.json` and `receipt.json` into a new output directory. `BOMSCAN_CACHE_DIR` keeps snapshots and SBOMs across runs.
 
 ## Choosing the runtime
 
@@ -16,8 +49,9 @@ stops the server with the accepted values.
 `auto` checks the runtimes in order:
 
 1. The native engine, when the native check finds nothing missing. It needs
-   Linux on amd64 with unprivileged user namespaces, `newuidmap`, `newgidmap`
-   and Git, besides the built engine. Syft is optional.
+   Linux 6.8 or newer on amd64 with unprivileged user namespaces, subordinate
+   UID/GID ranges, `newuidmap`, `newgidmap`, and Git, besides the built engine.
+   Syft is optional.
 2. The unkernel runtime, when the runner, Node, Git and `flock` are there and
    the runner's `runtime` answer checks out.
 3. None. Computed builds stay unavailable, and Settings and the refresh list
@@ -200,7 +234,17 @@ provides an opt-in local read-through `GOPROXY` cache:
 `engine-vm/` runs the engine's `build`, `build-batch` and `check-namespaces`
 inside an [unkernel](https://github.com/pithings/unkernel) guest, so the server
 can use it as the engine executable on a host without user namespaces or
-amd64. It answers `version` and `runtime` without booting: `runtime` prints the
+amd64 (such as macOS or arm64 Linux). To prepare the guest runner:
+
+```sh
+bun run build:engine --platform linux/arm64
+bun install --cwd engine-vm --frozen-lockfile
+bun run start
+```
+
+Set `BOMSCAN_VM_SYFT=""` to disable Syft inside the guest, or run `bun run tools:install --platform linux/arm64` to cross-build the patched Syft into `.tools/linux-arm64/syft`. Set `BOMSCAN_ENGINE_VM_PATH` to point at another runner and `BOMSCAN_VM_DIR` to relocate `.data/engine-vm/`.
+
+It answers `version` and `runtime` without booting: `runtime` prints the
 SDK version, the pinned kernel and Debian image digests and the arm64 engine's
 digest. It includes a Syft digest only when the guest has Syft. It first
 checks that Node is 24.11 or newer with working JSPI, that the SDK and
@@ -263,8 +307,8 @@ version it reports.
   `BOMSCAN_ENGINE_PARENT` going away sends the guest engine SIGTERM, or stops
   the guest while it boots. The VM process gets 15 seconds before SIGKILL,
   within the server's 20-second grace period. The parent PID stays on the host.
-- **Environment.** Only the proxy variables reach the guest engine. Registry
-  credentials stay on the host.
+- **Environment.** Only `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` (either case) reach the guest engine; `127.0.0.1` inside the guest is the guest itself. Registry credentials and `DOCKER_CONFIG` stay on the host, so private base images fail to pull.
+- **Guest resources and limits.** `BOMSCAN_VM_MEMORY_MIB` defaults to `3584` and is capped at `4096` MiB (wasm32 kernel limit). `BOMSCAN_VM_CPUS` defaults to `4`. Because aarch64 runs under WebAssembly emulation, compile-heavy builds are roughly 27× slower than native builds (Mailpit v1.34.0 took 27 min 45 s on 4 CPUs vs 61 s natively), and produced inventories target `linux/arm64` (`bomscan-engine unkernel build`). `BOMSCAN_BUILD_TIMEOUT_MINUTES` still applies.
 
 The checks that need the guest run by hand, against a scratch state directory:
 

@@ -2,12 +2,11 @@
 
 This page covers the native engine on a CI worker: checking that a runner can
 build, collecting an inventory of a production target and keeping its cache.
-The bomscan app reads image SBOMs from the `bomscan-sboms.json` artifact the
-README's [Image SBOMs from CI](../README.md#image-sboms-from-ci) describes, and
-computes them itself only for a repository without one, as
-[Computed image SBOMs](../README.md#computed-image-sboms) explains. The engine's
-output below is not that artifact; it produces files for the CI system to retain
-or pass to a scanner.
+The bomscan app reads image SBOMs from the `bomscan-sboms.json` artifact described in
+[Image SBOM action and artifact contract](image-sbom-action.md), and computes them itself
+only for a repository without one, as [Computed image SBOMs](engine.md#computed-image-sboms)
+explains. The engine's output below is not that artifact; it produces files for the CI system
+to retain or pass to a scanner.
 
 ## Runner setup
 
