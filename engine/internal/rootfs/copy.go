@@ -25,6 +25,8 @@ import (
 var ErrFallbackCopy = errors.New("fallback to mounted copy")
 
 type entry struct {
+	// selectSources resolves the source root before walking. Nested symlinks
+	// are entries, never parents, so this path needs no further resolution.
 	name  string
 	info  fs.FileInfo
 	check *inputStamp
@@ -61,7 +63,6 @@ func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, de
 type regCopyJob struct {
 	from          string
 	name          string
-	origName      string
 	info          fs.FileInfo
 	check         *inputStamp
 	uid           int
@@ -88,7 +89,6 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 	if len(selected) > 1 && !strings.HasSuffix(destination, "/") {
 		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
 	}
-	srcRC := newResolveCache(source)
 	dstRC := newResolveCache(dest)
 	links := make(map[fileIdentity]string)
 
@@ -151,12 +151,8 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					return err
 				}
 			}
-			from, err := srcRC.resolveParentChild(e.name)
-			if err != nil {
-				return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
-			}
 			if e.check != nil {
-				info, err := source.Root.Lstat(from)
+				info, err := source.Root.Lstat(e.name)
 				if err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
@@ -177,6 +173,8 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				if err := dest.Root.MkdirAll(name, 0o755); err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
+				// Children can reuse the directory we just created or verified.
+				dstRC.remember(cleanTarget, name)
 				directories = append(directories, struct {
 					name string
 					info fs.FileInfo
@@ -187,7 +185,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				}
 				dstRC.invalidatePrefix(target)
 				dstRC.invalidatePrefix(name)
-				link, err := source.Root.Readlink(from)
+				link, err := source.Root.Readlink(e.name)
 				if err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
@@ -222,9 +220,8 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					continue
 				}
 				regJobs = append(regJobs, regCopyJob{
-					from:          from,
+					from:          e.name,
 					name:          name,
-					origName:      e.name,
 					info:          e.info,
 					check:         e.check,
 					uid:           uid,
@@ -254,26 +251,48 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 }
 
 func runRegCopyJobs(ctx context.Context, source, dest *FS, jobs []regCopyJob) error {
-	if len(jobs) <= 4 || runtime.NumCPU() <= 1 {
-		copyBuf := make([]byte, 256*1024)
+	workers := 1
+	if len(jobs) > 4 {
+		workers = min(len(jobs), runtime.NumCPU(), 8)
+	}
+	return copyRegularFiles(ctx, source, dest, workers, func(submit submitCopy) error {
 		for _, job := range jobs {
-			if err := executeRegCopyJob(ctx, source, dest, job, copyBuf); err != nil {
+			if err := submit(job); err != nil {
 				return err
 			}
 		}
 		return nil
+	})
+}
+
+type submitCopy func(regCopyJob) error
+
+func copyRegularFiles(ctx context.Context, source, dest *FS, workers int, produce func(submitCopy) error) error {
+	src, err := source.Root.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return err
 	}
-	workers := min(max(runtime.NumCPU(), 2), 8)
-	if workers > len(jobs) {
-		workers = len(jobs)
+	defer src.Close()
+	dst, err := dest.Root.OpenFile(".", unix.O_PATH|unix.O_DIRECTORY, 0)
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+
+	if workers <= 1 {
+		copyBuf := make([]byte, 256*1024)
+		return produce(func(job regCopyJob) error { return executeRegCopyJob(ctx, src, dst, job, copyBuf) })
 	}
 	g, gctx := errgroup.WithContext(ctx)
 	ch := make(chan regCopyJob, workers*2)
 	for range workers {
 		g.Go(func() error {
-			copyBuf := make([]byte, 256*1024)
+			var copyBuf []byte
 			for job := range ch {
-				if err := executeRegCopyJob(gctx, source, dest, job, copyBuf); err != nil {
+				if copyBuf == nil {
+					copyBuf = make([]byte, 256*1024)
+				}
+				if err := executeRegCopyJob(gctx, src, dst, job, copyBuf); err != nil {
 					return err
 				}
 			}
@@ -282,54 +301,64 @@ func runRegCopyJobs(ctx context.Context, source, dest *FS, jobs []regCopyJob) er
 	}
 	g.Go(func() error {
 		defer close(ch)
-		for _, job := range jobs {
+		return produce(func(job regCopyJob) error {
 			select {
 			case ch <- job:
+				return nil
 			case <-gctx.Done():
 				return gctx.Err()
 			}
-		}
-		return nil
+		})
 	})
 	return g.Wait()
 }
 
-func executeRegCopyJob(ctx context.Context, source, dest *FS, job regCopyJob, copyBuf []byte) error {
-	flags := os.O_RDONLY
-	if job.check != nil {
-		flags |= syscall.O_NOFOLLOW
-	}
-	in, err := source.Root.OpenFile(job.from, flags, 0)
+// Copy paths have already been resolved. openat2 checks all components
+// against the pinned root in one syscall, rejecting any intervening symlinks.
+func openCopyFile(root *os.File, name string, flags, mode uint64) (*os.File, error) {
+	fd, err := unix.Openat2(int(root.Fd()), name, &unix.OpenHow{
+		Flags:   flags | unix.O_CLOEXEC,
+		Mode:    mode,
+		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
+	})
 	if err != nil {
-		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, err)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func executeRegCopyJob(ctx context.Context, source, dest *os.File, job regCopyJob, copyBuf []byte) error {
+	in, err := openCopyFile(source, job.from, unix.O_RDONLY, 0)
+	if err != nil {
+		return fmt.Errorf("copy %q to %q: %w", job.from, job.name, err)
 	}
 	if job.check != nil {
 		info, statErr := in.Stat()
 		if statErr != nil || !job.check.sameMetadata(info) {
-			return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, errors.Join(changedInput(job.origName), statErr, in.Close()))
+			return fmt.Errorf("copy %q to %q: %w", job.from, job.name, errors.Join(changedInput(job.from), statErr, in.Close()))
 		}
 	}
-	out, err := dest.Root.OpenFile(job.name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	out, err := openCopyFile(dest, job.name, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY, 0o600)
 	if err != nil {
-		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, errors.Join(err, in.Close()))
+		return fmt.Errorf("copy %q to %q: %w", job.from, job.name, errors.Join(err, in.Close()))
 	}
 	var copyErr error
 	if job.check != nil && job.verifyContent {
 		h := sha256.New()
 		_, copyErr = io.CopyBuffer(io.MultiWriter(out, h), &contextReader{ctx: ctx, r: in}, copyBuf)
 		if hex.EncodeToString(h.Sum(nil)) != job.check.digest {
-			copyErr = errors.Join(copyErr, changedInput(job.origName))
+			copyErr = errors.Join(copyErr, changedInput(job.from))
 		}
 		info, statErr := in.Stat()
 		if statErr != nil || !job.check.sameMetadata(info) {
-			copyErr = errors.Join(copyErr, changedInput(job.origName), statErr)
+			copyErr = errors.Join(copyErr, changedInput(job.from), statErr)
 		}
 	} else {
 		copyErr = copyRegularFD(ctx, out, in, job.info.Size(), copyBuf)
 		if copyErr == nil && job.check != nil {
 			info, statErr := in.Stat()
 			if statErr != nil || !sameExactStat(job.check.info, info) {
-				copyErr = errors.Join(changedInput(job.origName), statErr)
+				copyErr = errors.Join(changedInput(job.from), statErr)
 			}
 		}
 	}
@@ -345,7 +374,7 @@ func executeRegCopyJob(ctx context.Context, source, dest *FS, job regCopyJob, co
 		metaErr = applyFDMetadata(out, owner, group, job.info.Mode(), job.info.ModTime(), nil)
 	}
 	if err := errors.Join(copyErr, metaErr, in.Close(), out.Close()); err != nil {
-		return fmt.Errorf("copy %q to %q: %w", job.origName, job.name, err)
+		return fmt.Errorf("copy %q to %q: %w", job.from, job.name, err)
 	}
 	return nil
 }
@@ -470,7 +499,6 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 		gid    int
 	}
 
-	var copies []regCopyJob
 	copied := make(map[fileIdentity]string)
 	var links []linkOp
 	var symlinks []symlinkOp
@@ -555,6 +583,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 			}
 		}
 
+		var enqueue submitCopy
 		visitEntry := func(fullPath, relUnderSrc string, info fs.FileInfo) error {
 			target := base
 			if relUnderSrc != "" && relUnderSrc != "." {
@@ -632,7 +661,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 					links = append(links, linkOp{srcPath: filepath.Join(upperDir, prev), dstRel: target})
 				} else {
 					from := path.Join(srcClean, relUnderSrc)
-					copies = append(copies, regCopyJob{from: from, name: target, origName: from, info: info, uid: -1, gid: -1})
+					return enqueue(regCopyJob{from: from, name: target, info: info, uid: -1, gid: -1})
 				}
 			default:
 				return ErrFallbackCopy
@@ -646,12 +675,12 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 			}
 			continue
 		}
-		if err := walkMergedLayers(ctx, srcLayers, srcClean, visitEntry); err != nil {
-			return err
+		if !shared {
+			if err := walkMergedLayers(ctx, srcLayers, srcClean, visitEntry); err != nil {
+				return err
+			}
+			continue
 		}
-	}
-
-	if len(copies) > 0 {
 		src, err := Open(srcLayers[0])
 		if err != nil {
 			return err
@@ -662,7 +691,30 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 			return err
 		}
 		defer dst.Close()
-		if err := runRegCopyJobs(ctx, src, dst, copies); err != nil {
+		// The shared-base checks above guarantee a single source layer and
+		// a fresh destination. Copy files as we discover them. Links and
+		// directory metadata still wait for all regular files to finish.
+		err = copyRegularFiles(ctx, src, dst, min(runtime.NumCPU(), 8), func(submit submitCopy) error {
+			enqueue = submit
+			return filepath.WalkDir(srcLayerPath, func(full string, entry fs.DirEntry, err error) error {
+				if err != nil {
+					return err
+				}
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				info, err := entry.Info()
+				if err != nil {
+					return err
+				}
+				if isOverlayWhiteout(info) {
+					return nil
+				}
+				rel := strings.TrimPrefix(full[len(srcLayerPath):], "/")
+				return visitEntry(full, rel, info)
+			})
+		})
+		if err != nil {
 			return err
 		}
 	}
