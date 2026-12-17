@@ -2,7 +2,7 @@
 
 # bomscan
 
-[![Latest release][version-badge]][version] [![GitHub release downloads][downloads-badge]][downloads] [![CI on main][ci-badge]][ci] [![Apache 2.0 license][license-badge]][license]
+[![Latest release][version-badge]][version] [![GitHub release downloads][downloads-badge]][downloads] [![CI on main][ci-badge]][ci] [![Apache 2.0 license][license-badge]][license] [![OpenSSF Scorecard][scorecard-badge]][scorecard]
 
 [version-badge]: https://img.shields.io/github/v/release/Visorian/bomscan?label=version&labelColor=25283f&color=a5afff
 [version]: https://github.com/Visorian/bomscan/releases/latest
@@ -12,6 +12,8 @@
 [ci]: https://github.com/Visorian/bomscan/actions/workflows/ci.yml
 [license-badge]: https://img.shields.io/github/license/Visorian/bomscan?labelColor=25283f&color=a5afff
 [license]: LICENSE
+[scorecard-badge]: https://img.shields.io/ossf-scorecard/github.com/Visorian/bomscan?label=OpenSSF%20Scorecard&labelColor=25283f
+[scorecard]: https://scorecard.dev/viewer/?uri=github.com/Visorian/bomscan
 
 Bomscan compares the packages in your lockfiles with the ones that ship in your container images. Generate a software bill of materials (SBOM) from a Dockerfile or published image and check direct and transitive dependencies for known vulnerabilities.
 
