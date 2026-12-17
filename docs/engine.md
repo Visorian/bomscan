@@ -20,7 +20,7 @@ For a repository whose CI publishes no image SBOM, Bomscan can compute one itsel
   - Supported Dockerfile subset: `ADD`, `VOLUME`, `ONBUILD`, heredocs, `COPY --link` or `--chmod`, `RUN --network`, and secret/SSH/tmpfs mounts fail with the offending line; `CMD` and `ENTRYPOINT` require JSON form. Targets other than the final stage cannot be chosen from Settings yet.
   - Mutable base tags, unlocked installs, and package upgrades resolve at build time and may differ from earlier CI builds. Cached `RUN` snapshots never expire; remove the cache to force fresh dependency resolution.
   - Build arguments, secrets, and Git history beyond the commit and its tags are not passed. The filesystem fingerprint is not a registry digest, and nothing attests a computed SBOM.
-  - Builds require the target's own memory and disk (Umami required ~10 GiB). Native cache files live in `.data/engine-cache` (or `BOMSCAN_CACHE_DIR`) without eviction and hold files owned by subordinate IDs; remove the cache from a user namespace with matching ID maps, for example `unshare --map-root-user --map-users=1:<start>:<count> --map-groups=1:<start>:<count> -- rm -rf .data/engine-cache`.
+  - Builds require the target's own memory and disk (Umami required ~10 GiB). Native cache files live in `.data/engine-cache` (or `BOMSCAN_CACHE_DIR`) without eviction and hold files owned by subordinate IDs; remove the cache from a user namespace with matching ID maps, for example `unshare --map-root-user --map-users=1:<start>:<count> --map-groups=1:<start>:<count> -- rm -rf .data/engine-cache` using the ranges from `/etc/subuid` and `/etc/subgid`.
 
 ### Building the engine, optional Syft, and CLI usage
 
@@ -49,8 +49,9 @@ stops the server with the accepted values.
 `auto` checks the runtimes in order:
 
 1. The native engine, when the native check finds nothing missing. It needs
-   Linux on amd64 with unprivileged user namespaces, `newuidmap`, `newgidmap`
-   and Git, besides the built engine. Syft is optional.
+   Linux 6.8 or newer on amd64 with unprivileged user namespaces, subordinate
+   UID/GID ranges, `newuidmap`, `newgidmap`, and Git, besides the built engine.
+   Syft is optional.
 2. The unkernel runtime, when the runner, Node, Git and `flock` are there and
    the runner's `runtime` answer checks out.
 3. None. Computed builds stay unavailable, and Settings and the refresh list

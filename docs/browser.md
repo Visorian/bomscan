@@ -118,7 +118,7 @@ bun install --cwd browser --frozen-lockfile
 bun run --cwd browser proxy
 ```
 
-It listens on `ws://127.0.0.1:8791/` only, which the loader uses by default. `--port` selects another port, and each `--origin` adds a page origin that may use the proxy, replacing the defaults `http://localhost:8790` (the local loader) and `https://visorian.github.io` (the GitHub Pages site). The proxy compares the WebSocket `Origin` exactly and rejects missing or foreign origins at the handshake so other sites cannot use it. Listening on loopback keeps access local.
+It listens on `ws://127.0.0.1:8791/` only, which the loader uses by default. `--port` selects another port, and each `--origin` adds a page origin that may use the proxy, replacing the defaults `http://localhost:8790` (the local loader) and `https://visorian.github.io` (the GitHub Pages site). The proxy compares the WebSocket `Origin` exactly and rejects missing or foreign origins at the handshake so other sites cannot use it. A program on your machine can still send any `Origin`; listening on loopback is what keeps it local.
 
 The proxy allows HTTPS on port 443 for the hosts below, plus HTTP on port 80 for signed Debian package indexes and packages from `deb.debian.org`:
 

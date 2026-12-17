@@ -26,8 +26,7 @@ const HEADING_RE = /^#{1,6}\s+(.+?)\s*$/u
 const LINK_RE = /(?<!!)\[[^\]]+\]\(([^)\s]+)\)/gu
 const HTML_REPO_LINK_RE =
   /href="https:\/\/github\.com\/Visorian\/bomscan(?:\/blob\/main\/([^"#]+))?(?:#([^"]+))?"/gu
-const STRIP_PUNCT_RE = /[^\p{L}\p{N}\s-]/gu
-const SPACES_RE = /\s+/gu
+const STRIP_PUNCT_RE = /[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu
 
 function collectMarkdown(directory: string): string[] {
   const results: string[] = []
@@ -60,7 +59,7 @@ function headingSlugs(markdown: string): Set<string> {
       continue
     }
     const raw = (match[1] ?? '').replaceAll('`', '').trim().toLowerCase()
-    const base = raw.replaceAll(STRIP_PUNCT_RE, '').replaceAll(SPACES_RE, '-')
+    const base = raw.replaceAll(STRIP_PUNCT_RE, '').replaceAll(' ', '-')
     const seen = counts.get(base) ?? 0
     counts.set(base, seen + 1)
     slugs.add(seen === 0 ? base : `${base}-${String(seen)}`)

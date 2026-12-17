@@ -27,7 +27,7 @@ bomscan-engine version
 bomscan-engine sbom --image docker.io/coredns/coredns:1.15.0 --scan-missing --output out/image
 ```
 
-Generate a CycloneDX SBOM directly from a Dockerfile on a trusted Linux host (no Docker daemon required; see [Inventory engine](docs/engine.md#choosing-the-runtime)):
+Generate a CycloneDX SBOM from a Dockerfile at the root of a project you trust. The build executes the Dockerfile's `RUN` steps on this Linux host without a Docker daemon (see [Inventory engine](docs/engine.md#choosing-the-runtime)). Use a new output directory for each run:
 
 ```sh
 bomscan-engine build --file Dockerfile --output out/build .
