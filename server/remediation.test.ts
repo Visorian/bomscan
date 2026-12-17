@@ -137,7 +137,7 @@ async function storeRelease(
 ): Promise<void> {
   const repository = release.name === 'miniflux' ? miniflux : verdaccio
   const content = await readFile(
-    fixture(`inventory/${release.name}/build/${release.lockfile}`),
+    fixture(`inventory/${release.name}/build/${release.lockfile}.fixture`),
     'utf8',
   )
   const body = Buffer.from(content)

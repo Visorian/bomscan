@@ -30,7 +30,7 @@ import type { OsvScanner } from './osv-scanner.ts'
 // Recorded by scripts/record-lockfiles.ts; the commits below are the ones it names.
 const token = 'replayed-personal-access-token'
 const fixtures = new URL('fixtures/github/lockfiles.json', import.meta.url)
-const pnpmV6 = new URL('fixtures/lockfiles/pnpm-v6/pnpm-lock.yaml', import.meta.url)
+const pnpmV6 = new URL('fixtures/lockfiles/pnpm-v6/pnpm-lock.yaml.fixture', import.meta.url)
 const root = fileURLToPath(new URL('..', import.meta.url))
 const repositories = [
   'antfu-collective/ni',

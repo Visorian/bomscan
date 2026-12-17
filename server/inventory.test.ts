@@ -134,15 +134,15 @@ async function storeImages(repository: string, file: string): Promise<void> {
 }
 
 async function storeMiniflux(): Promise<void> {
-  const build = await readFile(fixture('inventory/miniflux/build/go.mod'), 'utf8')
-  const head = await readFile(fixture('inventory/miniflux/head/go.mod'), 'utf8')
+  const build = await readFile(fixture('inventory/miniflux/build/go.mod.fixture'), 'utf8')
+  const head = await readFile(fixture('inventory/miniflux/head/go.mod.fixture'), 'utf8')
   await storeHead(miniflux.repository, miniflux.head, { 'go.mod': head })
   await storeBuild(miniflux.repository, miniflux.build, { 'go.mod': build })
   await storeImages(miniflux.repository, 'inventory/miniflux/bomscan-sboms.json')
 }
 
 async function storeVerdaccio(): Promise<void> {
-  const lockfile = await readFile(fixture('inventory/verdaccio/build/yarn.lock'), 'utf8')
+  const lockfile = await readFile(fixture('inventory/verdaccio/build/yarn.lock.fixture'), 'utf8')
   await storeHead(verdaccio.repository, verdaccio.build, { 'yarn.lock': lockfile })
   await storeBuild(verdaccio.repository, verdaccio.build, { 'yarn.lock': lockfile })
   await storeImages(verdaccio.repository, 'inventory/verdaccio/bomscan-sboms.json')
@@ -289,7 +289,7 @@ it(
 it(
   'compares with the branch head and reports drift as unknown without the built lockfile',
   async () => {
-    const head = await readFile(fixture('inventory/miniflux/head/go.mod'), 'utf8')
+    const head = await readFile(fixture('inventory/miniflux/head/go.mod.fixture'), 'utf8')
     await storeHead(miniflux.repository, miniflux.head, { 'go.mod': head })
     await saveBuilt(
       database,
@@ -317,7 +317,7 @@ it(
 
     // A repository whose images were never read has no services, which is not an empty image.
     await storeHead('verdaccio/verdaccio', verdaccio.build, {
-      'yarn.lock': await readFile(fixture('inventory/verdaccio/build/yarn.lock'), 'utf8'),
+      'yarn.lock': await readFile(fixture('inventory/verdaccio/build/yarn.lock.fixture'), 'utf8'),
     })
     const unread = await repositoryInventory(database, 'verdaccio/verdaccio')
     expect(unread.images.state).toBe('missing')
