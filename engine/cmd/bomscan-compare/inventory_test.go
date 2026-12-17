@@ -2,8 +2,34 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
+
+	"github.com/Visorian/bomscan/engine/internal/catalog"
 )
+
+func FuzzNpmPURLRoundTrip(f *testing.F) {
+	f.Add("graceful-fs", "4.2.11")
+	f.Add("@scope/ui/offline", "")
+	f.Add("@scope/client", "1.2.3-beta.1+build.7")
+	f.Add("entry%2Fpoint", "2.0.0")
+
+	f.Fuzz(func(t *testing.T, name, version string) {
+		// npm versions cannot contain a path. The catalog omits its UNKNOWN sentinel.
+		if name == "" || strings.Contains(version, "/") || version == "UNKNOWN" {
+			t.Skip()
+		}
+		pkg := catalog.Finding{Ecosystem: "npm", Name: name, Version: version}
+		purl := pkg.BuildPURL(nil)
+		id, gotVersion, err := parsePURL(purl)
+		if err != nil {
+			t.Fatalf("parsePURL(%q): %v", purl, err)
+		}
+		if id.ecosystem != pkg.Ecosystem || id.name != name || gotVersion != version {
+			t.Fatalf("%q decoded as %+v version %q, want npm %q version %q", purl, id, gotVersion, name, version)
+		}
+	})
+}
 
 func TestCompareClassifiesPackagesByEcosystem(t *testing.T) {
 	build, err := parseInventory([]byte(`{"bomFormat":"CycloneDX","components":[
