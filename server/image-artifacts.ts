@@ -325,7 +325,7 @@ function sbomsImage(value: unknown, index: number, options: SbomsOptions): Inven
 
 /**
  * Reads a `bomscan.sboms/v1` bundle, CI's artifact or an imported one, into its images and the time
- * it was scanned, null when that is missing or no timestamp. README's "Artifact contract" describes
+ * it was scanned, null when that is missing or no timestamp. docs/image-sbom-action.md describes
  * the format.
  */
 function parseSboms(

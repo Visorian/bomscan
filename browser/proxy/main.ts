@@ -8,10 +8,7 @@ import { allows } from './allowlist.ts'
 import { serveWisp } from './wisp.ts'
 
 const DEFAULT_PORT = 8791
-const DEFAULT_ORIGINS = [
-  'http://localhost:8790',
-  'https://symmetrical-barnacle-mk2prwp.pages.github.io',
-]
+const DEFAULT_ORIGINS = ['http://localhost:8790', 'https://visorian.github.io']
 
 function fail(message: string): never {
   process.stderr.write(`bomscan proxy: ${message}\n`)

@@ -60,10 +60,9 @@ inputs:
     default: 'true'
   token:
     description: >-
-      GitHub token with contents:read access on Visorian/bomscan to download the pinned
-      bomscan-engine release archive when Visorian/bomscan is private or internal. Defaults to
-      github.token on github.com (which only covers Visorian/bomscan itself); callers in other
-      repositories must pass a read-only token or pre-seed RUNNER_TOOL_CACHE.
+      Optional GitHub token used to download the pinned bomscan-engine release archive. Defaults to
+      github.token on github.com; the public release needs no separate secret. Pass a token to avoid
+      rate limits or pre-seed RUNNER_TOOL_CACHE.
     required: false
     default: ''
   report:

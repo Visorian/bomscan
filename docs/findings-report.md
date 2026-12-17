@@ -14,8 +14,6 @@ The action runs no scanner. It reads the results the workflow passes in `report-
 
 Both modes use the caller's `github.token` to read [Dependabot alerts](https://docs.github.com/en/rest/dependabot/alerts). The engine download uses the separate `token` input. The report step never receives that input. The `upload` switch controls the SBOM artifact independently. Use `upload: false` for a local bundle.
 
-While the action repository is private or internal, a workflow in another repository also needs read access to the engine release via `token`, or a pre-seeded runner cache.
-
 Preview and complementary mode select the same results from the same inputs. The upload is the file preview writes, byte for byte.
 
 ## Inputs

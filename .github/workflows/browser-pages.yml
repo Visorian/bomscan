@@ -1,7 +1,7 @@
 name: Browser build
 
 # Checks and builds the browser build (browser/) on pull requests that touch what it is made of,
-# and deploys it from main to the repository's private GitHub Pages site. The github-pages
+# and deploys it from main to the repository's GitHub Pages site. The github-pages
 # environment decides which branches may deploy.
 on:
   pull_request:
