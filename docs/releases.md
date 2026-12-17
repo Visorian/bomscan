@@ -74,19 +74,17 @@ tar -xzf bomscan-engine_<version>_linux_amd64.tar.gz
 ./bomscan-engine version
 ```
 
-## Optional repository-admin hardening
+## Repository settings for releases
 
-None of these settings are created automatically by this workflow; repository admins can enable them when ready:
+Repository admins manage these settings separately from the release workflow.
 
 ### 1. Immutable releases
 
-Prevents editing or deleting published release tags and assets once promoted from draft:
+Bomscan has immutable releases enabled. When the workflow publishes a draft, GitHub locks the tag and release assets and generates a release attestation. If an archive needs a correction, publish a new version.
 
-```bash
-gh api --method PUT repos/Visorian/bomscan/immutable-releases
-```
+Releases through `v0.6.1` predate this setting and remain unchanged.
 
-### 2. Tag protection ruleset for `v*`
+### 2. Optional tag protection ruleset for `v*`
 
 Restrict creation, update, and deletion of `v*` tags to repository admins (`RepositoryRole` ID `5`) and, if configured, the dedicated Release GitHub App (`Integration` with your App's numeric ID):
 
