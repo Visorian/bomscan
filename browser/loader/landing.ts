@@ -75,10 +75,9 @@ element('restart', HTMLButtonElement).addEventListener('click', () => {
 })
 
 const charts = element('charts', HTMLElement)
-element('catalog-tools', HTMLElement).textContent =
-  `Bomscan v${catalog.engine.version} · Syft v${catalog.syft.version}`
+element('catalog-tools', HTMLElement).textContent = `Syft v${catalog.syft.version}`
 element('cold-tools', HTMLElement).textContent =
-  `Bomscan v${source.tools.bomscan.version} · Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
+  `Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
 const template = element('chart', HTMLTemplateElement)
 const nativeButton = element('catalog', HTMLButtonElement)
@@ -91,20 +90,22 @@ function plot(cold: boolean): void {
   element('cold-detail', HTMLElement).hidden = !cold
   element('cold-results', HTMLElement).hidden = !cold
   const cases = cold
-    ? source.cases.map(({ name, bomscan, dockerSyft, packages }) => ({
+    ? source.cases.map(({ name, engine, bomscan, dockerSyft, packages }) => ({
         name,
+        version: (engine ?? source.tools.bomscan).version,
         packages,
         times: [bomscan.wallSeconds, dockerSyft.wallSeconds] as const,
       }))
     : catalog.cases.map((item) => ({
         name: item.name,
+        version: (item.engine ?? catalog.engine).version,
         packages: null,
         times: [item.auto.medianMs, item.syft.medianMs] as const,
       }))
   const labels = ['Bomscan', cold ? 'Docker + Syft' : 'Syft']
   const max = Math.max(...cases.flatMap((item) => item.times))
   charts.replaceChildren()
-  for (const { name, times, packages } of cases) {
+  for (const { name, version, times, packages } of cases) {
     const chart = document.importNode(template.content, true)
     const speed = document.createElement('span')
     if (cold) {
@@ -123,12 +124,16 @@ function plot(cold: boolean): void {
       row.querySelector('b')?.append(cold ? `${time.toFixed(1)} s` : `${Math.round(time)} ms`)
       row.querySelector('i')?.style.setProperty('--width', `${(100 * time) / max}%`)
     }
+    const detail = document.createElement('small')
+    detail.append(`Bomscan v${version}`)
     if (packages !== null) {
-      const matches = document.createElement('small')
       const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
-      matches.textContent = `${packages.shared} of ${total} package IDs matched`
-      chart.querySelector('.chart')?.append(matches)
+      detail.append(
+        document.createElement('br'),
+        `${packages.shared} of ${total} package IDs matched`,
+      )
     }
+    chart.querySelector('.chart')?.append(detail)
     charts.append(chart)
   }
 }
