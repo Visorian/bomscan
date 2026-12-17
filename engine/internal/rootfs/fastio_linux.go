@@ -46,7 +46,9 @@ func addPathPrefixes(m map[string]struct{}, p string) {
 	}
 }
 
-func (c *resolveCache) recordLocked(clean, resolved string) {
+func (c *resolveCache) remember(clean, resolved string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.dirs[clean] = resolved
 	addPathPrefixes(c.prefixes, clean)
 	addPathPrefixes(c.prefixes, resolved)
@@ -101,9 +103,7 @@ func (c *resolveCache) resolveDir(name string) (string, error) {
 	}
 	// Cache only when the resolved target already exists as a real directory.
 	if info, statErr := c.f.Root.Lstat(resolved); statErr == nil && info.IsDir() {
-		c.mu.Lock()
-		c.recordLocked(clean, resolved)
-		c.mu.Unlock()
+		c.remember(clean, resolved)
 	}
 	return resolved, nil
 }
@@ -126,9 +126,7 @@ func (c *resolveCache) mkdirAll(name string, mode os.FileMode) (string, error) {
 	if err := c.f.Root.MkdirAll(resolved, mode.Perm()); err != nil {
 		return "", err
 	}
-	c.mu.Lock()
-	c.recordLocked(clean, resolved)
-	c.mu.Unlock()
+	c.remember(clean, resolved)
 	return resolved, nil
 }
 

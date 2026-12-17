@@ -274,32 +274,23 @@ func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, 
 }
 
 func (c *ContextInputs) inspectAll(ctx context.Context, selected []selection) error {
-	type task struct {
-		entry *entry
-		name  string
-	}
-	rc := newResolveCache(c.root)
-	var regTasks []task
+	var regTasks []*entry
 	for i := range selected {
 		for j := range selected[i].entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			e := &selected[i].entries[j]
-			resolved, err := rc.resolveParentChild(e.name)
-			if err != nil {
-				return err
-			}
 			switch {
 			case e.info.Mode()&os.ModeSymlink != 0:
-				link, err := c.root.Root.Readlink(resolved)
+				link, err := c.root.Root.Readlink(e.name)
 				if err != nil {
 					return err
 				}
 				stamp := inputStamp{info: e.info, link: link}
 				e.check = &stamp
 			case e.info.Mode().IsRegular():
-				regTasks = append(regTasks, task{entry: e, name: resolved})
+				regTasks = append(regTasks, e)
 			default:
 				stamp := inputStamp{info: e.info}
 				e.check = &stamp
@@ -312,11 +303,11 @@ func (c *ContextInputs) inspectAll(ctx context.Context, selected []selection) er
 	if len(regTasks) <= 8 || runtime.NumCPU() <= 1 {
 		copyBuf := make([]byte, 256*1024)
 		for _, t := range regTasks {
-			stamp, err := c.inspectRegular(ctx, *t.entry, t.name, copyBuf)
+			stamp, err := c.inspectRegular(ctx, *t, copyBuf)
 			if err != nil {
 				return err
 			}
-			t.entry.check = &stamp
+			t.check = &stamp
 		}
 		return nil
 	}
@@ -325,16 +316,16 @@ func (c *ContextInputs) inspectAll(ctx context.Context, selected []selection) er
 		workers = len(regTasks)
 	}
 	g, gctx := errgroup.WithContext(ctx)
-	ch := make(chan task, workers*4)
+	ch := make(chan *entry, workers*4)
 	for range workers {
 		g.Go(func() error {
 			copyBuf := make([]byte, 256*1024)
 			for t := range ch {
-				stamp, err := c.inspectRegular(gctx, *t.entry, t.name, copyBuf)
+				stamp, err := c.inspectRegular(gctx, *t, copyBuf)
 				if err != nil {
 					return err
 				}
-				t.entry.check = &stamp
+				t.check = &stamp
 			}
 			return nil
 		})
@@ -366,7 +357,6 @@ func (c *ContextInputs) verifyReusablePlan(ctx context.Context, prev *cachedSele
 	if prev.membersHash != members || len(prev.selected) != len(current) {
 		return changedInput(selectionNames(current))
 	}
-	rc := newResolveCache(c.root)
 	var copyBuf []byte
 	for i := range current {
 		if current[i].name != prev.selected[i].name || current[i].root != prev.selected[i].root || len(current[i].entries) != len(prev.selected[i].entries) {
@@ -386,11 +376,7 @@ func (c *ContextInputs) verifyReusablePlan(ctx context.Context, prev *cachedSele
 			}
 			switch {
 			case cur.info.Mode()&os.ModeSymlink != 0:
-				name, err := rc.resolveParentChild(cur.name)
-				if err != nil {
-					return err
-				}
-				link, err := c.root.Root.Readlink(name)
+				link, err := c.root.Root.Readlink(cur.name)
 				if err != nil {
 					return err
 				}
@@ -402,11 +388,7 @@ func (c *ContextInputs) verifyReusablePlan(ctx context.Context, prev *cachedSele
 					if len(copyBuf) == 0 {
 						copyBuf = make([]byte, 256*1024)
 					}
-					name, err := rc.resolveParentChild(cur.name)
-					if err != nil {
-						return err
-					}
-					stamp, err := c.inspectRegular(ctx, *cur, name, copyBuf)
+					stamp, err := c.inspectRegular(ctx, *cur, copyBuf)
 					if err != nil {
 						return err
 					}
@@ -458,9 +440,9 @@ func isRacyTimestamp(info fs.FileInfo, observedAt time.Time) bool {
 	return observedAt.Sub(ctim) < racyStatWindow || observedAt.Sub(mtim) < racyStatWindow
 }
 
-func (c *ContextInputs) inspectRegular(ctx context.Context, e entry, resolvedName string, copyBuf []byte) (inputStamp, error) {
+func (c *ContextInputs) inspectRegular(ctx context.Context, e entry, copyBuf []byte) (inputStamp, error) {
 	stamp := inputStamp{info: e.info}
-	in, err := c.root.Root.OpenFile(resolvedName, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	in, err := c.root.Root.OpenFile(e.name, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return stamp, err
 	}

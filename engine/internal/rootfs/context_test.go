@@ -396,3 +396,34 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 		})
 	}
 }
+
+func TestPrivateCopyRejectsReplacedParent(t *testing.T) {
+	source := t.TempDir()
+	parent := filepath.Join(source, "src")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(parent, "package.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := OpenContextWithOptions(source, nil, ContextOptions{ReuseDigests: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inputs.Close()
+	plan, err := inputs.Plan(t.Context(), []string{"src/package.json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The file itself still matches the plan, but the path now goes through a link.
+	if err := os.Rename(parent, filepath.Join(source, "moved")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("moved", parent); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Copy(t.Context(), t.TempDir(), "/app/", -1, -1); err == nil {
+		t.Fatal("COPY followed a symlink introduced after planning")
+	}
+}
