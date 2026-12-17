@@ -118,17 +118,21 @@ func TestProductionArtifacts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(buildContext, "cache-nonce"), []byte(workspace), 0600); err != nil {
 		t.Fatal(err)
 	}
-	base := os.Getenv("BOMSCAN_E2E_BASE")
-	if base == "" {
-		base = "alpine:3.22"
-	}
 	recipePath := filepath.Join(buildContext, "Dockerfile")
 	recipe, err := os.ReadFile(recipePath)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var base string
+	if _, err := fmt.Sscanf(string(recipe), "FROM %s AS builder", &base); err != nil {
+		t.Fatalf("read example base image: %v", err)
+	}
+	if override := os.Getenv("BOMSCAN_E2E_BASE"); override != "" {
+		recipe = bytes.ReplaceAll(recipe, []byte("FROM "+base+" AS "), []byte("FROM "+override+" AS "))
+		base = override
+	}
 	recipe = append(recipe, []byte("\nCOPY cache-nonce /test-build-id\n")...)
-	if err := os.WriteFile(recipePath, []byte(strings.ReplaceAll(string(recipe), "alpine:3.22", base)), 0644); err != nil {
+	if err := os.WriteFile(recipePath, recipe, 0644); err != nil {
 		t.Fatal(err)
 	}
 	// Use bomscan's normal persistent cache: its mapped image owners cannot be

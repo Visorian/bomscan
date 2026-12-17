@@ -1,4 +1,4 @@
-FROM alpine:3.22 AS builder
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 WORKDIR /work
 COPY . ./
 RUN test "$HOME" = /root && test -c /dev/ptmx \
@@ -14,7 +14,7 @@ FROM builder AS development
 RUN false
 HEALTHCHECK --interval=30s --timeout=3s CMD false
 
-FROM alpine:3.22 AS production
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS production
 RUN --mount=type=cache,id=bomscan-smoke,target=/build-cache,sharing=locked \
     printf 'cache-only\n' > /build-cache/content \
     && printf 'deleted\n' > /removed
