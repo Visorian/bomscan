@@ -6,6 +6,7 @@
 # newer branch head's go.mod is kept for drift between build and branch. verdaccio 6.11.2 installs
 # its published tarball with npm instead of its yarn.lock, so its packages drift from the lockfile.
 # The run IDs name each repository's Docker workflow run on the built commit.
+# The .fixture suffix keeps dependency tools from updating these historical lockfiles.
 #
 #   bash scripts/record-inventory.sh && bun run fmt
 
@@ -38,12 +39,12 @@ record_image miniflux miniflux \
   ghcr.io/miniflux/miniflux@sha256:a469f92a51d527b481ece281f80386dc55c885a1f426f5098d34b323bf385f27 \
   faecfa2fac61a91f4f69550bb1afd506c4b51749 41751241208 miniflux/v2
 record_file miniflux/v2 faecfa2fac61a91f4f69550bb1afd506c4b51749 go.mod \
-  "${target}/miniflux/build/go.mod"
+  "${target}/miniflux/build/go.mod.fixture"
 record_file miniflux/v2 fb043227ef6ad98569c848e8cdade0d237dab87e go.mod \
-  "${target}/miniflux/head/go.mod"
+  "${target}/miniflux/head/go.mod.fixture"
 
 record_image verdaccio verdaccio \
   docker.io/verdaccio/verdaccio@sha256:1f38716f23809da23273fd8abba5aac6f5df54b67a0381c34ca233f949471962 \
   695ea34d1dbd13c5f82cfca9a438b2bafe06e62f 43724625990 verdaccio/verdaccio
 record_file verdaccio/verdaccio 695ea34d1dbd13c5f82cfca9a438b2bafe06e62f yarn.lock \
-  "${target}/verdaccio/build/yarn.lock"
+  "${target}/verdaccio/build/yarn.lock.fixture"
