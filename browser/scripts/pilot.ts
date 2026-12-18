@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { fields, parse } from '../../shared/json.ts'
 import { engineVersion } from '../../tools/engine-version.ts'
 import { prepareDriver } from './go-driver.ts'
+import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 const repository = join(browser, '..')
@@ -87,14 +88,16 @@ async function notices(): Promise<void> {
     }),
   )
   const dashboard = await readFile(join(browser, 'NOTICE.md'), 'utf8')
+  const runtime = await runtimeNotices(licenses)
   await writeFile(
     join(licenses, 'NOTICE.md'),
-    `${dashboard}\n## Browser Go modules\n\n${rows.join('\n')}\n`,
+    `${dashboard}\n${runtime}\n## Browser Go modules\n\n${rows.join('\n')}\n`,
   )
 }
 
 await Promise.all([
   prepareDriver(out, root),
+  prepareLibraries(out),
   ...['main', 'run', 'go-worker'].map(async (name) => {
     await bundle(name)
   }),
