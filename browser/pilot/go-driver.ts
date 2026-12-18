@@ -55,7 +55,9 @@ export async function goTrace(
     async bomscanReadOrigin(url: string, hash: string, subdir: string) {
       const source = subdir ? `${url}/${subdir}` : url
       log(`Fetching module source from ${source} at ${hash.slice(0, 12)}`)
-      return await readOrigin(url, hash, subdir, log)
+      const entries = await readOrigin(url, hash, subdir, log)
+      log(`Preparing ${source} for Go checksum verification`)
+      return entries
     },
     process: { ...process, cwd: () => '/s' },
   })

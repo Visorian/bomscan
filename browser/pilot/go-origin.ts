@@ -239,29 +239,38 @@ export async function readOrigin(
     log(`${repo} · ${String(count)} / ${String(selected.length)} files`)
   }
   report(0)
-  const queue = selected.values()
+  // Repeated paths in generated SDKs often share a Git object. Download and
+  // verify it once, but keep all paths in Go's module checksum and size limit.
+  // GitLab's GraphQL batches already combine requests and return data by path.
+  const groups = Map.groupBy(selected, (file) =>
+    lab ? file.path : `${file.blob}:${String(file.size)}`,
+  )
+  const queue = groups.values()
   let total = 0
   const result: [string, Uint8Array][] = []
   let stopped = false
   async function next(): Promise<void> {
-    for (const file of queue) {
-      if (stopped) {
+    for (const group of queue) {
+      const file = group[0]
+      if (stopped || !file) {
         return
       }
       // oxlint-disable-next-line no-await-in-loop -- bound simultaneous module downloads.
       const bytes = await download(file, file.request)
-      total += bytes.length
+      total += bytes.length * group.length
       if (total > MAX_BYTES) {
         throw new Error('Module exceeds 500 MiB.')
       }
-      result.push([file.path === 'LICENSE' ? file.path : file.path.slice(prefix.length), bytes])
-      if (result.length % 100 === 0 || result.length === selected.length) {
-        report(result.length)
+      for (const { path } of group) {
+        result.push([path === 'LICENSE' ? path : path.slice(prefix.length), bytes])
+        if (result.length % 100 === 0 || result.length === selected.length) {
+          report(result.length)
+        }
       }
     }
   }
   try {
-    await Promise.all(Array.from({ length: Math.min(selected.length, 12) }, next))
+    await Promise.all(Array.from({ length: Math.min(groups.size, lab ? 12 : 32) }, next))
   } finally {
     stopped = true
   }
