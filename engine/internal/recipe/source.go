@@ -15,11 +15,13 @@ import (
 
 // SourceHints contains external images and unambiguous source targets from a Dockerfile.
 type SourceHints struct {
-	Images  []string       `json:"images"`
-	GoEntry string         `json:"goEntry"`
-	JSEntry string         `json:"jsEntry"`
-	Script  string         `json:"script,omitempty"`
-	Runtime *SourceRuntime `json:"runtime,omitempty"`
+	Images       []string          `json:"images"`
+	GoEntry      string            `json:"goEntry"`
+	JSEntry      string            `json:"jsEntry"`
+	Script       string            `json:"script,omitempty"`
+	ScriptEnv    map[string]string `json:"scriptEnv,omitempty"`
+	ScriptCopies []ScriptCopy      `json:"scriptCopies,omitempty"`
+	Runtime      *SourceRuntime    `json:"runtime,omitempty"`
 }
 
 // InspectSource extracts build hints without executing shell commands or requiring
@@ -56,7 +58,8 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 	aliases := map[string]bool{}
 	seen := map[string]bool{}
 	goEntries, jsEntries, scripts := entries{}, entries{}, entries{}
-	goBuilds := 0
+	goBuilds, scriptRuns := 0, 0
+	var beforeScript []instructions.Command
 	for i, stage := range stages {
 		base, _, err := lex.ProcessWord(stage.BaseName, env)
 		if err != nil {
@@ -76,7 +79,7 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 			}
 			aliases[stage.Name] = true
 		}
-		for _, cmd := range stage.Commands {
+		for j, cmd := range stage.Commands {
 			for _, argv := range buildCommands(cmd) {
 				if entry, _, ok := goBuild(argv); ok {
 					goEntries[entry] = true
@@ -84,6 +87,8 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 				}
 				if script := buildScript(argv); script != "" {
 					scripts[script] = true
+					scriptRuns++
+					beforeScript = stage.Commands[:j]
 				}
 				if len(argv) > 0 && (argv[0] == "npx" || argv[0] == "bunx") {
 					argv = argv[1:]
@@ -95,6 +100,10 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 		}
 	}
 	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
+	if scriptRuns == 1 {
+		hints.ScriptEnv = scriptEnv(lex, args, beforeScript)
+		hints.ScriptCopies = scriptCopies(beforeScript)
+	}
 	if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
 		hints.Runtime = sourceRuntime(stages, goBuilds == 0)
 	}
@@ -119,6 +128,11 @@ var (
 	script      = regexp.MustCompile(`\.[cm]?[jt]sx?$`)
 	declaration = regexp.MustCompile(`\.d\.[cm]?ts$`)
 )
+
+func singleCopy(c *instructions.CopyCommand) bool {
+	return len(c.SourcePaths) == 1 && len(c.SourceContents) == 0 && c.Chmod == "" && c.Chown == "" &&
+		!c.Link && !c.Parents && len(c.ExcludePatterns) == 0
+}
 
 // Inspect only plain invocations or && chains. Keep variable references literal:
 // a quoted linker flag can mention a version, but dynamic paths never match.
