@@ -1,0 +1,197 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { gzipSync } from 'node:zlib'
+
+import { MemoryFs } from 'unkernel/web'
+
+import { pnpmInstall } from '../pilot/pnpm-install.ts'
+
+function entry(path: string, text: string, type = '0') {
+  const data = Buffer.from(text)
+  const header = Buffer.alloc(512)
+  header.write(path)
+  header.write('0000644', 100)
+  header.write(data.length.toString(8).padStart(11, '0'), 124)
+  header.fill(32, 148, 156)
+  header.write(type, 156)
+  header.write('ustar', 257)
+  header.write(
+    header
+      .reduce((sum, byte) => sum + byte, 0)
+      .toString(8)
+      .padStart(6, '0'),
+    148,
+  )
+  header[154] = 0
+  return Buffer.concat([header, data], 512 + Math.ceil(data.length / 512) * 512)
+}
+
+function archive(
+  name: string,
+  bin = 'bin/tool.js',
+  file = entry('package/./bin/tool.js', 'script'),
+) {
+  const json = JSON.stringify({ name, version: '1.0.0', bin })
+  return gzipSync(Buffer.concat([entry('package/package.json', json), file, Buffer.alloc(1024)]))
+}
+
+function resolution(bytes: Uint8Array) {
+  return { integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}` }
+}
+
+function project() {
+  const source = new MemoryFs()
+  source.writeFile('package.json', '{}')
+  return source
+}
+
+async function install(source: MemoryFs, lock: unknown, tarballs: Map<string, Uint8Array>) {
+  const original = globalThis.fetch
+  const requests: string[] = []
+  try {
+    globalThis.fetch = async (input) => {
+      const url = input instanceof Request ? input.url : String(input)
+      requests.push(url)
+      const bytes = tarballs.get(url)
+      assert.ok(bytes, `Unexpected request for ${url}`)
+      return new Response(bytes.slice())
+    }
+    await pnpmInstall(lock, source, () => {})
+    return requests
+  } finally {
+    globalThis.fetch = original
+  }
+}
+
+const local = (path: string) => path.slice('/tmp/project/'.length)
+const pluginURL = 'https://registry.npmjs.org/plugin/-/plugin-1.0.0.tgz'
+test('isolates peers, preserves aliases and cycles, and installs only reachable musl packages', async () => {
+  const source = project()
+  source.writeFile('packages/app/package.json', '{}')
+  const plugin = archive('plugin')
+  const peer = archive('@org/peer')
+  const lock = {
+    lockfileVersion: '9.0',
+    importers: {
+      '.': { devDependencies: { plugin: { version: '1.0.0(@org/peer@1.0.0)' } } },
+      'packages/app': { dependencies: { plugin: { version: '1.0.0' } } },
+    },
+    packages: {
+      'plugin@1.0.0': { resolution: resolution(plugin) },
+      '@org/peer@1.0.0': {
+        resolution: resolution(peer),
+        cpu: ['arm64'],
+        libc: ['musl'],
+        os: ['linux'],
+      },
+      'other@1.0.0': { libc: ['glibc'] },
+      'unused@1.0.0': {},
+    },
+    snapshots: {
+      'plugin@1.0.0(@org/peer@1.0.0)': {
+        dependencies: { alias: '@org/peer@1.0.0' },
+        optionalDependencies: { other: '1.0.0' },
+      },
+      'plugin@1.0.0': {},
+      '@org/peer@1.0.0': { dependencies: { plugin: '1.0.0(@org/peer@1.0.0)' } },
+      'other@1.0.0': { dependencies: { unused: '1.0.0' } },
+      'unused@1.0.0': {},
+    },
+  }
+  const requests = await install(
+    source,
+    lock,
+    new Map([
+      [pluginURL, plugin],
+      ['https://registry.npmjs.org/@org/peer/-/peer-1.0.0.tgz', peer],
+    ]),
+  )
+  assert.equal(requests.length, 2)
+  const root = source.readlink('node_modules/plugin')
+  const app = source.readlink('packages/app/node_modules/plugin')
+  assert.notEqual(root, app)
+  const sibling = local(root.slice(0, -'plugin'.length))
+  const target = source.readlink(`${sibling}alias`)
+  assert.ok(target.endsWith('/@org/peer'))
+  assert.equal(source.readlink(`${local(target.slice(0, -'@org/peer'.length))}plugin`), root)
+  assert.equal(source.exists(`${sibling}other`), false)
+  assert.equal(source.readlink('node_modules/.bin/plugin'), `${root}/bin/tool.js`)
+  assert.equal(source.readText(`${local(app)}/bin/tool.js`), 'script')
+  assert.equal(source.stat(`${local(root)}/bin/tool.js`)?.mode, 0o755)
+})
+
+test('links declared workspaces including sibling imports without registry requests', async () => {
+  const source = project()
+  source.writeFile('packages/tool/package.json', '{"bin":{"run":"./cli.mjs"}}')
+  source.writeFile('packages/client/package.json', '{}')
+  await install(
+    source,
+    {
+      lockfileVersion: '9.0',
+      importers: {
+        '.': { dependencies: { tool: { version: 'link:packages/tool' } } },
+        'packages/tool': {},
+        'packages/client': { dependencies: { tool: { version: 'link:../tool' } } },
+      },
+    },
+    new Map(),
+  )
+  assert.equal(source.readlink('node_modules/tool'), '/tmp/project/packages/tool')
+  assert.equal(
+    source.readlink('packages/client/node_modules/.bin/run'),
+    '/tmp/project/packages/tool/cli.mjs',
+  )
+})
+
+const invalidLink = /Invalid pnpm workspace link/u
+const invalidRegistry = /registry tarball/u
+const invalidTar = /Unsupported npm tar entry/u
+const invalidBin = /Invalid executable/u
+const failedHash = /Integrity check failed/u
+
+test('rejects workspace escapes and foreign tarball URLs before downloading', async () => {
+  const badLink = {
+    lockfileVersion: '9.0',
+    importers: { '.': { dependencies: { tool: { version: 'link:../tool' } } } },
+  }
+  await assert.rejects(install(project(), badLink, new Map()), invalidLink)
+  const badURL = {
+    ...onePlugin(archive('plugin')),
+    packages: {
+      'plugin@1.0.0': {
+        resolution: { ...resolution(archive('plugin')), tarball: 'https://example.test/other.tgz' },
+      },
+    },
+  }
+  await assert.rejects(install(project(), badURL, new Map()), invalidRegistry)
+})
+
+function onePlugin(data: Uint8Array) {
+  return {
+    lockfileVersion: '9.0',
+    importers: { '.': { dependencies: { plugin: { version: '1.0.0' } } } },
+    packages: { 'plugin@1.0.0': { resolution: resolution(data) } },
+    snapshots: { 'plugin@1.0.0': {} },
+  }
+}
+
+test('rejects tampered archives, symlinks, path traversal and executable escapes', async () => {
+  const valid = archive('plugin')
+  await assert.rejects(
+    install(project(), onePlugin(valid), new Map([[pluginURL, archive('other')]])),
+    failedHash,
+  )
+  const traversal = archive('plugin', 'cli', entry('package/../outside', 'x'))
+  await assert.rejects(
+    install(project(), onePlugin(traversal), new Map([[pluginURL, traversal]])),
+    invalidTar,
+  )
+  const symlink = archive('plugin', 'cli', entry('package/danger', '', '2'))
+  await assert.rejects(
+    install(project(), onePlugin(symlink), new Map([[pluginURL, symlink]])),
+    invalidTar,
+  )
+  const bin = archive('plugin', '../escape')
+  await assert.rejects(install(project(), onePlugin(bin), new Map([[pluginURL, bin]])), invalidBin)
+})
