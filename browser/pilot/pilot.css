@@ -80,6 +80,21 @@ input {
   border-radius: 0.42rem;
   padding: 0.78rem;
 }
+.skip {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  margin-top: 0.9rem;
+  width: fit-content;
+  cursor: pointer;
+}
+.skip input {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
 input::placeholder {
   color: var(--subtle);
 }

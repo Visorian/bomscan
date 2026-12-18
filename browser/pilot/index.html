@@ -53,10 +53,13 @@
               >Entry point<input name="entry" placeholder="Detect automatically" spellcheck="false"
             /></label>
           </div>
+          <label class="skip"
+            ><input type="checkbox" name="skipScripts" />Skip project scripts</label
+          >
           <p>
             Use a Go package directory such as <code>cmd/server</code> or comma-separated script
             paths such as <code>src/index.ts, src/cli.ts</code>. Paths start in the project
-            directory.
+            directory. Skip scripts to build detected entries without installing project tools.
           </p>
         </details>
       </form>
