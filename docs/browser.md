@@ -78,7 +78,7 @@ bun run --cwd browser serve
 
 Open `http://localhost:8790/pilot/index.html`, paste a GitHub URL or `owner/repository`, and choose **Build and scan**. Leave the tab open. The browser resolves the default branch to one commit and verifies each source file against its Git blob ID. **Build options** accepts a branch, tag or commit, a project directory and an entry point. Set the directory to the module root for a nested Go module. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
 
-The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
+The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Select **Skip project scripts** to build the detected entries without installing project tools. For example, this lets you bundle workspace sources when the complete application needs network access. Set an entry point to skip scripts and runtime assembly.
 
 ### Project scripts
 
@@ -102,7 +102,7 @@ Download the artifact and its CycloneDX JSON below the log. Each inventory cover
 
 ### Compare the scan with local Bomscan
 
-Use the same engine revision and files for both scans. The pilot treats the output as a root filesystem with the executable at `/<name>` or the tar contents at `/`. The equivalent local build starts `FROM scratch` and uses `COPY root/ /`. Keep the file names, contents and modes intact. Set the downloaded Go executable to mode `0755`.
+Use the same engine revision and files for both scans. The pilot treats the output as a root filesystem with the executable at `/<name>` or the tar contents at `/`. The equivalent local build starts `FROM scratch` and uses `COPY root/ /`. Keep the file names, contents and modes intact. Set the downloaded Go executable to mode `0755`. For a runtime tar, extract with `tar -xpf` in an isolated directory to preserve permissions. A default umask can change the filesystem digest.
 
 The following Linux check compares the complete CycloneDX JSON byte for byte for a Go executable, a JavaScript archive and a runtime filesystem with links and installed packages. It requires the same user namespace support as a local Bomscan build.
 

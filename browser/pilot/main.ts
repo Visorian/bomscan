@@ -126,5 +126,6 @@ form.addEventListener('submit', (event) => {
     ref: read('ref'),
     directory: read('directory'),
     entry: read('entry'),
+    skipScripts: values.has('skipScripts'),
   })
 })
