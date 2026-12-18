@@ -22,8 +22,20 @@ export async function download(
       ? null
       : await caches.open('bomscan-build-inputs').catch(() => null)
   const hit = await cache?.match(key)
-  const response =
-    hit ?? (await (request?.() ?? fetch(pin.url, { credentials: 'omit', redirect: 'error' })))
+  let response = hit
+  if (!response) {
+    try {
+      response = await (request?.() ?? fetch(pin.url, { credentials: 'omit', redirect: 'error' }))
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        throw error
+      }
+      throw new Error(
+        `Could not read ${new URL(pin.url).hostname}. Retry the build to reuse verified files from the browser cache.`,
+        { cause: error },
+      )
+    }
+  }
   if (response.status === 429) {
     throw new Error(
       `${new URL(pin.url).hostname} rate-limited the download (HTTP 429). Retry after the limit resets. Verified files stay cached.`,
