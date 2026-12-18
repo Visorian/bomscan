@@ -22,15 +22,11 @@ export function hasProjectBuild(files: Files): boolean {
   if (typeof script !== 'string' || !script.trim()) {
     return false
   }
+  const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
   return (
     files.has('package-lock.json') ||
-    ![
-      'dependencies',
-      'devDependencies',
-      'optionalDependencies',
-      'peerDependencies',
-      'workspaces',
-    ].some((field) => pkg.has(field))
+    (!pkg.has('workspaces') &&
+      sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
   )
 }
 
@@ -123,8 +119,12 @@ export function generatedFiles(
       const path = dir + name
       if (type === 'dir') {
         dirs.push(`${path}/`)
-      } else if (type === 'file' && !files.has(path) && !(go && GO_INPUT.test(path))) {
+      } else if (type === 'file' && !(go && GO_INPUT.test(path))) {
         const bytes = source.readFile(path)
+        const before = files.get(path)
+        if (before?.length === bytes.length && bytes.every((byte, i) => before[i] === byte)) {
+          continue
+        }
         size += bytes.length
         if (size > MAX_BYTES || output.size >= 10000) {
           throw new Error('Build output exceeds 192 MiB or 10,000 files.')
@@ -154,6 +154,7 @@ async function pack(vm: KernelHandle, outputs: Files) {
 
 export async function projectBuild(
   files: Files,
+  executables: ReadonlySet<string>,
   go: boolean,
   log: Log,
 ): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
@@ -162,7 +163,7 @@ export async function projectBuild(
     if (path.split('/').includes('node_modules')) {
       throw new Error('Expected source files without node_modules.')
     }
-    source.writeFile(path, bytes)
+    source.writeFile(path, bytes.slice(), { mode: executables.has(path) ? 0o755 : 0o644 })
   }
   source.writeLink('node_modules', '/tmp/node_modules')
   const inputs = await archives(files, log)
