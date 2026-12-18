@@ -18,7 +18,8 @@
       <h1>Build and scan</h1>
       <p>
         Compile a public Go, TypeScript or JavaScript project in this tab. Download the build and
-        its CycloneDX inventory. This source build skips container layers and package scripts.
+        its CycloneDX inventory. JavaScript build scripts run in a Linux guest without network
+        access.
       </p>
       <form>
         <label for="repository">GitHub repository</label>
@@ -76,14 +77,15 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
           the Go module mirror, public Git hosts or npm.
         </p>
         <p>
-          Go builds a Linux amd64 executable with cgo disabled. TypeScript and JavaScript builds use
-          esbuild in an offline Linux guest and produce a tar of bundles and source maps. The pilot
-          skips package scripts, framework packaging and code generation.
+          For projects with an npm lockfile or no declared dependencies, the guest can run the
+          package.json build script with Bun. Go can embed the generated assets in a Linux amd64
+          executable with cgo disabled. JavaScript and TypeScript builds return a tar of generated
+          files. Other source builds use esbuild. Set an entry point to skip project scripts.
         </p>
         <p>
-          The pilot can infer an entry point from a Dockerfile. It skips container layers and shell
-          instructions. Bomscan only inventories components it can identify in the generated files.
-          Downloads last until the next build or until you close this tab.
+          The pilot can infer an entry point from a Dockerfile. It skips container layers and
+          Dockerfile shell instructions. Bomscan only inventories components it can identify in the
+          generated files. Downloads last until the next build or until you close this tab.
         </p>
         <a href="licenses/NOTICE.md">Software notices</a>
       </details>

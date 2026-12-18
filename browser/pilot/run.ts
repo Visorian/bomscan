@@ -3,6 +3,7 @@ import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
 import { buildJS } from './javascript.ts'
+import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
 import { targetFor } from './target.ts'
@@ -93,9 +94,24 @@ async function run(request: BuildRequest): Promise<void> {
     log(`Dockerfile bases excluded from this source build: ${target.images.join(', ')}`)
   }
   const go = target.language === 'Go'
-  const data = go ? await goBuild(files, target.entry) : await buildJS(files, target.entry, log)
-  if (go && files.has('package.json')) {
-    log('This Go build embeds only checked-in assets. It skips frontend package scripts.')
+  // An explicit source entry bypasses project scripts. For mixed projects,
+  // let the build create assets before Go resolves its embed directives.
+  const generated =
+    !request.entry && hasProjectBuild(files) ? await projectBuild(files, go, log) : undefined
+  if (generated instanceof Map) {
+    for (const [path, bytes] of generated) {
+      files.set(path, bytes)
+    }
+  } else if (go && files.has('package.json')) {
+    log('Using checked-in assets only. No frontend script ran. Generated UI files may be missing.')
+  }
+  let data: Uint8Array<ArrayBuffer>
+  if (go) {
+    data = await goBuild(files, target.entry)
+  } else if (generated instanceof Uint8Array) {
+    data = generated
+  } else {
+    data = await buildJS(files, target.entry, log)
   }
   const filename = go ? name : `${name}.tar`
   const artifact = new File([data], filename, { type: 'application/octet-stream' })
