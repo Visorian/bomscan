@@ -2,6 +2,7 @@ import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
 import { array, boolean, fields, string } from '../../shared/json.ts'
+import { sha256 } from './inputs.ts'
 import { officialImage } from './official.ts'
 
 type Log = (message: string) => void
@@ -102,7 +103,10 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
     if (release === undefined) {
       throw new Error('Unknown Alpine package repository.')
     }
-    const response = await fetch(`${mirror}${release}/${path}`, {
+    const index = path.endsWith('/APKINDEX.tar.gz')
+    const url = `${mirror}${release}/${path}`
+    const response = await fetch(url, {
+      cache: index ? 'no-cache' : 'default',
       credentials: 'omit',
       redirect: 'error',
     })
@@ -117,7 +121,11 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
       }
       chunks.push(chunk)
     }
-    inputs.writeFile(path, new Uint8Array(await new Blob(chunks).arrayBuffer()))
+    const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
+    if (index) {
+      log(`${url} · sha256:${await sha256(bytes)}`)
+    }
+    inputs.writeFile(path, bytes)
   }
 
   const repositories = [...roots.keys()]

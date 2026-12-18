@@ -1,4 +1,5 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
+import { sha256 } from './inputs.ts'
 import { checkout } from './repository.ts'
 
 const REFERENCE =
@@ -87,8 +88,7 @@ async function blob(files: Files, descriptor: unknown) {
     throw new Error('Expected an OCI SHA-256 digest.')
   }
   const bytes = read(files, `blobs/${digest.replace(':', '/')}`)
-  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-  const actual = Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const actual = await sha256(bytes)
   if (digest !== `sha256:${actual}` || entry.get('size') !== bytes.length) {
     throw new Error(`OCI integrity check failed for ${digest}.`)
   }
