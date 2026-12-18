@@ -53,7 +53,8 @@ export function planCommands(project: Project, dir: string, root: string): Job[]
       '-buildvcs=false',
       '-trimpath',
       '-gcflags=all=-N -l -dwarf=false',
-      `-ldflags=-s -w -X ${version}`,
+      // The dry run only supplies a placeholder ID. The worker does not run go tool buildid -w.
+      `-ldflags=-s -w -buildid= -X ${version}`,
       ...(project === 'coredns' ? ['-tags=grpcnotrace'] : []),
       '.',
     ],
