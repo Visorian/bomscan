@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { MemoryFs } from 'unkernel/web'
 
 import { buildFiles, preload } from '../pilot/build-files.ts'
+import { stageFonts } from '../pilot/next-fonts.ts'
 
 const first = 'https://files.example.org/first.dat'
 const second = 'https://files.example.org/second.dat'
@@ -95,4 +96,64 @@ test('Bun routes named, namespace, default and CommonJS HTTPS imports through th
     assert.equal(get, require('node:https').get)
   `
   execFileSync(process.execPath, ['-e', check])
+})
+
+test('permits a Google Fonts stylesheet only after approving its exact font parameters', async () => {
+  const css =
+    'https://fonts.googleapis.com/css2?family=Open+Sans:ital,wght@0,400;1,700&display=swap'
+  const prompts: string[] = []
+  const reads: string[] = []
+  const file = buildFiles(
+    new MemoryFs(),
+    async (url) => {
+      prompts.push(url)
+      return url === css
+    },
+    () => {},
+    async (url) => {
+      reads.push(url)
+      return new Response('body')
+    },
+  )
+  await file(css)
+  await assert.rejects(file(css.replace('400', '500')), denied)
+  await Promise.all(
+    [
+      css.replace('googleapis.com', 'googleapis.com.example.org'),
+      css.replace('/css2', '/other'),
+      css.replace('Open+Sans', 'name%26token%3Dvalue'),
+      `${css}&token=secret`,
+      `${css}#private`,
+    ].map(async (url) => {
+      await assert.rejects(file(url), invalid)
+    }),
+  )
+  assert.deepEqual(prompts, [css, css.replace('400', '500')])
+  assert.deepEqual(reads, [css])
+})
+
+test('only stages the guest font parser for Next projects with Google Font sources', () => {
+  const encoder = new TextEncoder()
+  const inputs = new MemoryFs()
+  const source = encoder.encode("import { Inter } from 'next/font/google'")
+  const files = new Map([
+    ['README.md', source],
+    ['layout.tsx', source],
+  ])
+  assert.equal(stageFonts(inputs, files), undefined)
+  files.set('package.json', encoder.encode('{"dependencies":{"next":"^16"}}'))
+  files.delete('layout.tsx')
+  assert.equal(stageFonts(inputs, files), undefined)
+  assert.equal(inputs.readdir('').length, 0)
+  files.set('src/layout.tsx', source)
+  files.set('pages/index.jsx', source)
+  files.set('other.js', encoder.encode("import localFont from 'next/font/local'"))
+  assert.notEqual(
+    stageFonts(inputs, files)?.environment.NEXT_FONT_GOOGLE_MOCKED_RESPONSES,
+    undefined,
+  )
+  assert.deepEqual(JSON.parse(inputs.readText('font-sources.json')), [
+    'src/layout.tsx',
+    'pages/index.jsx',
+  ])
 })
