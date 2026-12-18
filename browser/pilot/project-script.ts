@@ -255,7 +255,8 @@ export async function projectBuild(
     log(`Running package.json ${script} in the offline guest`)
     const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
     const args = pnpm === undefined ? ['run', '--bun', script] : ['run', script]
-    const result = await vm.exec(manager, args, {
+    const child = await vm.spawn(manager, args, {
+      pty: false,
       cwd: project,
       env: {
         ...settings.environment,
@@ -273,12 +274,28 @@ export async function projectBuild(
         BUN_INSTALL_AUTO: 'disable',
         CI: 'true',
       },
-      maxBuffer: 4 * 1024 ** 2,
     })
-    if (result.exitCode !== 0) {
-      throw new Error(
-        `Project build failed.\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-3000)}`,
-      )
+    await child.stdin.close()
+    // Drain both streams concurrently so large projects can report progress
+    // while still bounding the size of the build log and error message.
+    let displayed = 0
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder()
+      let tail = ''
+      for await (const chunk of stream) {
+        const text = decoder.decode(chunk, { stream: true })
+        tail = (tail + text).slice(-2000)
+        if (displayed < 100 && text.trim()) {
+          log(`Guest · ${text.trim().slice(0, 512)}`)
+          displayed++
+        }
+      }
+      return tail
+    }
+    const [stdout, stderr] = await Promise.all([read(child.stdout), read(child.stderr)])
+    const status = await child.ended
+    if (status.type !== 'exit' || status.code !== 0) {
+      throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
     const outputs = generatedFiles(source, files, go)
     log(
