@@ -29,6 +29,11 @@ func scanArtifact(data []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Compose uses the first path for a repeated package's component ID.
+	// Native scans encounter it in directory walk order, regardless of tar order.
+	slices.SortStableFunc(layer.Findings, func(a, b catalog.Finding) int {
+		return strings.Compare(walkKey(a.Path), walkKey(b.Path))
+	})
 	doc, err := bundle.Document(layer.Bundles)
 	if err != nil {
 		return nil, err
@@ -43,6 +48,11 @@ func scanArtifact(data []byte) ([]byte, error) {
 		// even when no native packages were copied from another stage.
 		ExtraDocuments: [][]byte{nil, doc},
 	})
+}
+
+// WalkDir visits each directory's children before the next sibling.
+func walkKey(name string) string {
+	return strings.ReplaceAll(name, "/", "\x00")
 }
 
 // Match rootfs.Digest for the pilot's root-owned regular files and directories.
@@ -92,10 +102,9 @@ func filesystemName(data []byte) (string, error) {
 		files[name] = entry{mode: h.Mode & 0o777, dir: dir, content: data[start : start+int(h.Size)]}
 	}
 
-	// WalkDir visits each directory's children before the next sibling.
 	names := make([]string, 0, len(files))
 	for name := range files {
-		names = append(names, strings.ReplaceAll(name, "/", "\x00"))
+		names = append(names, walkKey(name))
 	}
 	slices.Sort(names)
 	hash := sha256.New()

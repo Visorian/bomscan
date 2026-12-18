@@ -57,9 +57,22 @@ async function check(module: WebAssembly.Module, operation: 'tar' | 'executable'
       '// ../node_modules/.bun/demo@1.2.3/node_modules/demo/index.js\nvar bundled = true;\n',
     )
     writeFileSync(join(root, 'assets.txt'), 'a sibling after the directory\n')
+    mkdirSync(join(root, 'assets-extra'))
+    const manifest = JSON.stringify({ name: 'repeated', version: '4.5.6' })
+    writeFileSync(join(root, 'assets/package.json'), manifest)
+    writeFileSync(join(root, 'assets-extra/package.json'), manifest)
     input = execFileSync(
       'tar',
-      ['-cf', '-', '--owner=123', '--group=456', './assets.txt', './assets/main.js'],
+      [
+        '-cf',
+        '-',
+        '--owner=123',
+        '--group=456',
+        './assets-extra/package.json',
+        './assets.txt',
+        './assets/main.js',
+        './assets/package.json',
+      ],
       { cwd: root },
     )
   } else {
@@ -71,6 +84,9 @@ async function check(module: WebAssembly.Module, operation: 'tar' | 'executable'
   const expected = readFileSync(join(out, 'sbom.cdx.json'), 'utf8')
   const actual = await scan(module, operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
   assert.ok(expected.includes(operation === 'tar' ? 'pkg:npm/demo@1.2.3' : 'pkg:golang/'))
+  if (operation === 'tar') {
+    assert.ok(expected.includes('pkg:npm/repeated@4.5.6'))
+  }
   assert.equal(actual, expected)
   process.stdout.write(`Matched the native CycloneDX document for ${operation}.\n`)
 }
