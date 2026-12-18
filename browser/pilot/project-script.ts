@@ -1,10 +1,11 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
-import { fields, optional } from '../../shared/json.ts'
+import { fields, optional, parse } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
 import { npmInstall } from './npm-install.ts'
+import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 
 const bun = {
   url: 'https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.2.tgz',
@@ -25,6 +26,7 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
   const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
   return (
     files.has('package-lock.json') ||
+    pnpmVersion(files) !== undefined ||
     (!pkg.has('workspaces') &&
       sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
   )
@@ -32,7 +34,9 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
 
 async function archives(files: Files, log: Log) {
   const install = files.has('package-lock.json') ? npmInstall(files) : []
-  log(`Reading ${String(install.length)} locked packages for the build guest`)
+  if (install.length > 0) {
+    log(`Reading ${String(install.length)} locked packages for the build guest`)
+  }
   const inputs = new MemoryFs()
   const queue = install.entries()
   let count = 0
@@ -152,6 +156,44 @@ async function pack(vm: KernelHandle, outputs: Files) {
   return archive.stdout.slice()
 }
 
+// Parse the lock in the guest with its existing YAML implementation. Keep the
+// large workspace dependency tree on the mounted filesystem, outside tmpfs.
+async function preparePnpm(
+  vm: KernelHandle,
+  inputs: MemoryFs,
+  source: MemoryFs,
+  version: string,
+  log: Log,
+) {
+  log(`Preparing pnpm ${version} for this project`)
+  const lock = await vm.exec(
+    '/bin/bun',
+    [
+      '-e',
+      'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file("/tmp/project/pnpm-lock.yaml").text())))',
+    ],
+    {
+      cwd: '/tmp',
+      env: { BUN_JSC_useJIT: 'false', BUN_INSTALL_AUTO: 'disable' },
+      maxBuffer: 16 * 1024 ** 2,
+    },
+  )
+  if (lock.exitCode !== 0) {
+    throw new Error(`Could not read the pnpm lockfile. ${lock.stderr.slice(-500)}`)
+  }
+  // The separate module keeps pnpm graph handling out of every other build.
+  const { pnpmInstall } = await import('./pnpm-install.js')
+  inputs.writeFile('pnpm', await pnpmTool(version))
+  const installed = await vm.exec('sh', [
+    '-ec',
+    'tar -xzf /archives/pnpm -C /tmp package/pnpm && ln -s /tmp/package/pnpm /bin/pnpm',
+  ])
+  if (installed.exitCode !== 0) {
+    throw new Error(installed.stderr || 'Could not install pnpm.')
+  }
+  await pnpmInstall(parse(lock.stdout), source, log)
+}
+
 export async function projectBuild(
   files: Files,
   executables: ReadonlySet<string>,
@@ -166,7 +208,10 @@ export async function projectBuild(
     }
     source.writeFile(path, bytes.slice(), { mode: executables.has(path) ? 0o755 : 0o644 })
   }
-  source.writeLink('node_modules', '/tmp/node_modules')
+  const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
+  if (pnpm === undefined) {
+    source.writeLink('node_modules', '/tmp/node_modules')
+  }
   const inputs = await archives(files, log)
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
@@ -179,11 +224,24 @@ export async function projectBuild(
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
     }
+    if (pnpm !== undefined) {
+      await preparePnpm(vm, inputs, source, pnpm, log)
+    }
     log(`Running package.json ${script} in the offline guest`)
-    const result = await vm.exec('/bin/bun', ['run', '--bun', script], {
+    const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
+    const args = pnpm === undefined ? ['run', '--bun', script] : ['run', script]
+    const result = await vm.exec(manager, args, {
       cwd: project,
       env: {
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
+        ...(pnpm === undefined
+          ? {}
+          : {
+              PATH: '/tmp/project/node_modules/.bin:/bin:/usr/bin',
+              PNPM_CONFIG_OFFLINE: 'true',
+              PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+              PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false',
+            }),
         BUN_JSC_useJIT: 'false',
         BUN_DISABLE_CRASH_REPORTING: '1',
         BUN_INSTALL_AUTO: 'disable',

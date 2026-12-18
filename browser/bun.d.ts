@@ -74,6 +74,7 @@ declare namespace Bun {
 
   function build(options: {
     readonly entrypoints: readonly string[]
+    readonly external?: readonly string[]
     readonly outdir: string
     readonly target: 'browser' | 'bun'
     readonly format: 'esm' | 'iife'
