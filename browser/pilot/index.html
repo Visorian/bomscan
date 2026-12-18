@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0e1016" />
+    <title>Build and scan · bomscan</title>
+    <link rel="icon" href="favicon.svg" />
+    <link rel="stylesheet" href="pilot.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong><img src="favicon.svg" width="32" height="32" alt="" />bomscan</strong>
+      <span>Browser pilot</span>
+    </header>
+    <main>
+      <h1>Build and scan</h1>
+      <p>
+        Compile a release in this tab, then download its artifacts and CycloneDX inventory. The
+        first build downloads the compiler and verified inputs. Keep the tab open for a few minutes.
+      </p>
+      <section aria-label="Projects">
+        <article id="coredns">
+          <div>
+            <h2>CoreDNS <small>v1.15.0</small></h2>
+            <p>Go · Linux amd64 executable</p>
+          </div>
+          <button type="button" aria-label="Build CoreDNS">Build</button>
+        </article>
+        <article id="mailpit">
+          <div>
+            <h2>Mailpit <small>v1.34.0</small></h2>
+            <p>Go · Linux amd64 executable with a prebuilt web UI</p>
+          </div>
+          <button type="button" aria-label="Build Mailpit">Build</button>
+        </article>
+        <article id="umami">
+          <div>
+            <h2>Umami <small>v3.5.0</small></h2>
+            <p>TypeScript and JavaScript · Five bundles and transpiled modules</p>
+          </div>
+          <button type="button" aria-label="Build Umami">Build</button>
+        </article>
+      </section>
+      <section class="log" aria-labelledby="status">
+        <div>
+          <h2 id="status" role="status">Ready to build</h2>
+          <time></time>
+        </div>
+        <pre tabindex="0" aria-label="Build output">Choose a project to see compiler output.</pre>
+      </section>
+      <details>
+        <summary>What does this pilot cover?</summary>
+        <p>
+          Use a desktop browser with several GB of available memory. Chrome supports the WebAssembly
+          features needed for all three builds. This page fetches pinned source and dependency
+          archives directly from the Nix cache and npm.
+        </p>
+        <p>
+          Go’s compiler and linker run as WebAssembly workers. Umami uses esbuild in a Linux guest
+          with networking disabled. It produces the tracker, recorder, API client and two MCP
+          bundles. The other modules still need Next.js, generated Prisma code and their runtime
+          dependencies.
+        </p>
+        <p>
+          Bomscan inspects the generated files. The inventory excludes container layers, operating
+          system packages and dependencies absent from those files. Downloads last until you rebuild
+          that project or leave this page.
+        </p>
+        <a href="licenses/NOTICE.md">Software notices</a>
+      </details>
+    </main>
+  </body>
+</html>
