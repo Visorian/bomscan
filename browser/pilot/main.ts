@@ -120,13 +120,15 @@ function build(request: BuildRequest): () => void {
           summary =
             result.components === 1 ? '1 component' : `${String(result.components)} components`
         }
-        const size = (result.artifact.size / 1024 ** 2).toFixed(1)
+        const bytes = result.artifact.size
+        const size =
+          bytes < 1024 ** 2 ? `${String(bytes)} bytes` : `${(bytes / 1024 ** 2).toFixed(1)} MiB`
         const coverage = document.createElement('p')
         coverage.textContent = result.scope
         links.append(
           coverage,
           `${summary} · ${data.sha.slice(0, 10)}`,
-          download(result.artifact, `${result.artifact.name} (${size} MiB)`),
+          download(result.artifact, `${result.artifact.name} (${size})`),
         )
         if (result.sbom) {
           links.append(download(result.sbom, 'CycloneDX JSON'))
