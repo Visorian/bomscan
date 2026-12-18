@@ -63,3 +63,12 @@ test('downloads only the requested ARM64 musl tool and checks its registry diges
     globalThis.fetch = original
   }
 })
+
+test('checks an exact package manager against a compatible engines range', () => {
+  const packageManager = 'pnpm@12.3.4'
+  const pin = (pnpm: string) => pnpmVersion(project({ packageManager, engines: { pnpm } }))
+  assert.equal(pin('>=12.0.0 <13'), '12.3.4')
+  assert.equal(pin('^12.0.0'), '12.3.4')
+  assert.equal(pin('>=13.0.0'), undefined)
+  assert.equal(pin('invalid'), undefined)
+})

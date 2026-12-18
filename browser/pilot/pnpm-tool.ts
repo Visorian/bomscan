@@ -1,4 +1,5 @@
 import { fields, optional, parse, string } from '../../shared/json.ts'
+import { parseRange, RangeSyntaxError } from '../../shared/version-range.ts'
 import { download } from './inputs.ts'
 import { packageAt, registryPin } from './javascript-npm.ts'
 
@@ -15,14 +16,25 @@ export function pnpmVersion(files: ReadonlyMap<string, Uint8Array>): string | un
   const manifest = packageAt(files, 'package.json')
   const manager = manifest.get('packageManager')
   const engine = optional(manifest.get('engines'), fields)?.get('pnpm')
-  let version = engine
-  if (manager !== undefined) {
-    version = typeof manager === 'string' ? MANAGER.exec(manager)?.groups?.['version'] : undefined
-    if (engine !== undefined && engine !== version) {
+  if (manager === undefined) {
+    return typeof engine === 'string' && VERSION.test(engine) ? engine : undefined
+  }
+  const version =
+    typeof manager === 'string' ? MANAGER.exec(manager)?.groups?.['version'] : undefined
+  if (version === undefined || !VERSION.test(version)) {
+    return undefined
+  }
+  if (engine === undefined) {
+    return version
+  }
+  try {
+    return typeof engine === 'string' && parseRange(engine)(version) === true ? version : undefined
+  } catch (error) {
+    if (error instanceof RangeSyntaxError) {
       return undefined
     }
+    throw error
   }
-  return typeof version === 'string' && VERSION.test(version) ? version : undefined
 }
 
 export async function pnpmTool(version: string): Promise<Uint8Array<ArrayBuffer>> {
