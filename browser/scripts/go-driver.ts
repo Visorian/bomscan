@@ -61,7 +61,16 @@ function buildCommand(out: string, root: string) {
       ],
       {
         cwd: root,
-        env: { ...process.env, GOOS: 'js', GOARCH: 'wasm', CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
+        env: {
+          ...process.env,
+          GOOS: 'js',
+          GOARCH: 'wasm',
+          CGO_ENABLED: '0',
+          GOTOOLCHAIN: 'local',
+          // Downloaded Go SDKs live under the default module cache, where go
+          // rejects overlays. This stdlib-only build needs no cached modules.
+          GOMODCACHE: join(temp, 'modcache'),
+        },
       },
     )
   } finally {
