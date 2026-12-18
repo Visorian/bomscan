@@ -29,7 +29,7 @@ body {
 }
 header,
 strong,
-article,
+.source,
 .log div,
 footer {
   display: flex;
@@ -62,11 +62,45 @@ p {
 main > p {
   margin-bottom: 1.65rem;
 }
-article {
-  border-top: 1px solid var(--line);
-  padding: 1.15rem 0;
+form {
+  margin-bottom: 1.6rem;
 }
-article p,
+label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 550;
+}
+input {
+  font: 0.91rem var(--mono);
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  background: #141721;
+  border: 1px solid #444c63;
+  border-radius: 0.42rem;
+  padding: 0.78rem;
+}
+input::placeholder {
+  color: var(--subtle);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.source {
+  margin: 0.4rem 0 0.85rem;
+  align-items: stretch;
+}
+.options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.7rem;
+}
+code {
+  color: #d3d8ff;
+  font: 0.87rem var(--mono);
+}
 details,
 footer {
   font-size: 0.93rem;
@@ -75,7 +109,6 @@ h2 {
   font-size: 1.26rem;
   margin: 0;
 }
-small,
 time {
   font: 0.8rem var(--mono);
   color: var(--subtle);
@@ -83,9 +116,7 @@ time {
 time {
   white-space: nowrap;
 }
-small {
-  margin-left: 0.36rem;
-}
+
 button {
   background: var(--accent);
   border: none;
@@ -104,18 +135,18 @@ summary {
 button:hover:enabled {
   background: #cdd1ff;
 }
-button:disabled {
-  background: var(--line);
-  color: var(--subtle);
+footer[hidden] {
+  display: none;
 }
-button[aria-label^='Cancel'] {
+button[data-busy='true'] {
   background: #fbbcaf;
 }
 footer {
   color: #70ebba;
   justify-content: flex-start;
   flex-wrap: wrap;
-  margin-top: 0.5rem;
+  margin-bottom: 1.3rem;
+  overflow-wrap: anywhere;
   gap: 0.4rem 1rem;
 }
 a {
@@ -157,15 +188,11 @@ pre {
 details p {
   margin: 0.7rem 0;
 }
-@media (width < 560px) {
-  article {
-    align-items: flex-start;
+@media (width < 700px) {
+  .source {
+    flex-direction: column;
   }
-  button {
-    min-width: 4.65rem;
-    padding-inline: 0.65rem;
-  }
-  small {
-    margin-left: 0;
+  .options {
+    grid-template-columns: 1fr;
   }
 }

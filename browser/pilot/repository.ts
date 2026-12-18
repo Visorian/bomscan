@@ -1,0 +1,145 @@
+import { array, boolean, fields, number, string } from '../../shared/json.ts'
+import { publicRepositoryNames } from '../../shared/settings-model.ts'
+import { download } from './inputs.ts'
+
+export interface BuildRequest {
+  repository: string
+  ref: string
+  directory: string
+  entry: string
+}
+
+const HASH = /^[\da-f]{40}$/u
+const SLASH = /^\.\/|\/$/gu
+const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
+const LIMIT = 192 * 1024 * 1024
+
+function hash(value: unknown): string {
+  const id = string(value)
+  if (!HASH.test(id)) {
+    throw new Error('GitHub returned an invalid object ID.')
+  }
+  return id
+}
+
+function pathOf(path: string): string {
+  if (BAD_PATH.test(path)) {
+    throw new Error(`Invalid repository path "${path}".`)
+  }
+  return path
+}
+
+async function github(url: string) {
+  const response = await fetch(url, { credentials: 'omit', cache: 'no-cache' })
+  if (!response.ok) {
+    const limit = response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0'
+    throw new Error(
+      limit
+        ? 'GitHub’s public API rate limit is exhausted. Try again after it resets.'
+        : `GitHub returned HTTP ${String(response.status)}. Check the public repository and revision.`,
+    )
+  }
+  return fields(await response.json())
+}
+
+interface BlobEntry {
+  path: string
+  blob: string
+  size: number
+  link: boolean
+}
+
+function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[] {
+  if (boolean(tree.get('truncated'))) {
+    throw new Error('GitHub returned an incomplete source tree. Choose a smaller repository.')
+  }
+  const list: BlobEntry[] = []
+  let total = 0
+  for (const item of array(tree.get('tree'))) {
+    const entry = fields(item)
+    const full = string(entry.get('path'))
+    if (!full.startsWith(prefix) || entry.get('type') === 'tree') {
+      continue
+    }
+    const path = pathOf(full.slice(prefix.length))
+    if (entry.get('type') !== 'blob') {
+      throw new Error(`Submodule ${path} requires a separate checkout.`)
+    }
+    const size = number(entry.get('size'))
+    total += size
+    if (!Number.isSafeInteger(size) || size < 0 || total > LIMIT || list.length >= 10000) {
+      throw new Error('Project exceeds the 192 MiB or 10,000 file limit. Choose a subdirectory.')
+    }
+    list.push({ path, size, blob: hash(entry.get('sha')), link: entry.get('mode') === '120000' })
+  }
+  if (list.length === 0) {
+    throw new Error('The selected project directory contains no files.')
+  }
+  return list
+}
+
+// Resolve symlinks to regular files within the selected tree. Never create links in the guest.
+function resolveLink(path: string, value: Uint8Array, files: Map<string, Uint8Array>): void {
+  const target = new TextDecoder().decode(value)
+  const parts = path.split('/').slice(0, -1)
+  for (const part of target.split('/')) {
+    if (!part || (part === '..' && parts.pop() === undefined)) {
+      throw new Error(`Source link ${path} leaves the project.`)
+    }
+    if (part !== '.' && part !== '..') {
+      parts.push(part)
+    }
+  }
+  const file = files.get(parts.join('/'))
+  if (!file) {
+    throw new Error(`Source link ${path} does not point to a regular project file.`)
+  }
+  files.set(path, file)
+}
+
+/** Resolve one immutable Git tree. Raw blob downloads do not consume the REST request budget. */
+export async function checkout(
+  request: BuildRequest,
+  log: (message: string) => void,
+): Promise<{ files: Map<string, Uint8Array>; name: string; sha: string }> {
+  const [repo] = publicRepositoryNames([request.repository])
+  if (repo === undefined) {
+    throw new Error('Enter a public GitHub repository.')
+  }
+  const dir = request.directory.replaceAll(SLASH, '')
+  const prefix = dir && dir !== '.' ? `${pathOf(dir)}/` : ''
+  const ref = request.ref || 'HEAD'
+  const api = `https://api.github.com/repos/${repo}`
+  log(`Resolving ${repo} at ${ref}`)
+  const commit = await github(`${api}/commits/${encodeURIComponent(pathOf(ref))}?per_page=1`)
+  const sha = hash(commit.get('sha'))
+  const tree = hash(fields(fields(commit.get('commit')).get('tree')).get('sha'))
+  const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`), prefix)
+  log(`Reading ${String(list.length)} files at ${sha}`)
+  const files = new Map<string, Uint8Array>()
+  const links = new Map<string, Uint8Array>()
+  const queue = list.values()
+  async function fetchFiles(): Promise<void> {
+    for (const item of queue) {
+      const encoded = (prefix + item.path)
+        .split('/')
+        .map((part) => encodeURIComponent(part))
+        .join('/')
+      const url = `https://raw.githubusercontent.com/${repo}/${sha}/${encoded}`
+      // oxlint-disable-next-line no-await-in-loop -- bound parallel downloads.
+      const bytes = await download({ ...item, url })
+      const target = item.link ? links : files
+      target.set(item.path, bytes)
+      const done = files.size + links.size
+      if (done % 100 === 0 || done === list.length) {
+        log(`Verified ${String(done)} / ${String(list.length)} files`)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
+  for (const [path, bytes] of links) {
+    resolveLink(path, bytes, files)
+  }
+  const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
+  return { files, name, sha }
+}

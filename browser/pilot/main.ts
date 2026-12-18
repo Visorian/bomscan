@@ -1,7 +1,5 @@
-import type { BuildMessage, Project } from './run.ts'
-
-const projects: Record<Project, string> = { coredns: 'CoreDNS', mailpit: 'Mailpit', umami: 'Umami' }
-const buttons = new Map<Project, HTMLButtonElement>()
+import type { BuildRequest } from './repository.ts'
+import type { BuildMessage } from './run.ts'
 
 function element(selector: string): HTMLElement {
   const match = document.querySelector<HTMLElement>(selector)
@@ -30,25 +28,26 @@ function download(file: File, label: string) {
   return link
 }
 
-function setButtons(active?: Project): void {
-  for (const [id, button] of buttons) {
-    const action = active === id ? 'Cancel' : 'Build'
-    button.textContent = action
-    button.ariaLabel = `${action} ${projects[id]}`
-    button.disabled = active !== undefined && active !== id
+const form = document.querySelector('form')
+const button = element('button')
+const links = element('footer')
+
+function busy(active: boolean): void {
+  button.textContent = active ? 'Cancel' : 'Build and scan'
+  button.dataset['busy'] = String(active)
+  for (const input of document.querySelectorAll('input')) {
+    input.disabled = active
   }
 }
 
-function build(id: Project): () => void {
-  const name = projects[id]
-  const row = element(`#${id} > div`)
-  const previous = row.querySelector('footer')
-  for (const link of previous?.querySelectorAll('a') ?? []) {
+function build(request: BuildRequest): () => void {
+  for (const link of links.querySelectorAll('a')) {
     URL.revokeObjectURL(link.href)
   }
-  previous?.remove()
-  setButtons(id)
-  status.textContent = `Building ${name}`
+  links.hidden = true
+  links.replaceChildren()
+  busy(true)
+  status.textContent = 'Building and scanning'
   panel.dataset['state'] = 'running'
   output.textContent = ''
   const started = performance.now()
@@ -63,9 +62,9 @@ function build(id: Project): () => void {
     globalThis.clearInterval(timer)
     tick()
     panel.dataset['state'] = state
-    status.textContent = `${name} · ${message}`
+    status.textContent = message
     cancel = undefined
-    setButtons()
+    busy(false)
   }
   worker.addEventListener('error', (event) => {
     append(event.message || 'The build worker stopped unexpectedly.')
@@ -78,41 +77,44 @@ function build(id: Project): () => void {
       append(data.error)
       finish('error', 'Build failed')
     } else {
-      const links = document.createElement('footer')
-      const summary = `${String(data.components)} components`
+      const summary =
+        data.components === 1 ? '1 component' : `${String(data.components)} components`
       const size = (data.artifact.size / 1024 ** 2).toFixed(1)
       links.append(
-        summary,
+        `${summary} · ${data.sha.slice(0, 10)}`,
         download(data.artifact, `${data.artifact.name} (${size} MiB)`),
         download(data.sbom, 'CycloneDX JSON'),
       )
-      row.append(links)
-      append(`Bomscan found ${summary} in ${data.artifact.name}.`)
+      links.hidden = false
+      append(`Detected ${summary} in ${data.artifact.name}.`)
       finish('done', 'Build and scan complete')
     }
   })
-  worker.postMessage(id, [])
+  worker.postMessage(request, [])
   return () => {
     append('Stopped by user.')
     finish('cancelled', 'Cancelled')
   }
 }
 
-function connect(project: Project): void {
-  const button = element(`#${project} button`)
-  if (!(button instanceof HTMLButtonElement)) {
-    throw new TypeError('Expected a build button.')
-  }
-  buttons.set(project, button)
-  button.addEventListener('click', () => {
-    if (cancel) {
-      cancel()
-    } else {
-      cancel = build(project)
-    }
-  })
+if (!form) {
+  throw new Error('Missing build controls.')
 }
-
-connect('coredns')
-connect('mailpit')
-connect('umami')
+form.addEventListener('submit', (event) => {
+  event.preventDefault()
+  if (cancel) {
+    cancel()
+    return
+  }
+  const values = new FormData(form)
+  const read = (field: string) => {
+    const value = values.get(field)
+    return typeof value === 'string' ? value.trim() : ''
+  }
+  cancel = build({
+    repository: read('repository'),
+    ref: read('ref'),
+    directory: read('directory'),
+    entry: read('entry'),
+  })
+})

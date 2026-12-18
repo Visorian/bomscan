@@ -1,0 +1,240 @@
+import { array, boolean, fields, number, string } from '../../shared/json.ts'
+import { download } from './inputs.ts'
+
+const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
+const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
+const HASH = /^[a-f\d]{40}$/u
+const SUFFIX = /\.git$/u
+const MAX_BYTES = 500 * 1024 * 1024
+
+interface Source {
+  path: string
+  url: string
+  blob: string
+  size?: number
+  request?: () => Promise<Response>
+}
+
+async function tree(url: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(url, { ...init, credentials: 'omit', redirect: 'error' })
+  if (!response.ok) {
+    throw new Error(`Module tree failed with HTTP ${String(response.status)} at ${url}.`)
+  }
+  return response
+}
+
+function source(item: unknown): { path: string; blob: string } | null {
+  const entry = fields(item)
+  if (entry.get('type') !== 'blob' || entry.get('mode') === '120000') {
+    return null
+  }
+  const path = string(entry.get('path'))
+  const blob = string(entry.get('sha'))
+  if (BAD_PATH.test(path) || !HASH.test(blob)) {
+    throw new Error('Invalid module source path or hash.')
+  }
+  return { path, blob }
+}
+
+async function github(repo: string, hash: string): Promise<Source[]> {
+  const response = await tree(`https://api.github.com/repos/${repo}/git/trees/${hash}?recursive=1`)
+  const data = fields(await response.json())
+  if (boolean(data.get('truncated'))) {
+    throw new Error('GitHub returned an incomplete module tree.')
+  }
+  const list: Source[] = []
+  for (const item of array(data.get('tree'))) {
+    const file = source(item)
+    if (file) {
+      const encoded = file.path
+        .split('/')
+        .map((segment) => encodeURIComponent(segment))
+        .join('/')
+      list.push({
+        ...file,
+        size: number(fields(item).get('size')),
+        url: `https://raw.githubusercontent.com/${repo}/${hash}/${encoded}`,
+      })
+    }
+  }
+  return list
+}
+
+// GitLab's unauthenticated REST quota is too small for one request per file.
+// Query the Git tree and batches of blobs through GitLab's public GraphQL API.
+async function gitlab(repo: string, hash: string): Promise<Source[]> {
+  const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(repo)}/repository`
+  const list: Source[] = []
+  async function query(selection: string) {
+    const response = await tree('https://gitlab.com/api/graphql', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
+      }),
+    })
+    const body = fields(await response.json())
+    if (body.has('errors')) {
+      throw new Error(string(fields(array(body.get('errors'))[0]).get('message')))
+    }
+    const project = fields(fields(body.get('data')).get('project'))
+    return fields(project.get('repository'))
+  }
+  async function blobs(files: Source[], field: string) {
+    const paths = JSON.stringify(files.map((file) => file.path))
+    const result = await query(`blobs(ref:"${hash}",paths:${paths}){nodes{path ${field}}}`)
+    return new Map(
+      array(fields(result.get('blobs')).get('nodes')).map((item) => {
+        const entry = fields(item)
+        return [string(entry.get('path')), string(entry.get(field))]
+      }),
+    )
+  }
+  // GitLab truncates individual files at 10 MiB and limits a query to 20 MiB.
+  // Read larger files directly by blob ID. Only run a batch on a cache miss.
+  function batch(files: Source[]) {
+    let pending: Promise<Map<string, string>> | undefined
+    async function read(path: string) {
+      pending ??= blobs(files, 'base64EncodedBlob')
+      const contents = await pending
+      const data = atob(string(contents.get(path)))
+      contents.delete(path)
+      const bytes = new Uint8Array(data.length)
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.codePointAt(i) ?? 0
+      }
+      return new Response(bytes)
+    }
+    for (const file of files) {
+      file.request = async () => await read(file.path)
+    }
+  }
+  async function group(files: Source[]) {
+    if (files.length === 0) {
+      return
+    }
+    const sizes = await blobs(files, 'size')
+    let chunk: Source[] = []
+    let total = 0
+    for (const file of files) {
+      const size = Number(sizes.get(file.path))
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw new Error('Invalid GitLab file size.')
+      }
+      file.size = size
+      if (size > 10 * 1024 ** 2) {
+        continue
+      }
+      if (total + size > 20 * 1024 ** 2) {
+        batch(chunk)
+        total = 0
+        chunk = []
+      }
+      chunk.push(file)
+      total += size
+    }
+    batch(chunk)
+  }
+  let cursor: string | null = null
+  do {
+    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor with each page.
+    const result = await query(
+      `tree(ref:"${hash}",recursive:true){blobs(first:80,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+    )
+    const page = fields(fields(result.get('tree')).get('blobs'))
+    const info = fields(page.get('pageInfo'))
+    cursor = boolean(info.get('hasNextPage')) ? string(info.get('endCursor')) : null
+    const files: Source[] = []
+    for (const entry of array(page.get('nodes'))) {
+      const file = source(entry)
+      if (file) {
+        files.push({ ...file, url: `${base}/blobs/${file.blob}/raw` })
+      }
+    }
+    // oxlint-disable-next-line no-await-in-loop -- bound the number of large blob queries.
+    await group(files)
+    list.push(...files)
+  } while (cursor !== null)
+  return list
+}
+
+/** The module proxy supplies the Git commit. cmd/go creates a canonical module
+ * ZIP from regular files, excluding nested modules, vendored code and links. */
+export async function readOrigin(
+  url: string,
+  hash: string,
+  subdir: string,
+  log: (message: string) => void,
+): Promise<[string, Uint8Array][]> {
+  const origin = ORIGIN.exec(url)?.groups
+  const repo = origin?.['repo']?.replace(SUFFIX, '')
+  const lab = origin?.['host'] === 'gitlab.com'
+  if (
+    repo === undefined ||
+    BAD_PATH.test(repo) ||
+    (!lab && repo.split('/').length !== 2) ||
+    !HASH.test(hash) ||
+    (subdir && BAD_PATH.test(subdir))
+  ) {
+    throw new Error('Expected a public GitHub or GitLab module at a full commit hash.')
+  }
+  const files = lab ? await gitlab(repo, hash) : await github(repo, hash)
+  const prefix = subdir ? `${subdir}/` : ''
+  // A monorepo's nested modules can exceed the size limit by themselves.
+  // cmd/go omits these files from the ZIP. Skip downloading them too.
+  const paths = new Set(files.map((file) => file.path))
+  const selected = files.filter(({ path }) => {
+    if (!path.startsWith(prefix)) {
+      return false
+    }
+    for (let i = path.lastIndexOf('/'); i >= prefix.length; i = path.lastIndexOf('/', i - 1)) {
+      if (paths.has(`${path.slice(0, i)}/go.mod`)) {
+        return false
+      }
+    }
+    return true
+  })
+  if (selected.length === 0) {
+    throw new Error('Empty module source tree.')
+  }
+  if (prefix && !selected.some((file) => file.path === `${prefix}LICENSE`)) {
+    const license = files.find((file) => file.path === 'LICENSE')
+    if (license) {
+      selected.push(license)
+    }
+  }
+  if (selected.reduce((total, file) => total + (file.size ?? 0), 0) > MAX_BYTES) {
+    throw new Error('Module exceeds 500 MiB.')
+  }
+  const report = (count: number): void => {
+    log(`${repo} · ${String(count)} / ${String(selected.length)} files`)
+  }
+  report(0)
+  const queue = selected.values()
+  let total = 0
+  const result: [string, Uint8Array][] = []
+  let stopped = false
+  async function next(): Promise<void> {
+    for (const file of queue) {
+      if (stopped) {
+        return
+      }
+      // oxlint-disable-next-line no-await-in-loop -- bound simultaneous module downloads.
+      const bytes = await download(file, file.request)
+      total += bytes.length
+      if (total > MAX_BYTES) {
+        throw new Error('Module exceeds 500 MiB.')
+      }
+      result.push([file.path === 'LICENSE' ? file.path : file.path.slice(prefix.length), bytes])
+      if (result.length % 100 === 0 || result.length === selected.length) {
+        report(result.length)
+      }
+    }
+  }
+  try {
+    await Promise.all(Array.from({ length: Math.min(selected.length, 12) }, next))
+  } finally {
+    stopped = true
+  }
+  return result
+}

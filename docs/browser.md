@@ -65,9 +65,9 @@ Only enable builds for trusted repositories. Their `RUN` instructions execute wi
 
 ## Try the source compilation pilot
 
-The standalone pilot builds three pinned releases in a desktop browser without a relay, browser extension or container registry. It runs separately from the dashboard. Use Chrome with several GB of available memory. The first Go build downloads about 100 MB and can take several minutes.
+The standalone pilot compiles public GitHub projects in a desktop browser without a relay, browser extension or container registry. It runs separately from the dashboard. Use Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first build. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
-To serve the pilot locally, run these commands from the repository root on Linux with Bun and Go installed.
+To serve the pilot locally, run these commands from the repository root on Linux with Bun and the Go version from `engine/go.mod` installed. The site build packages the tools and SDK. It needs no list of projects, base images, releases or compiler commands for the applications.
 
 ```nu
 bun install --frozen-lockfile
@@ -76,12 +76,14 @@ bun run --cwd browser build:pilot
 bun run --cwd browser serve
 ```
 
-Open `http://localhost:8790/pilot/index.html`, choose **Build** and leave the tab open. Download the artifact and CycloneDX JSON beside the project. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The inventory covers the build output only. The pilot skips Dockerfiles, base layers and operating system packages.
+Open `http://localhost:8790/pilot/index.html`, paste a GitHub URL or `owner/repository`, and choose **Build and scan**. Leave the tab open. The browser resolves the default branch to one commit and verifies each source file against its Git blob ID. **Build options** accepts a branch, tag or commit, a project directory and an entry point. Set the directory to the module root for a nested Go module. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
 
-- **CoreDNS 1.15.0 and Mailpit 1.34.0** produce Linux amd64 executables. When preparing the site, Bun asks Go for a dry run with `go build -n` and saves the tool arguments and required standard library sources. The browser fetches the source and vendored modules from the public Nix cache. WebAssembly workers assemble, compile and link the code with optimizations disabled. Mailpit embeds a prebuilt frontend from the same cache.
-- **Umami 3.5.0** produces a tar with the tracker, recorder, API client, MCP server library and MCP CLI bundles, source maps and individually transpiled application modules. The tab mounts source from the Nix cache and npm packages over 9p in an unkernel guest with no network. The guest runs esbuild and places the libraries in versioned directories that Bomscan recognizes in the maps. The build skips type checking, Prisma generation and Next.js packaging. The modules alone cannot serve the full web application.
+If the project contains a Dockerfile, Bomscan resolves base image names and looks for a single literal target in a Go or esbuild command. Explicit entries take priority. The pilot skips shell commands, image downloads, operating system packages and container assembly.
 
-The browser checks pinned hashes even when it reuses downloads from Cache Storage. The pilot supports only the listed revisions. Updating a recipe requires matching source and dependency hashes and a new site build. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
+- **Go** detects a root command or a single command under `cmd/`. For a project with several commands, specify a directory such as `cmd/server`. The tab runs `go build -n` in WebAssembly and dispatches the resulting assembler, compiler, packer and linker jobs to workers. The output is a Linux amd64 executable with cgo and optimizations disabled. The driver uses vendored modules or reads the public Go module mirror in read-only module mode. When a ZIP redirects to storage the browser cannot read, the tab can reconstruct it from the upstream GitHub or GitLab commit. Go still verifies module checksums. Missing generated files, private dependencies, rate limits and toolchain mismatches can stop a build.
+- **TypeScript and JavaScript** use package manifests, workspace sources, conventional entry points and literal Rollup or tsup configurations. You can specify comma-separated files such as `src/index.ts,src/cli.ts`. The tab fetches imported packages from npm and checks SHA-512 digests. It selects compatible versions from supported npm and pnpm lockfile records or registry metadata. esbuild runs in a Linux guest without networking and emits a tar of bundles and source maps. This does not reproduce a full package manager install. The pilot skips lifecycle scripts, dynamic configuration, type checking and framework packaging.
+
+Download the artifact and CycloneDX JSON below the log. The inventory covers only components detected in the generated files. For example, a bundle with no embedded dependencies may produce an empty inventory. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The browser rechecks cached Git blobs and npm tarballs before use. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
 
 ## Build and run the static site locally
 
