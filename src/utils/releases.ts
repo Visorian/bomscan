@@ -24,6 +24,7 @@ const SEMVER_ECOSYSTEMS: ReadonlySet<string> = new Set([
   'crates.io',
   'Go',
   'Hex',
+  'Node.js',
   'npm',
   'NuGet',
   'Pub',

@@ -201,8 +201,8 @@ it('orders image findings first, then runtime, then dev only, each by severity',
   const last = ordered.at(-1)
   expect(last === undefined ? null : tierOf(last)).toBe('dev')
 
-  // "Not in an image" keeps the inventory's limits: node's own `pkg:generic` purl, the operating
-  // systems and the files of BellSoft's attested SBOM have nothing OSV matches.
+  // "Not in an image" keeps the inventory's limits: the operating systems and the files of
+  // BellSoft's attested SBOM have nothing OSV matches, while node's `pkg:generic/node` purl is now matched.
   const notSeen = ordered.filter(
     (finding) => exposure(finding, repositoryOf(finding)).observation === 'not-observed',
   )
@@ -213,7 +213,7 @@ it('orders image findings first, then runtime, then dev only, each by severity',
   ).toStrictEqual(new Set(['elysia@1.4.8', 'fflate@0.8.2', 'file-type@20.5.0']))
   const [limited] = notSeen
   expect(limited === undefined ? '' : exposure(limited, repositoryOf(limited)).note).toBe(
-    "Not in the image inventory of the scanned build. That doesn't prove the images lack it: 117 components had no identity OSV can match; bundles can lose package names and versions.",
+    "Not in the image inventory of the scanned build. That doesn't prove the images lack it: 116 components had no identity OSV can match; bundles can lose package names and versions.",
   )
 })
 

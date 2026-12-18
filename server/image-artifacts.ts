@@ -4,6 +4,7 @@
  */
 import { array, fields, number, parse, string, timestamp } from '../shared/json.ts'
 import type { GitHub } from './github.ts'
+import { nodeRuntimeVersion } from './package-identity.ts'
 import { buildOf, time } from './scanned-build.ts'
 import type { ScanBuild } from './scanned-build.ts'
 
@@ -199,9 +200,15 @@ function optionalString(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null
 }
 
-/** The purl a component can be matched by: one of a type OSV-Scanner matches, with a version. */
+/** The purl a component can be matched by: one OSV-Scanner or the Node.js runtime matcher covers. */
 function matchable(purl: string | null): boolean {
-  const parts = purl === null ? null : PURL.exec(purl)?.groups
+  if (purl === null) {
+    return false
+  }
+  if (nodeRuntimeVersion(purl) !== null) {
+    return true
+  }
+  const parts = PURL.exec(purl)?.groups
   const path = parts?.['path'] ?? ''
   const at = path.lastIndexOf('@')
   return (

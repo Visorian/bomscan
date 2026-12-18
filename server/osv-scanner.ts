@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
 import { array, fields, parse, string } from '../shared/json.ts'
+import type { NodeAdvisorySource } from './node-advisories.ts'
 import { ProcessError, runProcess } from './run-process.ts'
 
 /**
@@ -54,6 +55,12 @@ interface OsvScanner {
    * instead of api.osv.dev, for runs that must get the same advisories each time, such as tests.
    */
   readonly advisoryDatabase?: string
+  /**
+   * Node.js core advisories to match `pkg:generic/node@<version>` components against instead of
+   * the live feeds. When `advisoryDatabase` is set without `nodeAdvisories`, matching stays
+   * offline and uses an empty Node.js advisory list.
+   */
+  readonly nodeAdvisories?: NodeAdvisorySource
 }
 
 /** A file to match, at its path below the scan directory. */

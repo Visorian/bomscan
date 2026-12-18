@@ -8,8 +8,8 @@ import { compareVersions as compareSemver } from './version-range.ts'
 
 const numbers = new Intl.Collator('en', { numeric: true })
 const LEADING_V = /^v/u
-// OSV ecosystems whose versions follow SemVer, so version-range.ts orders them.
-const SEMVER_ECOSYSTEMS: ReadonlySet<string> = new Set(['npm', 'Go', 'crates.io'])
+// Ecosystems whose versions follow SemVer, so version-range.ts orders them.
+const SEMVER_ECOSYSTEMS: ReadonlySet<string> = new Set(['npm', 'Go', 'crates.io', 'Node.js'])
 
 /** The first version OSV lists as fixed after the affected one, or why there is none or it's unknown. */
 type FixedIn =

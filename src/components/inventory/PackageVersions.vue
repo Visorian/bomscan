@@ -1,12 +1,9 @@
 <script setup lang="ts" vapor>
 import type { VersionAdvisories } from '../../../server/inventory.ts'
+import { advisoryUrl } from '../../../shared/osv-findings.ts'
 
 const { versions } = defineProps<{ readonly versions: readonly VersionAdvisories[] }>()
 const shown = 2
-
-function advisoryUrl(id: string): string {
-  return `https://osv.dev/vulnerability/${encodeURIComponent(id)}`
-}
 </script>
 
 <template>
