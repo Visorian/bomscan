@@ -15,9 +15,11 @@ import (
 
 // SourceHints contains external images and unambiguous source targets from a Dockerfile.
 type SourceHints struct {
-	Images  []string `json:"images"`
-	GoEntry string   `json:"goEntry"`
-	JSEntry string   `json:"jsEntry"`
+	Images  []string       `json:"images"`
+	GoEntry string         `json:"goEntry"`
+	JSEntry string         `json:"jsEntry"`
+	Script  string         `json:"script,omitempty"`
+	Runtime *SourceRuntime `json:"runtime,omitempty"`
 }
 
 // InspectSource extracts build hints without executing shell commands or requiring
@@ -53,12 +55,14 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 	images := []string{}
 	aliases := map[string]bool{}
 	seen := map[string]bool{}
-	goEntries, jsEntries := entries{}, entries{}
-	for _, stage := range stages {
+	goEntries, jsEntries, scripts := entries{}, entries{}, entries{}
+	goBuilds := 0
+	for i, stage := range stages {
 		base, _, err := lex.ProcessWord(stage.BaseName, env)
 		if err != nil {
 			return nil, err
 		}
+		stages[i].BaseName = base
 		if base != "scratch" && !aliases[strings.ToLower(base)] && !seen[base] {
 			if _, err := name.ParseReference(base); err != nil {
 				return nil, fmt.Errorf("invalid Dockerfile base %q: %w", stage.BaseName, err)
@@ -73,19 +77,28 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 			aliases[stage.Name] = true
 		}
 		for _, cmd := range stage.Commands {
-			argv := literalCommand(cmd)
-			if len(argv) >= 2 && argv[0] == "go" && argv[1] == "build" {
-				goEntries[goEntry(argv[2:])] = true
-			}
-			if len(argv) > 0 && (argv[0] == "npx" || argv[0] == "bunx") {
-				argv = argv[1:]
-			}
-			if len(argv) > 0 && (argv[0] == "esbuild" || argv[0] == "./node_modules/.bin/esbuild") {
-				jsEntries[jsEntry(argv[1:])] = true
+			for _, argv := range buildCommands(cmd) {
+				if entry, _, ok := goBuild(argv); ok {
+					goEntries[entry] = true
+					goBuilds++
+				}
+				if script := buildScript(argv); script != "" {
+					scripts[script] = true
+				}
+				if len(argv) > 0 && (argv[0] == "npx" || argv[0] == "bunx") {
+					argv = argv[1:]
+				}
+				if len(argv) > 0 && (argv[0] == "esbuild" || argv[0] == "./node_modules/.bin/esbuild") {
+					jsEntries[jsEntry(argv[1:])] = true
+				}
 			}
 		}
 	}
-	return &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only()}, nil
+	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
+	if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
+		hints.Runtime = sourceRuntime(stages, goBuilds == 0)
+	}
+	return hints, nil
 }
 
 // A second candidate, including a build whose target is unclear, rules out auto-selection.
@@ -107,59 +120,99 @@ var (
 	declaration = regexp.MustCompile(`\.d\.[cm]?ts$`)
 )
 
-// Only simple commands with fixed arguments have a known invocation.
-// Use the JSON argument vector directly. Shell forms may have an environment prefix.
-func literalCommand(cmd instructions.Command) []string {
+// Inspect only plain invocations or && chains. Keep variable references literal:
+// a quoted linker flag can mention a version, but dynamic paths never match.
+func buildCommands(cmd instructions.Command) [][]string {
 	run, ok := cmd.(*instructions.RunCommand)
 	if !ok || len(run.Files) > 0 {
 		return nil
 	}
 	if !run.PrependShell {
-		return run.CmdLine
+		return [][]string{run.CmdLine}
 	}
 	line := strings.Join(run.CmdLine, " ")
-	if strings.ContainsAny(line, "$`;&|<>()\n") {
+	if strings.ContainsAny(line, "`;|()#\\<\n") {
 		return nil
 	}
-	argv, err := shell.NewLex('\\').ProcessWords(line, nil)
-	if err != nil {
-		return nil
+	lex := shell.NewLex('\\')
+	lex.SkipUnsetEnv = true
+	var commands [][]string
+	for part := range strings.SplitSeq(line, "&&") {
+		if strings.Contains(part, "&") {
+			return nil
+		}
+		argv, err := lex.ProcessWords(part, shell.EnvsFromSlice(nil))
+		if err != nil {
+			return nil
+		}
+		for len(argv) > 0 && assignment.MatchString(argv[0]) {
+			argv = argv[1:]
+		}
+		if len(argv) == 0 || argv[0] == "cd" || argv[0] == "pushd" || argv[0] == "popd" {
+			return nil
+		}
+		commands = append(commands, argv)
 	}
-	for len(argv) > 0 && assignment.MatchString(argv[0]) {
-		argv = argv[1:]
-	}
-	return argv
+	return commands
 }
 
-func goEntry(args []string) string {
+var scriptName = regexp.MustCompile(`^(build|package|bundle|compile|assemble)(:[a-zA-Z0-9_.-]+)*$`)
+
+func buildScript(argv []string) string {
+	if len(argv) < 2 {
+		return ""
+	}
+	switch argv[0] {
+	case "npm", "pnpm", "yarn", "bun":
+		if len(argv) == 3 && argv[1] == "run" && scriptName.MatchString(argv[2]) {
+			return argv[2]
+		}
+		if len(argv) == 2 && (argv[0] == "pnpm" || argv[0] == "yarn") && scriptName.MatchString(argv[1]) {
+			return argv[1]
+		}
+	}
+	return ""
+}
+
+func goBuild(argv []string) (entry, output string, recognized bool) {
+	if len(argv) < 2 || argv[0] != "go" || argv[1] != "build" {
+		return "", "", false
+	}
+	args := argv[2:]
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
-		flag, _, inline := strings.Cut(args[0], "=")
+		flag, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
 		switch flag {
 		case "-a", "-v", "-x", "-race", "-trimpath", "-buildvcs":
 		case "-o", "-p", "-tags", "-ldflags", "-gcflags", "-asmflags", "-mod", "-installsuffix":
 			if !inline {
 				if len(args) == 0 {
-					return ""
+					return "", "", true
 				}
-				args = args[1:]
+				value, args = args[0], args[1:]
+			}
+			if flag == "-o" {
+				if output != "" {
+					return "", "", true
+				}
+				output = value
 			}
 		default:
-			return ""
+			return "", "", true
 		}
 	}
 	if len(args) == 0 {
-		return "."
+		return ".", output, true
 	}
 	arg := args[0]
 	path := strings.TrimPrefix(arg, "./")
 	if len(args) != 1 || !sourcePath.MatchString(path) || !fs.ValidPath(path) || strings.Contains(path, "...") {
-		return ""
+		return "", "", true
 	}
 	if arg == "." || strings.HasPrefix(arg, "./") || strings.HasSuffix(arg, ".go") {
-		return arg
+		return arg, output, true
 	}
-	return ""
+	return "", "", true
 }
 
 func jsEntry(args []string) string {
