@@ -4,6 +4,8 @@ import { sha256 } from './inputs.ts'
 
 const hostname = /^(?:[a-z\d-]+\.)+[a-z]{2,}$/u
 const local = /\.(?:localhost|local|internal|lan|home|arpa|onion)$/u
+const fontStylesheet =
+  /^https:\/\/fonts\.googleapis\.com\/css2\?family=[\w+.:,@;-]+&display=(?:auto|block|swap|fallback|optional)$/u
 const limit = 192 * 1024 ** 2
 
 // Only this worker constructs the request. The guest supplies a URL, never
@@ -18,13 +20,15 @@ function publicURL(value: string) {
     url.username ||
     url.password ||
     url.port ||
-    url.href.includes('?') ||
+    (url.href.includes('?') && !fontStylesheet.test(url.href)) ||
     url.href.includes('#') ||
     !hostname.test(url.hostname) ||
     local.test(url.hostname) ||
     (typeof location !== 'undefined' && url.origin === location.origin)
   ) {
-    throw new Error('Expected a public HTTPS file URL without credentials, query or fragment.')
+    throw new Error(
+      'Expected a public HTTPS file URL without credentials, unsupported queries or fragments.',
+    )
   }
   return url.href
 }

@@ -93,7 +93,9 @@ When a script requests a file with a plain HTTPS GET through `fetch` or `https.g
 
 The tab asks once per distinct URL in each build. It shares the same read-only file across repeat requests and remembers denials until the build ends. It logs the SHA-256 digest of each download. These files can change between builds. Source files, locked dependencies and compiler tools still follow their usual verification steps.
 
-The tab requires Chrome's public address check and a cross-origin server that allows browser reads. It sends no cookies, credentials, referrer or script headers. It rejects IP literals, custom ports, query strings, fragments and redirects. A build can request up to 32 distinct URLs and download up to 192 MiB this way.
+The tab requires Chrome's public address check and a cross-origin server that allows browser reads. It sends no cookies, credentials, referrer or script headers. It rejects IP literals, custom ports, fragments and redirects. It accepts query strings only for the `family` and `display` parameters of the Google Fonts CSS2 endpoint. A build can request up to 32 distinct URLs and download up to 192 MiB this way.
+
+For `next build`, the guest uses the project's Next.js package to resolve static `next/font/google` calls. The tab asks separately for each stylesheet and each WOFF2 file. The guest embeds the approved fonts in the CSS and passes it to Turbopack through `NEXT_FONT_GOOGLE_MOCKED_RESPONSES`. This changes how the app packages and preloads fonts. It relies on internal Next.js modules and can fail with other versions, dynamically generated declarations or incompatible stylesheet formats.
 
 ### Build outputs
 

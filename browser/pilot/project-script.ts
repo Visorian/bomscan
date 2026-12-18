@@ -5,6 +5,7 @@ import { fields, optional, parse } from '../../shared/json.ts'
 import { buildFiles, preload } from './build-files.ts'
 import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
+import { stageFonts } from './next-fonts.ts'
 import { npmInstall } from './npm-install.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
@@ -317,7 +318,8 @@ export async function projectBuild(
     source.writeLink('node_modules', '/tmp/node_modules')
   }
   const inputs = await archives(files, log)
-  inputs.writeFile('build-files.mjs', preload)
+  const fonts = stageFonts(inputs, baseline)
+  inputs.writeFile('build-files.mjs', preload + (fonts?.preload ?? ''))
   const file = buildFiles(inputs, approve, log)
   const vm = await createKernel({
     commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
@@ -344,6 +346,7 @@ export async function projectBuild(
       cwd: project,
       env: {
         NO_COLOR: '1',
+        ...fonts?.environment,
         ...settings.environment,
         BUN_OPTIONS: '--preload=/archives/build-files.mjs',
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
