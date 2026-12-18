@@ -6,9 +6,9 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { fields, parse } from '../../shared/json.ts'
-import { engineVersion } from '../../tools/engine-version.ts'
 import { prepareDriver } from './go-driver.ts'
 import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
+import { buildScanner, wasm } from './pilot-wasm.ts'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 const repository = join(browser, '..')
@@ -30,23 +30,6 @@ async function bundle(name: string): Promise<void> {
   }
 }
 
-function wasm(name: string, pkg: string, flags = ''): void {
-  execFileSync(
-    'go',
-    [
-      'build',
-      '-trimpath',
-      '-buildvcs=false',
-      '-ldflags',
-      `-s -w ${flags}`,
-      '-o',
-      join(out, `${name}.wasm`),
-      pkg,
-    ],
-    { cwd, env: { ...process.env, GOOS: 'js', GOARCH: 'wasm', CGO_ENABLED: '0' } },
-  )
-}
-
 const kernel = await readFile(join(sdk, 'dist/unkernel.wasm'))
 const pins = fields(parse(await readFile(join(repository, 'engine-vm/pins.json'), 'utf8')))
 if (createHash('sha256').update(kernel).digest('hex') !== pins.get('kernelSha256')) {
@@ -56,9 +39,9 @@ await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'licenses/unkernel'), { recursive: true })
 const root = execFileSync('go', ['env', 'GOROOT'], { cwd, encoding: 'utf8' }).trim()
 for (const tool of ['asm', 'compile', 'pack', 'link']) {
-  wasm(tool, `cmd/${tool}`)
+  wasm(out, tool, `cmd/${tool}`)
 }
-wasm('pilot', './cmd/bomscan-pilot', `-X main.version=${engineVersion(repository)}`)
+buildScanner(out)
 // The shared notices cover both browser catalogers and the pilot’s Dockerfile parser.
 async function notices(): Promise<void> {
   const format = '{{with .Module}}{{if not .Main}}{{.Path}}\t{{.Dir}}{{end}}{{end}}'

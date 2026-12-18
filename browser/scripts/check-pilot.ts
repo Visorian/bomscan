@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSy
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { engineVersion } from '../../tools/engine-version.ts'
+import { buildScanner } from './pilot-wasm.ts'
 
 declare class Go {
   readonly importObject: WebAssembly.Imports
@@ -13,11 +13,19 @@ declare class Go {
 }
 
 const repo = fileURLToPath(new URL('../..', import.meta.url))
-const dist = join(repo, 'browser/dist/pilot')
-await import(join(dist, 'wasm_exec.js'))
-const module = await WebAssembly.compile(readFileSync(join(dist, 'pilot.wasm')))
+const cli = join(repo, 'engine/bin/bomscan-engine')
+const goroot = execFileSync('go', ['env', 'GOROOT'], {
+  cwd: join(repo, 'engine'),
+  encoding: 'utf8',
+}).trim()
+await import(join(goroot, 'lib/wasm/wasm_exec.js'))
 
-async function scan(operation: string, artifact: string, buildInput: Uint8Array) {
+async function scan(
+  module: WebAssembly.Module,
+  operation: string,
+  artifact: string,
+  buildInput: Uint8Array,
+) {
   const go = new Go()
   let result = ''
   Object.assign(globalThis, {
@@ -36,8 +44,7 @@ async function scan(operation: string, artifact: string, buildInput: Uint8Array)
 }
 
 const temp = mkdtempSync('/tmp/bomscan-parity-test.')
-const cli = join(temp, 'bomscan-engine')
-async function check(operation: 'tar' | 'executable') {
+async function check(module: WebAssembly.Module, operation: 'tar' | 'executable') {
   const context = join(temp, operation)
   const root = join(context, 'root')
   mkdirSync(root, { recursive: true })
@@ -62,29 +69,17 @@ async function check(operation: 'tar' | 'executable') {
   const out = join(temp, `${operation}-out`)
   execFileSync(cli, ['build', '--cache', join(temp, 'cache'), '--output', out, context])
   const expected = readFileSync(join(out, 'sbom.cdx.json'), 'utf8')
-  const actual = await scan(operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
+  const actual = await scan(module, operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
   assert.ok(expected.includes(operation === 'tar' ? 'pkg:npm/demo@1.2.3' : 'pkg:golang/'))
   assert.equal(actual, expected)
   process.stdout.write(`Matched the native CycloneDX document for ${operation}.\n`)
 }
 
 try {
-  execFileSync(
-    'go',
-    [
-      'build',
-      '-trimpath',
-      '-buildvcs=false',
-      '-ldflags',
-      `-s -w -X main.version=${engineVersion(repo)}`,
-      '-o',
-      cli,
-      './cmd/bomscan-engine',
-    ],
-    { cwd: join(repo, 'engine'), env: { ...process.env, CGO_ENABLED: '0' } },
-  )
-  await check('tar')
-  await check('executable')
+  buildScanner(temp)
+  const module = await WebAssembly.compile(readFileSync(join(temp, 'pilot.wasm')))
+  await check(module, 'tar')
+  await check(module, 'executable')
 } finally {
   execFileSync('chmod', ['-R', 'u+rwX', temp])
   rmSync(temp, { recursive: true, force: true })
