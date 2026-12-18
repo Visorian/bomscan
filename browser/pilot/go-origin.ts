@@ -163,9 +163,11 @@ async function gitlab(repo: string, hash: string): Promise<Source[]> {
   }
   let cursor: string | null = null
   do {
+    // Each page feeds a blob size query. GitLab charged 212 for 100 paths
+    // against the anonymous limit of 200. A 90-path query fits that budget.
     // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor with each page.
     const result = await query(
-      `tree(ref:"${hash}",recursive:true){blobs(first:100,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+      `tree(ref:"${hash}",recursive:true){blobs(first:90,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
       true,
     )
     const page = fields(fields(result.get('tree')).get('blobs'))

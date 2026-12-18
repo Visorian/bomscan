@@ -2,6 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
+import { fields, parse, string } from '../../shared/json.ts'
 import { readOrigin } from '../pilot/go-origin.ts'
 
 const commit = 'a'.repeat(40)
@@ -59,6 +60,46 @@ test('reads only the selected module and inherits the repository license', async
     assert.deepEqual(result.map(([name]) => name).toSorted(), ['LICENSE', 'foo bar.go'])
     const base = `https://raw.githubusercontent.com/example/lib/${commit}`
     assert.deepEqual(files.toSorted(), [`${base}/LICENSE`, `${base}/demo/foo%20bar.go`])
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+const treePage = /blobs\(first:(\d+),after:(null|"next")\)/u
+const blobPath = /"(\d+\.go)"/gu
+
+test('paginates GitLab modules within the anonymous blob query budget', async () => {
+  const original = globalThis.fetch
+  const paths = Array.from({ length: 101 }, (_, i) => `${String(i)}.go`)
+  let offset = 0
+  globalThis.fetch = async (_, init) => {
+    assert.ok(typeof init?.body === 'string')
+    const query = string(fields(parse(init.body)).get('query'))
+    const page = treePage.exec(query)
+    if (page) {
+      assert.equal(page[2], offset ? '"next"' : 'null')
+      const selected = paths.slice(offset, offset + Number(page[1]))
+      offset += selected.length
+      const pageInfo = { hasNextPage: offset < paths.length, endCursor: 'next' }
+      const nodes = selected.map((path) => ({ path, type: 'blob', mode: '100644', sha }))
+      return Response.json({
+        data: { project: { repository: { tree: { blobs: { nodes, pageInfo } } } } },
+      })
+    }
+    const selected = Array.from(query.matchAll(blobPath), (match) => match[1])
+    if (selected.length >= 100) {
+      return Response.json({ errors: [{ message: 'GitLab query exceeds max complexity of 200' }] })
+    }
+    const nodes = selected.map((path) => ({
+      path,
+      size: String(content.length),
+      base64EncodedBlob: btoa(content),
+    }))
+    return Response.json({ data: { project: { repository: { blobs: { nodes } } } } })
+  }
+  try {
+    const entries = await readOrigin('https://gitlab.com/example/module', commit, '', () => {})
+    assert.deepEqual(entries.map(([name]) => name).toSorted(), paths.toSorted())
   } finally {
     globalThis.fetch = original
   }
