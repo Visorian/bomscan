@@ -5,13 +5,11 @@ package main
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
 	"syscall/js"
 
-	"github.com/Visorian/bomscan/engine/internal/catalog"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 )
 
@@ -62,14 +60,5 @@ func process(operation, name string, data []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("unknown pilot operation %q", operation)
 	}
-	summary, err := catalog.ScanLayerTar(context.Background(), bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	return catalog.Compose([]*catalog.LayerSummary{summary}, catalog.ComposeOptions{
-		SourceName:        name,
-		SourceType:        "file",
-		ToolVersion:       version,
-		FailOnUnsupported: true,
-	})
+	return scanArtifact(data)
 }
