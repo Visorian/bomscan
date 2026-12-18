@@ -102,6 +102,8 @@ export async function runtimeNotices(licenses: string): Promise<string> {
 
 The pilot downloads [Bun 1.4.2](https://github.com/oven-sh/bun/tree/bun-v1.4.2) from npm as @oven/bun-linux-aarch64-musl. Bun uses the MIT license. Its [license notices](bun.md) cover the bundled libraries and explain how to relink JavaScriptCore.
 
+For projects that request pnpm, the pilot downloads the project's exact [pnpm](https://github.com/pnpm/pnpm) release from npm as @pnpm/exe.linux-arm64-musl. The npm registry lists the MIT license for this executable.
+
 The pilot includes three unmodified AArch64 libraries from Alpine Linux 3.25.
 
 - The musl loader and C library come from musl 1.2.6-r7. See the [MIT license and credits](musl.txt), [source archive](${sources}/musl-1.2.6.tar.gz) and [Alpine build script and patches](https://github.com/alpinelinux/aports/tree/68e3a21a1aa6cc7d2b493f6dcf2e3489d85bccac/main/musl).
