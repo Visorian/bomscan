@@ -37,7 +37,9 @@ const links = element('footer')
 function busy(active: boolean): void {
   button.textContent = active ? 'Cancel' : 'Build and scan'
   button.dataset['busy'] = String(active)
-  for (const input of document.querySelectorAll('input')) {
+  for (const input of document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+    'input, select',
+  )) {
     input.disabled = active
   }
 }
@@ -60,11 +62,24 @@ function build(request: BuildRequest): () => void {
   const timer = globalThis.setInterval(tick, 250)
   const lifecycle = new AbortController()
   const worker = new Worker('run.js', { type: 'module' })
+  const deadline =
+    request.scripts === 'run'
+      ? undefined
+      : globalThis.setTimeout(
+          () => {
+            append(
+              'Reached the ten-minute limit. Choose a smaller project directory or a specific entry point.',
+            )
+            finish('cancelled', 'Time limit reached')
+          },
+          10 * 60 * 1000,
+        )
   function finish(state: 'done' | 'error' | 'cancelled', message: string): void {
     worker.terminate()
     lifecycle.abort()
     dialog?.close('deny')
     globalThis.clearInterval(timer)
+    globalThis.clearTimeout(deadline)
     tick()
     panel.dataset['state'] = state
     status.textContent = message
@@ -143,11 +158,12 @@ form.addEventListener('submit', (event) => {
     const value = values.get(field)
     return typeof value === 'string' ? value.trim() : ''
   }
+  const scripts = read('scripts')
   cancel = build({
     repository: read('repository'),
     ref: read('ref'),
     directory: read('directory'),
     entry: read('entry'),
-    skipScripts: values.has('skipScripts'),
+    scripts: scripts === 'run' || scripts === 'skip' ? scripts : 'auto',
   })
 })

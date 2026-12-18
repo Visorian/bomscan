@@ -7,7 +7,7 @@ export interface BuildRequest {
   ref: string
   directory: string
   entry: string
-  skipScripts?: boolean
+  scripts?: 'auto' | 'run' | 'skip'
 }
 
 const HASH = /^[\da-f]{40}$/u

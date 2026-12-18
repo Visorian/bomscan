@@ -21,7 +21,7 @@ async function bundle(name: string): Promise<void> {
     entrypoints: [join(browser, 'pilot', `${name}.ts`)],
     outdir: out,
     target: 'browser',
-    external: ['*/pnpm-install.js'],
+    external: ['*/pnpm-install.js', '*/source-inventory.js'],
     naming: `${name}.js`,
     format: name === 'go-worker' ? 'iife' : 'esm',
     minify: true,
@@ -82,7 +82,7 @@ async function notices(): Promise<void> {
 await Promise.all([
   prepareDriver(out, root),
   prepareLibraries(out),
-  ...['main', 'run', 'go-worker', 'pnpm-install'].map(async (name) => {
+  ...['main', 'run', 'go-worker', 'pnpm-install', 'source-inventory'].map(async (name) => {
     await bundle(name)
   }),
   ...['index.html', 'pilot.css'].map(async (file) => {

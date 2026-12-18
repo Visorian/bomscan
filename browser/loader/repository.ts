@@ -432,4 +432,4 @@ async function checkRepository(
   }
 }
 
-export { checkRepository, githubSbom }
+export { checkRepository, extract as extractLockfile, githubSbom }

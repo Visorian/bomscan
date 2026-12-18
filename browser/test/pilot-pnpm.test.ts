@@ -46,7 +46,12 @@ function project() {
   return source
 }
 
-async function install(source: MemoryFs, lock: unknown, tarballs: Map<string, Uint8Array>) {
+async function install(
+  source: MemoryFs,
+  lock: unknown,
+  tarballs: Map<string, Uint8Array>,
+  bundleRoot?: string,
+) {
   const original = globalThis.fetch
   const requests: string[] = []
   try {
@@ -57,7 +62,7 @@ async function install(source: MemoryFs, lock: unknown, tarballs: Map<string, Ui
       assert.ok(bytes, `Unexpected request for ${url}`)
       return new Response(bytes.slice())
     }
-    await pnpmInstall(lock, source, () => {})
+    await pnpmInstall(lock, source, () => {}, bundleRoot)
     return requests
   } finally {
     globalThis.fetch = original
@@ -66,6 +71,22 @@ async function install(source: MemoryFs, lock: unknown, tarballs: Map<string, Ui
 
 const local = (path: string) => path.slice('/tmp/project/'.length)
 const pluginURL = 'https://registry.npmjs.org/plugin/-/plugin-1.0.0.tgz'
+test('resolves versioned bundle dependencies inside the compiler mount without executable links', async () => {
+  const source = project()
+  const plugin = archive('plugin')
+  const root = '/tmp/project/source'
+  const lock = {
+    lockfileVersion: '9.0',
+    importers: { '.': { dependencies: { plugin: { version: '1.0.0' } } } },
+    packages: { 'plugin@1.0.0': { resolution: resolution(plugin) } },
+    snapshots: { 'plugin@1.0.0': {} },
+  }
+  await install(source, lock, new Map([[pluginURL, plugin]]), root)
+  const target = source.readlink('node_modules/plugin')
+  assert.ok(target.startsWith(`${root}/node_modules/.bun/plugin@1.0.0+`))
+  assert.equal(source.readText(`${target.slice(root.length + 1)}/bin/tool.js`), 'script')
+  assert.equal(source.exists('node_modules/.bin/plugin'), false)
+})
 test('isolates peers, preserves aliases and cycles, and installs only reachable musl packages', async () => {
   const source = project()
   source.writeFile('packages/app/package.json', '{}')
