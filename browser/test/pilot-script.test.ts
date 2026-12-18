@@ -42,14 +42,14 @@ test('exports regular output files and keeps the original Go module and sources'
   src.writeFile('static/index.html', 'new')
   src.writeFile('static/assets/styles.css', 'body{}')
   src.writeFile('static/main.js', 'console.log(42)')
-  const go = generatedFiles(src, inputs, true)
+  const go = generatedFiles(src, inputs, true).files
   assert.deepEqual([...go.keys()].toSorted(), [
     'static/assets/styles.css',
     'static/index.html',
     'static/main.js',
   ])
   assert.equal(new TextDecoder().decode(go.get('static/main.js')), 'console.log(42)')
-  const js = generatedFiles(src, inputs, false)
+  const js = generatedFiles(src, inputs, false).files
   assert.ok(js.has('added.go'))
   assert.equal(js.has('dist/guest'), false)
   assert.equal(js.has('readme.md'), false)
@@ -102,7 +102,7 @@ test('applies local Dockerfile copies and defaults only when the project script 
   assert.equal(files.has('src/config.ts'), false)
   assert.throws(() => generatedFiles(staged, baseline, false), empty)
   staged.writeFile('src/config.ts', 'generated')
-  assert.deepEqual([...generatedFiles(staged, baseline, false).keys()], ['src/config.ts'])
+  assert.deepEqual([...generatedFiles(staged, baseline, false).files.keys()], ['src/config.ts'])
 })
 
 test('exports generated deployment trees only below paths copied from the build stage', () => {
@@ -125,7 +125,7 @@ test('exports generated deployment trees only below paths copied from the build 
   source.writeFile('src/node_modules/tool/package.json', 'workspace install')
   source.writeFile('node_modules/.cache/tool.js', 'cache')
   source.writeLink('.site/server/link', '/bin/bun')
-  const output = generatedFiles(source, files, false, target.outputs)
+  const output = generatedFiles(source, files, false, target.outputs).files
   assert.deepEqual([...output.keys()].toSorted(), [
     '.site/server/.output/app.js',
     '.site/server/node_modules/.pnpm/lib/package.json',
@@ -134,7 +134,7 @@ test('exports generated deployment trees only below paths copied from the build 
     'dist/main.js',
   ])
   assert.deepEqual(
-    [...generatedFiles(source, files, true, target.outputs).keys()],
+    [...generatedFiles(source, files, true, target.outputs).files.keys()],
     ['dist/main.js'],
   )
   assert.deepEqual(
@@ -144,8 +144,30 @@ test('exports generated deployment trees only below paths copied from the build 
         files,
         false,
         targetFor(files, 'src/index.ts', recipe).outputs,
-      ).keys(),
+      ).files.keys(),
     ],
     ['dist/main.js'],
   )
+})
+
+test('keeps relative links to exported files and directories within a new deployment tree', () => {
+  const src = new MemoryFs()
+  src.writeFile('.out/server/store/example/package.json', '{"name":"example","version":"1.0.0"}')
+  src.writeFile('.out/assets/index.css', 'css')
+  src.writeLink('.out/server/node_modules/example', '../store/example')
+  src.writeLink('.out/server/manifest', './store/example/package.json')
+  src.writeLink('.out/server/absolute', '/tmp/project/.out/server/store/example')
+  src.writeLink('.out/server/escape', '../../.out/server/store/example')
+  src.writeLink('.out/server/missing', 'store/absent')
+  src.writeLink('.out/server/other', '../assets/index.css')
+  src.writeLink('.out/server/through', 'node_modules/example/package.json')
+  src.writeLink('.out/server/indirect', 'absolute/../example')
+  src.writeLink('.out/server/loop', '.')
+  src.writeLink('.out/server/store/self', '../store')
+  src.writeLink('.out/server/chain', 'manifest')
+  const result = generatedFiles(src, new Map(), false, ['.out/server', '.out/assets'])
+  assert.deepEqual(result.links.toSorted(), [
+    '.out/server/manifest',
+    '.out/server/node_modules/example',
+  ])
 })

@@ -107,15 +107,46 @@ const UNSAFE = /[\p{Cc}\\]/u
 const PRIVATE_PATH = /(?:^|\/)(?:\.|node_modules(?:\/|$))/u
 const GO_INPUT = /(?:^|\/)(?:go\.(?:mod|sum|work)|vendor\/)|\.(?:go|syso|s|h)$/iu
 
-// Read only regular generated files. Guest links must never be resolved on
-// the host, and a frontend build must not rewrite Go's package graph.
+// Traced packages can use relative directory links. Only accept leading
+// parent steps inside the deployment tree, never a path through another link.
+function deploymentTarget(
+  path: string,
+  value: string,
+  trees: readonly string[],
+): string | undefined {
+  const root = trees.find((tree) => path.startsWith(`${tree}/`))
+  if (root === undefined || UNSAFE.test(value) || value.startsWith('/')) {
+    return undefined
+  }
+  const dir = path
+    .slice(root.length + 1)
+    .split('/')
+    .slice(0, -1)
+  let descending = false
+  for (const part of value.split('/')) {
+    if (part === '..') {
+      if (descending || dir.pop() === undefined) {
+        return undefined
+      }
+    } else if (part && part !== '.') {
+      descending = true
+      dir.push(part)
+    }
+  }
+  const target = `${root}/${dir.join('/')}`
+  return descending && !path.startsWith(`${target}/`) ? target : undefined
+}
+
+// Never follow a guest symlink. A frontend build must not rewrite Go's
+// package graph or introduce symlinks into the Go compiler inputs.
 export function generatedFiles(
   source: MemoryFs,
   files: Files,
   go: boolean,
   outputs: readonly string[] = [],
-): Map<string, Uint8Array> {
+): { files: Map<string, Uint8Array>; links: string[] } {
   const output = new Map<string, Uint8Array>()
+  const candidates = new Map<string, string>()
   // A new deployment directory may contain its own hidden files and bundled
   // dependencies. Never widen the export for an existing workspace or Go.
   const inputs = !go && outputs.length > 0 ? [...files.keys()] : []
@@ -146,6 +177,11 @@ export function generatedFiles(
       }
       if (type === 'dir') {
         dirs.push(`${path}/`)
+      } else if (type === 'symlink' && trees.length > 0) {
+        const target = deploymentTarget(path, source.readlink(path), trees)
+        if (target !== undefined) {
+          candidates.set(path, target)
+        }
       } else if (type === 'file' && !(go && GO_INPUT.test(path))) {
         const bytes = source.readFile(path)
         const before = files.get(path)
@@ -153,23 +189,41 @@ export function generatedFiles(
           continue
         }
         size += bytes.length
-        if (size > MAX_BYTES || output.size >= 10000) {
-          throw new Error('Build output exceeds 192 MiB or 10,000 files.')
-        }
         output.set(path, bytes)
+      }
+      if (size > MAX_BYTES || output.size + candidates.size > 10000) {
+        throw new Error('Build output exceeds 192 MiB or 10,000 files.')
       }
     }
   }
   if (output.size === 0) {
     throw new Error('The build script did not create any exportable files.')
   }
-  return output
+  // Only actual files and their implicit parent directories exist in the
+  // archive. Links to other links or to omitted paths cannot qualify.
+  const links: string[] = []
+  if (candidates.size > 0) {
+    const targets = new Set<string>()
+    for (const path of output.keys()) {
+      let part = path
+      while (part && !targets.has(part)) {
+        targets.add(part)
+        part = part.slice(0, Math.max(0, part.lastIndexOf('/')))
+      }
+    }
+    for (const [path, target] of candidates) {
+      if (targets.has(target)) {
+        links.push(path)
+      }
+    }
+  }
+  return { files: output, links }
 }
 
-async function pack(vm: KernelHandle, outputs: Files) {
+async function pack(vm: KernelHandle, outputs: readonly string[]) {
   const archive = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
     cwd: project,
-    input: [...outputs.keys()].map((path) => `./${path}\n`).join(''),
+    input: outputs.map((path) => `./${path}\n`).join(''),
     encoding: 'buffer',
     maxBuffer: MAX_BYTES,
   })
@@ -328,11 +382,14 @@ export async function projectBuild(
     if (status.type !== 'exit' || status.code !== 0) {
       throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
-    const outputs = generatedFiles(source, baseline, go, settings.outputs)
+    const { files: outputs, links } = generatedFiles(source, baseline, go, settings.outputs)
     log(
       `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} including ${[...outputs.keys()].slice(0, 4).join(', ')}`,
     )
-    return go ? outputs : await pack(vm, outputs)
+    if (links.length > 0) {
+      log(`Preserving ${String(links.length)} relative links inside generated outputs`)
+    }
+    return go ? outputs : await pack(vm, [...outputs.keys(), ...links])
   } finally {
     await vm.stop()
   }
