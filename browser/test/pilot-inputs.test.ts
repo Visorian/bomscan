@@ -33,7 +33,13 @@ test('a moving branch resolves once and every selected file uses the resulting c
     Response.json({
       truncated: false,
       tree: [
-        { path: 'tools/main code.go', type: 'blob', size: source.length, sha: blob },
+        {
+          path: 'tools/main code.go',
+          type: 'blob',
+          mode: '100755',
+          size: source.length,
+          sha: blob,
+        },
         { path: 'tools2/skip.go', type: 'blob' },
       ],
     }),
@@ -49,6 +55,7 @@ test('a moving branch resolves once and every selected file uses the resulting c
     const project = await checkout(request, () => {})
     assert.equal(project.sha, sha)
     assert.equal(project.name, 'tools')
+    assert.deepEqual([...project.executables], ['main code.go'])
     assert.deepEqual([...project.files.keys()], ['main code.go'])
     assert.deepEqual(urls, [
       `${api}/commits/fix%2Fnext?per_page=1`,

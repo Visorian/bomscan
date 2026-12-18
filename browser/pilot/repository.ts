@@ -46,7 +46,7 @@ interface BlobEntry {
   path: string
   blob: string
   size: number
-  link: boolean
+  mode: string
 }
 
 function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[] {
@@ -70,7 +70,12 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[
     if (!Number.isSafeInteger(size) || size < 0 || total > LIMIT || list.length >= 10000) {
       throw new Error('Project exceeds the 192 MiB or 10,000 file limit. Choose a subdirectory.')
     }
-    list.push({ path, size, blob: hash(entry.get('sha')), link: entry.get('mode') === '120000' })
+    list.push({
+      path,
+      size,
+      blob: hash(entry.get('sha')),
+      mode: string(entry.get('mode') ?? '100644'),
+    })
   }
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
@@ -93,7 +98,11 @@ function linkTarget(path: string, value: Uint8Array): string {
   return parts.join('/')
 }
 
-function resolveLinks(files: Map<string, Uint8Array>, links: ReadonlyMap<string, Uint8Array>) {
+function resolveLinks(
+  files: Map<string, Uint8Array>,
+  links: ReadonlyMap<string, Uint8Array>,
+  executables: Set<string>,
+) {
   for (const path of links.keys()) {
     const chain = new Set<string>()
     let next = path
@@ -112,6 +121,9 @@ function resolveLinks(files: Map<string, Uint8Array>, links: ReadonlyMap<string,
     if (data) {
       for (const alias of chain) {
         files.set(alias, data)
+        if (executables.has(next)) {
+          executables.add(alias)
+        }
       }
     }
   }
@@ -121,7 +133,12 @@ function resolveLinks(files: Map<string, Uint8Array>, links: ReadonlyMap<string,
 export async function checkout(
   request: BuildRequest,
   log: (message: string) => void,
-): Promise<{ files: Map<string, Uint8Array>; name: string; sha: string }> {
+): Promise<{
+  files: Map<string, Uint8Array>
+  executables: Set<string>
+  name: string
+  sha: string
+}> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
     throw new Error('Enter a public GitHub repository.')
@@ -138,6 +155,7 @@ export async function checkout(
   log(`Reading ${String(list.length)} files at ${sha}`)
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
+  const executables = new Set<string>()
   const queue = list.values()
   async function fetchFiles(): Promise<void> {
     for (const item of queue) {
@@ -148,7 +166,10 @@ export async function checkout(
       const url = `https://raw.githubusercontent.com/${repo}/${sha}/${encoded}`
       // oxlint-disable-next-line no-await-in-loop -- bound parallel downloads.
       const bytes = await download({ ...item, url })
-      const target = item.link ? links : files
+      if (item.mode === '100755') {
+        executables.add(item.path)
+      }
+      const target = item.mode === '120000' ? links : files
       target.set(item.path, bytes)
       const done = files.size + links.size
       if (done % 100 === 0 || done === list.length) {
@@ -157,7 +178,7 @@ export async function checkout(
     }
   }
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
-  resolveLinks(files, links)
+  resolveLinks(files, links, executables)
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
-  return { files, name, sha }
+  return { files, executables, name, sha }
 }

@@ -7,7 +7,7 @@ import { generatedFiles, hasProjectBuild } from '../pilot/project-script.ts'
 
 const encoder = new TextEncoder()
 test('selects a project script only for an installable build', () => {
-  const manifest = { scripts: { build: 'node compile.mjs' } }
+  const manifest = { dependencies: {}, scripts: { build: 'node compile.mjs' } }
   const project = new Map([['package.json', encoder.encode(JSON.stringify(manifest))]])
   assert.ok(hasProjectBuild(project))
   project.set(
@@ -24,8 +24,13 @@ test('selects a project script only for an installable build', () => {
 const empty = /did not create/u
 test('exports regular output files and keeps the original Go module and sources', () => {
   const src = new MemoryFs()
-  const inputs = new Map([['main.go', encoder.encode('package main')]])
+  const inputs = new Map([
+    ['main.go', encoder.encode('package main')],
+    ['static/index.html', encoder.encode('old')],
+    ['readme.md', encoder.encode('unchanged')],
+  ])
   src.writeFile('main.go', 'rewritten input')
+  src.writeFile('readme.md', 'unchanged')
   src.writeLink('dist/guest', '/bin/bun')
   src.writeFile('node_modules/.cache/dep.js', 'dependency')
   src.writeFile('.cache/trace', 'log')
@@ -33,13 +38,19 @@ test('exports regular output files and keeps the original Go module and sources'
   src.writeFile('vendor/example.test/injected.js', 'vendor')
   src.writeFile('added.go', 'source')
   assert.throws(() => generatedFiles(src, inputs, true), empty)
+  src.writeFile('static/index.html', 'new')
   src.writeFile('static/assets/styles.css', 'body{}')
   src.writeFile('static/main.js', 'console.log(42)')
   const go = generatedFiles(src, inputs, true)
-  assert.deepEqual([...go.keys()].toSorted(), ['static/assets/styles.css', 'static/main.js'])
+  assert.deepEqual([...go.keys()].toSorted(), [
+    'static/assets/styles.css',
+    'static/index.html',
+    'static/main.js',
+  ])
   assert.equal(new TextDecoder().decode(go.get('static/main.js')), 'console.log(42)')
   const js = generatedFiles(src, inputs, false)
   assert.ok(js.has('added.go'))
   assert.equal(js.has('dist/guest'), false)
-  assert.equal(js.has('main.go'), false)
+  assert.equal(js.has('readme.md'), false)
+  assert.equal(new TextDecoder().decode(js.get('static/index.html')), 'new')
 })
