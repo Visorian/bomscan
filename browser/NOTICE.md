@@ -2,7 +2,7 @@
 
 The browser build serves bomscan's own code together with the third-party software below. bomscan's own code is in the [Visorian/bomscan](https://github.com/Visorian/bomscan) repository.
 
-The standalone compiler pilot uses unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The Debian image, relay and software downloaded inside the Debian guest apply only to the dashboard. The pilot fetches project inputs directly from the public Nix cache and npm.
+The standalone compiler pilot uses unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The Debian image, relay and software downloaded inside the Debian guest apply only to the dashboard. The pilot fetches project inputs from GitHub, GitLab, the public Go module mirror and npm.
 
 ## unkernel
 

@@ -1,0 +1,259 @@
+// In-memory callback interface for Go’s syscall/js filesystem. Each tool sees only its own inputs.
+export interface FileData {
+  readonly inode: number
+  entries?: Set<string>
+  data: Uint8Array
+  size: number
+}
+
+interface Handle {
+  file: FileData
+  offset: number
+}
+
+type Reply = (error: { code: string } | null, value?: unknown) => void
+const flags = {
+  O_WRONLY: 1,
+  O_RDWR: 2,
+  O_CREAT: 64,
+  O_TRUNC: 512,
+  O_APPEND: 1024,
+  O_EXCL: 128,
+  O_DIRECTORY: 65536,
+}
+
+let inode = 0
+export function file(data: Uint8Array): FileData {
+  return { inode: ++inode, data, size: data.length }
+}
+
+function stat(info: FileData | undefined, done: Reply): void {
+  if (!info) {
+    done({ code: 'ENOENT' })
+    return
+  }
+  done(null, {
+    dev: 1,
+    ino: info.inode,
+    mode: info.entries ? 0o40755 : 0o100644,
+    nlink: 1,
+    uid: 0,
+    gid: 0,
+    rdev: 0,
+    size: info.size,
+    blksize: 4096,
+    blocks: 0,
+    atimeMs: 0,
+    mtimeMs: 0,
+    ctimeMs: 0,
+    isDirectory: () => info.entries !== undefined,
+  })
+}
+
+export function mount(
+  files: Map<string, FileData>,
+  resolve: (path: string) => string,
+  log: (bytes: Uint8Array) => void,
+): void {
+  const handles = new Map<number, Handle>()
+  let descriptor = 2
+  // cmd/go discovers packages via readdir. The individual tools only open
+  // named files, so they don't need to traverse a directory tree.
+  function register(path: string, entry: FileData) {
+    files.set(path, entry)
+    if (path === '/') {
+      return
+    }
+    const slash = path.lastIndexOf('/')
+    const parent = path.slice(0, slash) || '/'
+    directory(parent).add(path.slice(slash + 1))
+  }
+  function directory(path: string): Set<string> {
+    const existing = files.get(path)?.entries
+    if (existing) {
+      return existing
+    }
+    const dir = file(new Uint8Array())
+    const entries = new Set<string>()
+    dir.entries = entries
+    register(path, dir)
+    return entries
+  }
+  function remove(path: string) {
+    files.delete(path)
+    const slash = path.lastIndexOf('/')
+    files.get(path.slice(0, slash) || '/')?.entries?.delete(path.slice(slash + 1))
+  }
+  for (const [name, entry] of files) {
+    register(name, entry)
+  }
+
+  const byName = (path: string, done: Reply): void => {
+    stat(files.get(resolve(path)), done)
+  }
+  const fs = {
+    constants: flags,
+    stat: byName,
+    lstat: byName,
+    fstat(fd: number, done: Reply) {
+      stat(handles.get(fd)?.file, done)
+    },
+    open(path: string, mode: number, _permissions: number, done: Reply) {
+      const name = resolve(path)
+      let entry = files.get(name)
+      if (entry && mode & flags.O_CREAT && mode & flags.O_EXCL) {
+        done({ code: 'EEXIST' })
+        return
+      }
+      if (mode & flags.O_TRUNC || (!entry && mode & flags.O_CREAT)) {
+        entry = file(new Uint8Array())
+        register(name, entry)
+      }
+      if (!entry) {
+        done({ code: 'ENOENT' })
+        return
+      }
+      descriptor++
+      handles.set(descriptor, { file: entry, offset: mode & flags.O_APPEND ? entry.size : 0 })
+      done(null, descriptor)
+    },
+    close(fd: number, done: Reply) {
+      handles.delete(fd)
+      done(null)
+    },
+    read(
+      fd: number,
+      buf: Uint8Array,
+      offset: number,
+      length: number,
+      pos: number | null,
+      done: Reply,
+    ) {
+      const handle = handles.get(fd)
+      if (!handle) {
+        done({ code: 'EBADF' })
+        return
+      }
+      const start = pos ?? handle.offset
+      const count = Math.max(0, Math.min(length, handle.file.size - start))
+      buf.set(handle.file.data.subarray(start, start + count), offset)
+      if (pos === null) {
+        handle.offset += count
+      }
+      done(null, count)
+    },
+    write(
+      fd: number,
+      buf: Uint8Array,
+      offset: number,
+      length: number,
+      pos: number | null,
+      done: Reply,
+    ) {
+      const bytes = buf.subarray(offset, offset + length)
+      if (fd < 3) {
+        log(bytes)
+        done(null, length)
+        return
+      }
+      const handle = handles.get(fd)
+      if (!handle) {
+        done({ code: 'EBADF' })
+        return
+      }
+      const start = pos ?? handle.offset
+      const entry = handle.file
+      if (start + length > entry.data.length) {
+        const grown = new Uint8Array(Math.max(4096, 2 * entry.data.length, start + length))
+        grown.set(entry.data)
+        entry.data = grown
+      }
+      entry.data.set(bytes, start)
+      entry.size = Math.max(entry.size, start + length)
+      if (pos === null) {
+        handle.offset += length
+      }
+      done(null, length)
+    },
+    writeSync(_fd: number, bytes: Uint8Array) {
+      log(bytes)
+      return bytes.length
+    },
+    unlink(name: string, done: Reply) {
+      remove(resolve(name))
+      done(null)
+    },
+    readdir(path: string, done: Reply) {
+      const dir = files.get(resolve(path))?.entries
+      if (dir) {
+        done(null, [...dir])
+      } else {
+        done({ code: 'ENOTDIR' })
+      }
+    },
+    mkdir(path: string, _mode: number, done: Reply) {
+      const name = resolve(path)
+      if (files.has(name)) {
+        done({ code: 'EEXIST' })
+        return
+      }
+      directory(name)
+      done(null)
+    },
+    rmdir(path: string, done: Reply) {
+      remove(resolve(path))
+      done(null)
+    },
+    rename(oldPath: string, newPath: string, done: Reply) {
+      const name = resolve(oldPath)
+      const entry = files.get(name)
+      if (!entry) {
+        done({ code: 'ENOENT' })
+        return
+      }
+      remove(name)
+      register(resolve(newPath), entry)
+      done(null)
+    },
+    ftruncate(fd: number, length: number, done: Reply) {
+      const entry = handles.get(fd)?.file
+      if (!entry) {
+        done({ code: 'EBADF' })
+        return
+      }
+      const resized = new Uint8Array(length)
+      resized.set(entry.data.subarray(0, Math.min(length, entry.size)))
+      entry.data = resized
+      entry.size = length
+      done(null)
+    },
+    utimes(_path: string, _atime: number, _mtime: number, done: Reply) {
+      done(null)
+    },
+    readlink(_path: string, done: Reply) {
+      done({ code: 'EINVAL' })
+    },
+    chmod(_name: string, _mode: number, done: Reply) {
+      done(null)
+    },
+    fchmod(_fd: number, _mode: number, done: Reply) {
+      done(null)
+    },
+    fsync(_fd: number, done: Reply) {
+      done(null)
+    },
+  }
+  Object.assign(globalThis, { fs, path: { resolve } })
+}
+
+export function resolvePath(path: string, dir = '/s'): string {
+  const parts: string[] = []
+  for (const part of (path.startsWith('/') ? path : `${dir}/${path}`).split('/')) {
+    if (part === '..') {
+      parts.pop()
+    } else if (part && part !== '.') {
+      parts.push(part)
+    }
+  }
+  return `/${parts.join('/')}`
+}

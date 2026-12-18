@@ -6,12 +6,13 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"runtime/debug"
 	"syscall/js"
 
 	"github.com/Visorian/bomscan/engine/internal/catalog"
-	"github.com/klauspost/compress/zstd"
+	"github.com/Visorian/bomscan/engine/internal/recipe"
 )
 
 var version = "dev"
@@ -34,13 +35,12 @@ func main() {
 
 func process(operation, name string, data []byte) ([]byte, error) {
 	switch operation {
-	case "decompress":
-		decoder, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(192<<20))
+	case "recipe":
+		hints, err := recipe.InspectSource(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
 		}
-		defer decoder.Close()
-		return decoder.DecodeAll(data, nil)
+		return json.Marshal(hints)
 	case "executable":
 		// The cataloger reads a tar stream. The Go artifact itself stays a
 		// standalone Linux executable, without a synthetic container config.

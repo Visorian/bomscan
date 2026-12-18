@@ -1,0 +1,145 @@
+import { fields, optional, parse, string } from '../../shared/json.ts'
+import { compareVersions, parseRange } from '../../shared/version-range.ts'
+
+export type Manifest = ReadonlyMap<string, unknown>
+type Files = ReadonlyMap<string, Uint8Array>
+interface Release {
+  readonly version: string
+  readonly integrity: string
+}
+
+const npm = 'https://registry.npmjs.org'
+const decoder = new TextDecoder()
+const VERSION = /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/iu
+const PARTIAL = /^(?<parts>\d+(?:\.\d+)?)(?:\.[*x]){0,2}$/iu
+const HASH = /^sha512-(?<hash>[a-zA-Z0-9+/]{86}==)$/u
+export const PACKAGE = /^(?:@[a-z\d][a-z\d._-]*\/)?[a-z\d][a-z\d._-]*$/iu
+
+export function packageAt(files: Files, path: string): Manifest {
+  const raw = files.get(path)
+  return raw ? fields(parse(decoder.decode(raw))) : new Map()
+}
+
+export function requirement(manifest: Manifest, name: string): string | null {
+  for (const section of [
+    'dependencies',
+    'optionalDependencies',
+    'peerDependencies',
+    'devDependencies',
+  ]) {
+    const range = optional(manifest.get(section), fields)?.get(name)
+    if (typeof range === 'string') {
+      return range
+    }
+  }
+  return null
+}
+
+type Registry = Map<string, Release[]>
+const NODE_MODULES = /^(?:.*\/)?node_modules\/(?<name>(?:@[^/]+\/)?[^/]+)$/u
+// Only package records in the block-style packages section emitted by pnpm v6 and v9.
+const PNPM_PACKAGES = /^packages:\r?\n(?<body>(?:[ \t].*\r?\n|\r?\n)*)/mu
+const PNPM_ENTRY =
+  /^ {2}['"]?\/?(?<name>(?:@[^/\s]+\/)?[^@\s]+)@(?<version>[^'"(\s:]+)(?:\(.*\))?['"]?:\r?\n {4}resolution: \{[^}\r\n]*?integrity: (?<sri>[^,}\s]+)/gmu
+
+/** Only registry names, versions and integrity are used. Never fetch a lockfile URL. */
+export function lockedPackages(files: Files): Registry {
+  const locked: Registry = new Map()
+  function record(name: string, version: string, integrity: string): void {
+    const candidates = locked.get(name) ?? []
+    candidates.push({ version, integrity })
+    locked.set(name, candidates)
+  }
+  const packages = packageAt(files, 'package-lock.json').get('packages')
+  if (packages !== undefined) {
+    for (const [path, entry] of fields(packages)) {
+      const name = NODE_MODULES.exec(path)?.groups?.['name']
+      const data = fields(entry)
+      if (name !== undefined && data.has('version') && !data.has('link')) {
+        record(name, string(data.get('version')), string(data.get('integrity') ?? ''))
+      }
+    }
+  }
+  const yaml = files.get('pnpm-lock.yaml')
+  if (yaml) {
+    const text = PNPM_PACKAGES.exec(decoder.decode(yaml))?.groups?.['body'] ?? ''
+    for (const entry of text.matchAll(PNPM_ENTRY)) {
+      const { name, version, sri } = entry.groups ?? {}
+      if (name !== undefined && version !== undefined && sri !== undefined) {
+        record(name, version, sri)
+      }
+    }
+  }
+  return locked
+}
+
+function newest(releases: Release[], spec: string) {
+  // npm allows wildcards and partial versions in individual comparator sets.
+  const range = spec
+    .split('||')
+    .map((set) => {
+      const parts = PARTIAL.exec(set.trim())?.groups?.['parts']
+      return parts === undefined ? set : `~${parts}`
+    })
+    .join('||')
+  const accepts = parseRange(range)
+  return releases
+    .filter(
+      ({ version }) =>
+        VERSION.test(version) &&
+        (!version.includes('-') || range.includes('-')) &&
+        accepts(version) === true,
+    )
+    .toSorted((a, b) => compareVersions(b.version, a.version) ?? 0)
+    .at(0)
+}
+
+async function fromRegistry(name: string, spec: string): Promise<Release | undefined> {
+  const response = await fetch(`${npm}/${name}`, {
+    credentials: 'omit',
+    headers: { Accept: 'application/vnd.npm.install-v1+json' },
+  })
+  if (!response.ok) {
+    throw new Error(`The npm registry returned ${String(response.status)} for ${name}.`)
+  }
+  const metadata = fields(parse(await response.text()))
+  const tag = optional(metadata.get('dist-tags'), fields)?.get(spec)
+  const versions = fields(metadata.get('versions'))
+  const release = newest(
+    [...versions.keys()].map((version) => ({ version, integrity: '' })),
+    typeof tag === 'string' ? tag : spec,
+  )
+  if (!release) {
+    return undefined
+  }
+  const dist = fields(fields(versions.get(release.version)).get('dist'))
+  return { version: release.version, integrity: string(dist.get('integrity')) }
+}
+
+export interface PackagePin {
+  readonly version: string
+  readonly url: string
+  readonly sha512: string
+}
+
+export async function resolvePackage(
+  locked: Registry,
+  name: string,
+  spec: string,
+): Promise<PackagePin> {
+  if (!PACKAGE.test(name)) {
+    throw new Error(`Unsupported package name: ${name}.`)
+  }
+  const pins = locked.get(name)
+  const release = pins ? newest(pins, spec) : await fromRegistry(name, spec)
+  if (!release) {
+    throw new Error(`Cannot resolve ${name}@${spec}${pins ? ' in the lockfile' : ''}.`)
+  }
+  const { version, integrity } = release
+  const sha512 = HASH.exec(integrity)?.groups?.['hash']
+  if (sha512 === undefined) {
+    throw new Error(`Missing SHA-512 integrity for ${name}@${version}.`)
+  }
+  const filename = name.slice(name.lastIndexOf('/') + 1)
+  return { version, sha512, url: `${npm}/${name}/-/${filename}-${version}.tgz` }
+}
