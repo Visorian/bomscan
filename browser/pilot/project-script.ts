@@ -343,6 +343,7 @@ export async function projectBuild(
       pty: false,
       cwd: project,
       env: {
+        NO_COLOR: '1',
         ...settings.environment,
         BUN_OPTIONS: '--preload=/archives/build-files.mjs',
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
