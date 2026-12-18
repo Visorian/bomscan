@@ -63,6 +63,26 @@ Start the Linux engine before configuring builds.
 
 Only enable builds for trusted repositories. Their `RUN` instructions execute with access to the guest's network. In Bomscan relay mode, builds that need a host outside the proxy's allowlist fail. The browser omits Syft, so a scan that needs Syft reports an error.
 
+## Try the source compilation pilot
+
+The standalone pilot builds three pinned releases in a desktop browser without a relay, browser extension or container registry. It runs separately from the dashboard. Use Chrome with several GB of available memory. The first Go build downloads about 100 MB and can take several minutes.
+
+To serve the pilot locally, run these commands from the repository root on Linux with Bun and Go installed.
+
+```nu
+bun install --frozen-lockfile
+bun install --cwd browser --frozen-lockfile
+bun run --cwd browser build:pilot
+bun run --cwd browser serve
+```
+
+Open `http://localhost:8790/pilot/index.html`, choose **Build** and leave the tab open. Download the artifact and CycloneDX JSON beside the project. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The inventory covers the build output only. The pilot skips Dockerfiles, base layers and operating system packages.
+
+- **CoreDNS 1.15.0 and Mailpit 1.34.0** produce Linux amd64 executables. When preparing the site, Bun asks Go for a dry run with `go build -n` and saves the tool arguments and required standard library sources. The browser fetches the source and vendored modules from the public Nix cache. WebAssembly workers assemble, compile and link the code with optimizations disabled. Mailpit embeds a prebuilt frontend from the same cache.
+- **Umami 3.5.0** produces a tar with the tracker, recorder, API client, MCP server library and MCP CLI bundles, source maps and individually transpiled application modules. The tab mounts source from the Nix cache and npm packages over 9p in an unkernel guest with no network. The guest runs esbuild and places the libraries in versioned directories that Bomscan recognizes in the maps. The build skips type checking, Prisma generation and Next.js packaging. The modules alone cannot serve the full web application.
+
+The browser checks pinned hashes even when it reuses downloads from Cache Storage. The pilot supports only the listed revisions. Updating a recipe requires matching source and dependency hashes and a new site build. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
+
 ## Build and run the static site locally
 
 Install both packages from the repository root. The build uses Bun for the dashboard and Go for the Linux binaries and WebAssembly cataloger:

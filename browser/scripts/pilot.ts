@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { fields, parse } from '../../shared/json.ts'
@@ -58,14 +58,7 @@ for (const tool of ['asm', 'compile', 'pack', 'link']) {
   wasm(tool, `cmd/${tool}`)
 }
 wasm('pilot', './cmd/bomscan-pilot', `-X main.version=${engineVersion(repository)}`)
-const compress = execFileSync(
-  'go',
-  ['list', '-m', '-f', '{{.Dir}}', 'github.com/klauspost/compress'],
-  {
-    cwd,
-    encoding: 'utf8',
-  },
-).trim()
+const modules = ['github.com/google/go-containerregistry', 'github.com/klauspost/compress']
 await Promise.all([
   generatePlans(out, root),
   ...['main', 'run', 'go-worker'].map(async (name) => {
@@ -82,7 +75,16 @@ await Promise.all([
     await copyFile(`${font}.woff2`, join(out, `${name}.woff2`))
     await copyFile(`${font}-OFL.txt`, join(out, 'licenses', `${name}-OFL.txt`))
   }),
-  copyFile(join(compress, 'LICENSE'), join(out, 'licenses/compress.txt')),
+  ...modules.map(async (module) => {
+    const dir = execFileSync('go', ['list', '-m', '-f', '{{.Dir}}', module], {
+      cwd,
+      encoding: 'utf8',
+    }).trim()
+    if (!dir) {
+      throw new Error(`Could not locate the license for ${module}`)
+    }
+    await copyFile(join(dir, 'LICENSE'), join(out, 'licenses', `${basename(module)}.txt`))
+  }),
   copyFile(join(browser, 'NOTICE.md'), join(out, 'licenses/NOTICE.md')),
   copyFile(join(browser, 'public/favicon.svg'), join(out, 'favicon.svg')),
   copyFile(join(root, 'lib/wasm/wasm_exec.js'), join(out, 'wasm_exec.js')),

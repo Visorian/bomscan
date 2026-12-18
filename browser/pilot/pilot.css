@@ -80,6 +80,9 @@ time {
   font: 0.8rem var(--mono);
   color: var(--subtle);
 }
+time {
+  white-space: nowrap;
+}
 small {
   margin-left: 0.36rem;
 }
