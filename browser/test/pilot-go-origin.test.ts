@@ -31,7 +31,7 @@ test('limits origins to public Git hosts, immutable commits and safe paths', asy
   )
 })
 
-test('reads only the selected module and inherits the repository license', async () => {
+test('reads each GitHub blob once and keeps every module path and inherited license', async () => {
   const original = globalThis.fetch
   const files: string[] = []
   globalThis.fetch = async (input, init) => {
@@ -43,9 +43,15 @@ test('reads only the selected module and inherits the repository license', async
       return Response.json({
         truncated: false,
         tree: [
-          { ...file, path: 'LICENSE' },
+          {
+            ...file,
+            path: 'LICENSE',
+            size: 0,
+            sha: createHash('sha1').update('blob 0\0').digest('hex'),
+          },
           { ...file, path: 'other/main.go' },
           { ...file, path: 'demo/foo bar.go' },
+          { ...file, path: 'demo/copy.go' },
           { ...file, path: 'demo/link', mode: '120000' },
           { ...file, path: 'demo/nested/go.mod' },
           { ...file, path: 'demo/nested/large', size: 600 * 1024 ** 2 },
@@ -53,11 +59,12 @@ test('reads only the selected module and inherits the repository license', async
       })
     }
     files.push(url)
-    return new Response(content)
+    return new Response(url.endsWith('/LICENSE') ? '' : content)
   }
   try {
     const result = await readOrigin('https://github.com/example/lib.git', commit, 'demo', () => {})
-    assert.deepEqual(result.map(([name]) => name).toSorted(), ['LICENSE', 'foo bar.go'])
+    assert.deepEqual(result.map(([name]) => name).toSorted(), ['LICENSE', 'copy.go', 'foo bar.go'])
+    assert.equal(new TextDecoder().decode(new Map(result).get('copy.go')), content)
     const base = `https://raw.githubusercontent.com/example/lib/${commit}`
     assert.deepEqual(files.toSorted(), [`${base}/LICENSE`, `${base}/demo/foo%20bar.go`])
   } finally {
