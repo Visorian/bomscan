@@ -54,3 +54,12 @@ test('exports regular output files and keeps the original Go module and sources'
   assert.equal(js.has('readme.md'), false)
   assert.equal(new TextDecoder().decode(js.get('static/index.html')), 'new')
 })
+
+test('runs a declared Dockerfile script even when there is no default build', () => {
+  const files = new Map([
+    ['package.json', encoder.encode('{"scripts":{"assemble:web":"node compile.mjs"}}')],
+  ])
+  assert.equal(hasProjectBuild(files), false)
+  assert.ok(hasProjectBuild(files, 'assemble:web'))
+  assert.equal(hasProjectBuild(files, 'missing'), false)
+})
