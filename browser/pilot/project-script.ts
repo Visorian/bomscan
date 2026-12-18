@@ -199,8 +199,9 @@ export function stageFiles(
   files: Files,
   executables: ReadonlySet<string>,
   copies: ScriptSettings['copies'],
-): MemoryFs {
+): { source: MemoryFs; baseline: Files } {
   const source = new MemoryFs()
+  const baseline = new Map(files)
   for (const [path, bytes] of files) {
     if (path.split('/').includes('node_modules')) {
       throw new Error('Expected source files without node_modules.')
@@ -219,9 +220,10 @@ export function stageFiles(
     if (dest.split('/').includes('node_modules')) {
       throw new Error('Cannot copy project files into node_modules.')
     }
+    baseline.set(dest, bytes)
     source.writeFile(dest, bytes.slice(), { mode: executables.has(from) ? 0o755 : 0o644 })
   }
-  return source
+  return { source, baseline }
 }
 
 export async function projectBuild(
@@ -232,7 +234,7 @@ export async function projectBuild(
   log: Log,
 ): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
   const script = settings.script ?? 'build'
-  const source = stageFiles(files, executables, settings.copies)
+  const { source, baseline } = stageFiles(files, executables, settings.copies)
   const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
   if (pnpm === undefined) {
     source.writeLink('node_modules', '/tmp/node_modules')
@@ -297,7 +299,7 @@ export async function projectBuild(
     if (status.type !== 'exit' || status.code !== 0) {
       throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
-    const outputs = generatedFiles(source, files, go)
+    const outputs = generatedFiles(source, baseline, go)
     log(
       `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} including ${[...outputs.keys()].slice(0, 4).join(', ')}`,
     )
