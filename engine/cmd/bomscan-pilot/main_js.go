@@ -56,7 +56,7 @@ func process(operation, name string, data []byte) ([]byte, error) {
 		}
 		data = buf.Bytes()
 	case "tar":
-		// The JS build already produced a tar of the output directory.
+		// Bundled assets and runtime filesystems arrive as plain tar archives.
 	default:
 		return nil, fmt.Errorf("unknown pilot operation %q", operation)
 	}

@@ -21,26 +21,33 @@ import (
 // The native build attaches bundled JavaScript as an inline document. Sending
 // it as OCI layer evidence instead changes the component references.
 func scanArtifact(data []byte) ([]byte, error) {
-	source, err := filesystemName(data)
+	files, err := readArtifact(data)
 	if err != nil {
 		return nil, err
 	}
-	layer, err := catalog.ScanLayerTar(context.Background(), bytes.NewReader(data))
+	digest := sha256.New()
+	if err := files.writeTar(digest, false); err != nil {
+		return nil, err
+	}
+
+	// ScanLayerDir reads each hardlink as a regular file. Its path may be
+	// the only one that identifies a package database or executable.
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	go func() {
+		writer.CloseWithError(files.writeTar(writer, true))
+	}()
+	layer, err := catalog.ScanLayerTar(context.Background(), reader)
 	if err != nil {
 		return nil, err
 	}
-	// Compose uses the first path for a repeated package's component ID.
-	// Native scans encounter it in directory walk order, regardless of tar order.
-	slices.SortStableFunc(layer.Findings, func(a, b catalog.Finding) int {
-		return strings.Compare(walkKey(a.Path), walkKey(b.Path))
-	})
 	doc, err := bundle.Document(layer.Bundles)
 	if err != nil {
 		return nil, err
 	}
 	layer.Bundles = nil
 	return catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
-		SourceName:        source,
+		SourceName:        fmt.Sprintf("filesystem@sha256:%x", digest.Sum(nil)),
 		SourceType:        "file",
 		ToolVersion:       version,
 		FailOnUnsupported: true,
@@ -55,16 +62,22 @@ func walkKey(name string) string {
 	return strings.ReplaceAll(name, "/", "\x00")
 }
 
-// Match rootfs.Digest for the pilot's root-owned regular files and directories.
-// The guest can omit parent directories and emit files in any order. Keep
-// slices of the input archive so hashing a large executable needs no extra copy.
-func filesystemName(data []byte) (string, error) {
-	type entry struct {
-		mode    int64
-		dir     bool
-		content []byte
-	}
-	files := map[string]entry{}
+type artifactFile struct {
+	kind    byte
+	mode    int64
+	link    string
+	content []byte
+}
+
+type artifact struct {
+	names []string
+	files map[string]*artifactFile
+}
+
+// Index the archive without extracting it. Symlinks are inert text, including
+// absolute targets such as /bin/busybox. No entry may be written through one.
+func readArtifact(data []byte) (*artifact, error) {
+	files := make(map[string]*artifactFile)
 	raw := bytes.NewReader(data)
 	r := tar.NewReader(raw)
 	for {
@@ -73,33 +86,53 @@ func filesystemName(data []byte) (string, error) {
 			break
 		}
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		name := strings.TrimSuffix(strings.TrimPrefix(h.Name, "./"), "/")
-		dir := h.Typeflag == tar.TypeDir
-		if dir && (name == "" || name == ".") {
-			continue
+		name := strings.TrimPrefix(h.Name, "./")
+		if h.Typeflag == tar.TypeDir {
+			name = strings.TrimSuffix(name, "/")
+			if name == "" || name == "." {
+				continue
+			}
 		}
-		if !fs.ValidPath(name) || name == "." || strings.IndexByte(name, 0) >= 0 || (!dir && h.Typeflag != tar.TypeReg) {
-			return "", fmt.Errorf("invalid build output %q", h.Name)
+		if !fs.ValidPath(name) || name == "." || strings.IndexByte(name, 0) >= 0 {
+			return nil, fmt.Errorf("invalid build output %q", h.Name)
 		}
-		if old, ok := files[name]; ok && (!dir || !old.dir) {
-			return "", fmt.Errorf("conflicting build output %q", name)
+		if old := files[name]; old != nil && (h.Typeflag != tar.TypeDir || old.kind != tar.TypeDir) {
+			return nil, fmt.Errorf("conflicting build output %q", name)
 		}
 		for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
-			if old, ok := files[parent]; ok {
-				if !old.dir {
-					return "", fmt.Errorf("build output %q is not a directory", parent)
+			if old := files[parent]; old != nil {
+				if old.kind != tar.TypeDir {
+					return nil, fmt.Errorf("build output %q is not a directory", parent)
 				}
 				break
 			}
-			files[parent] = entry{mode: 0o755, dir: true}
+			files[parent] = &artifactFile{kind: tar.TypeDir, mode: 0o755}
 		}
-		start := len(data) - raw.Len()
-		if h.Size < 0 || h.Size > int64(raw.Len()) {
-			return "", io.ErrUnexpectedEOF
+		file := &artifactFile{kind: h.Typeflag, mode: h.Mode & 0o7777}
+		switch h.Typeflag {
+		case tar.TypeDir:
+		case tar.TypeReg:
+			if h.Size < 0 || h.Size > int64(raw.Len()) {
+				return nil, io.ErrUnexpectedEOF
+			}
+			// Retain a slice of the input instead of copying a large executable.
+			start := len(data) - raw.Len()
+			file.content = data[start : start+int(h.Size)]
+		case tar.TypeSymlink:
+			file.mode, file.link = 0o777, h.Linkname
+		case tar.TypeLink:
+			// Resolve only an exact, previously indexed regular file. A hardlink
+			// shares the target's mode and contents, regardless of its own header.
+			file = files[strings.TrimPrefix(h.Linkname, "./")]
+			if file == nil || file.kind != tar.TypeReg {
+				return nil, fmt.Errorf("invalid hardlink %q to %q", name, h.Linkname)
+			}
+		default:
+			return nil, fmt.Errorf("unsupported build output %q", h.Name)
 		}
-		files[name] = entry{mode: h.Mode & 0o777, dir: dir, content: data[start : start+int(h.Size)]}
+		files[name] = file
 	}
 
 	names := make([]string, 0, len(files))
@@ -107,24 +140,35 @@ func filesystemName(data []byte) (string, error) {
 		names = append(names, walkKey(name))
 	}
 	slices.Sort(names)
-	hash := sha256.New()
-	w := tar.NewWriter(hash)
-	for _, key := range names {
-		name := strings.ReplaceAll(key, "\x00", "/")
-		file := files[name]
-		h := tar.Header{Name: name, Mode: file.mode, Size: int64(len(file.content)), ModTime: time.Unix(0, 0).UTC(), Typeflag: tar.TypeReg}
-		if file.dir {
-			h.Typeflag = tar.TypeDir
+	for i, key := range names {
+		names[i] = strings.ReplaceAll(key, "\x00", "/")
+	}
+	return &artifact{names, files}, nil
+}
+
+// Match rootfs.Digest for COPY root/ /, including root ownership, special mode
+// bits and the first path of each hardlink group in directory walk order.
+func (a *artifact) writeTar(out io.Writer, expandLinks bool) error {
+	w := tar.NewWriter(out)
+	first := make(map[*artifactFile]string)
+	for _, name := range a.names {
+		file := a.files[name]
+		h := tar.Header{Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode, ModTime: time.Unix(0, 0).UTC()}
+		content := file.content
+		if file.kind == tar.TypeReg && !expandLinks {
+			if target := first[file]; target != "" {
+				h.Typeflag, h.Linkname, content = tar.TypeLink, target, nil
+			} else {
+				first[file] = name
+			}
 		}
+		h.Size = int64(len(content))
 		if err := w.WriteHeader(&h); err != nil {
-			return "", err
+			return err
 		}
-		if _, err := w.Write(file.content); err != nil {
-			return "", err
+		if _, err := w.Write(content); err != nil {
+			return err
 		}
 	}
-	if err := w.Close(); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("filesystem@sha256:%x", hash.Sum(nil)), nil
+	return w.Close()
 }

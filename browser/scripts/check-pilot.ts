@@ -1,7 +1,17 @@
 /** Compare the actual Wasm cataloger with a native FROM scratch build of the same files. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, copyFileSync } from 'node:fs'
+import {
+  chmodSync,
+  copyFileSync,
+  linkSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -28,29 +38,59 @@ async function scan(
 ) {
   const go = new Go()
   let result = ''
+  let failure = ''
   Object.assign(globalThis, {
     operation,
     artifact,
     buildInput,
     finish: (bytes: Uint8Array | null, error: string) => {
-      if (error || !bytes) {
-        throw new Error(error)
+      failure = error
+      if (bytes) {
+        result = new TextDecoder().decode(bytes)
       }
-      result = new TextDecoder().decode(bytes)
     },
   })
   await go.run(await WebAssembly.instantiate(module, go.importObject))
+  if (failure || !result) {
+    throw new Error(failure || 'Missing pilot SBOM')
+  }
   return result
 }
 
+// The installed database is encountered second in the tar, but first in the
+// native directory walk. Only the hardlink's name identifies it as an APK DB.
+function runtime(root: string) {
+  for (const dir of ['bin', 'etc', 'lib/apk/db', 'usr/lib', 'tmp']) {
+    mkdirSync(join(root, dir), { recursive: true })
+  }
+  chmodSync(join(root, 'tmp'), 0o1777)
+  writeFileSync(join(root, 'usr/lib/os-release'), 'ID=alpine\nVERSION_ID=3.25.1\n')
+  symlinkSync('../usr/lib/os-release', join(root, 'etc/os-release'))
+  writeFileSync(join(root, 'bin/busybox'), 'busybox')
+  chmodSync(join(root, 'bin/busybox'), 0o4755)
+  symlinkSync('/bin/busybox', join(root, 'bin/sh'))
+  writeFileSync(
+    join(root, 'usr/lib/packages'),
+    'P:busybox\nV:1.38.0-r9\nA:x86_64\nF:bin\nR:busybox\n\n',
+  )
+  linkSync(join(root, 'usr/lib/packages'), join(root, 'lib/apk/db/installed'))
+  return execFileSync('tar', ['-cf', '-', './usr', './lib', './bin', './etc', './tmp'], {
+    cwd: root,
+  })
+}
+
+const throughSymlink = /build output "bin\/sh" is not a directory/u
 const temp = mkdtempSync('/tmp/bomscan-parity-test.')
-async function check(module: WebAssembly.Module, operation: 'tar' | 'executable') {
-  const context = join(temp, operation)
+async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' | 'runtime') {
+  const operation = fixture === 'executable' ? 'executable' : 'tar'
+  const context = join(temp, fixture)
   const root = join(context, 'root')
   mkdirSync(root, { recursive: true })
   writeFileSync(join(context, 'Dockerfile'), 'FROM scratch\nCOPY root/ /\n')
   let input: Uint8Array
-  if (operation === 'tar') {
+  if (fixture === 'runtime') {
+    input = runtime(root)
+  } else if (fixture === 'tar') {
     mkdirSync(join(root, 'assets'))
     writeFileSync(
       join(root, 'assets/main.js'),
@@ -79,16 +119,33 @@ async function check(module: WebAssembly.Module, operation: 'tar' | 'executable'
     copyFileSync(cli, join(root, 'tool'))
     input = readFileSync(cli)
   }
-  const out = join(temp, `${operation}-out`)
+  const out = join(temp, `${fixture}-out`)
   execFileSync(cli, ['build', '--cache', join(temp, 'cache'), '--output', out, context])
   const expected = readFileSync(join(out, 'sbom.cdx.json'), 'utf8')
   const actual = await scan(module, operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
-  assert.ok(expected.includes(operation === 'tar' ? 'pkg:npm/demo@1.2.3' : 'pkg:golang/'))
-  if (operation === 'tar') {
+  if (fixture === 'runtime') {
+    assert.ok(expected.includes('pkg:apk/alpine/busybox@1.38.0-r9'))
+    // Rename only the archive entry. The fixture never writes through the link.
+    const unsafe = execFileSync(
+      'tar',
+      [
+        '-cf',
+        '-',
+        '--transform=s|usr/lib/packages|bin/sh/packages|',
+        './bin/sh',
+        './usr/lib/packages',
+      ],
+      { cwd: root },
+    )
+    await assert.rejects(scan(module, 'tar', 'unsafe.tar', unsafe), throughSymlink)
+  } else if (fixture === 'tar') {
+    assert.ok(expected.includes('pkg:npm/demo@1.2.3'))
     assert.ok(expected.includes('pkg:npm/repeated@4.5.6'))
+  } else {
+    assert.ok(expected.includes('pkg:golang/'))
   }
   assert.equal(actual, expected)
-  process.stdout.write(`Matched the native CycloneDX document for ${operation}.\n`)
+  process.stdout.write(`Matched the native CycloneDX document for ${fixture}.\n`)
 }
 
 try {
@@ -96,6 +153,7 @@ try {
   const module = await WebAssembly.compile(readFileSync(join(temp, 'pilot.wasm')))
   await check(module, 'tar')
   await check(module, 'executable')
+  await check(module, 'runtime')
 } finally {
   execFileSync('chmod', ['-R', 'u+rwX', temp])
   rmSync(temp, { recursive: true, force: true })
