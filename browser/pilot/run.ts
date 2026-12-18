@@ -57,7 +57,6 @@ async function goBuild(sources: ReadonlyMap<string, Uint8Array>, entry: string) 
   for (const [path, bytes] of sources) {
     files.set(`/s/${path}`, bytes)
   }
-  log(`Planning go build ${entry} for Linux amd64`)
   const trace = await goTrace(files, entry, log)
   const jobs = jobsFor(trace, files)
   // Large Go modules can contain hundreds of megabytes for other targets.

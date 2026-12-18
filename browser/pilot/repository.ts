@@ -79,7 +79,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
-function resolveLink(path: string, value: Uint8Array, files: Map<string, Uint8Array>): void {
+function linkTarget(path: string, value: Uint8Array): string {
   const target = new TextDecoder().decode(value)
   const parts = path.split('/').slice(0, -1)
   for (const part of target.split('/')) {
@@ -90,11 +90,31 @@ function resolveLink(path: string, value: Uint8Array, files: Map<string, Uint8Ar
       parts.push(part)
     }
   }
-  const file = files.get(parts.join('/'))
-  if (!file) {
-    throw new Error(`Source link ${path} does not point to a regular project file.`)
+  return parts.join('/')
+}
+
+function resolveLinks(files: Map<string, Uint8Array>, links: ReadonlyMap<string, Uint8Array>) {
+  for (const path of links.keys()) {
+    const chain = new Set<string>()
+    let next = path
+    while (!files.has(next)) {
+      const link = links.get(next)
+      if (!link) {
+        throw new Error(`Source link ${path} does not point to a regular project file.`)
+      }
+      if (chain.has(next)) {
+        throw new Error(`Source link cycle at ${next}.`)
+      }
+      chain.add(next)
+      next = linkTarget(next, link)
+    }
+    const data = files.get(next)
+    if (data) {
+      for (const alias of chain) {
+        files.set(alias, data)
+      }
+    }
   }
-  files.set(path, file)
 }
 
 /** Resolve one immutable Git tree. Raw blob downloads do not consume the REST request budget. */
@@ -137,9 +157,7 @@ export async function checkout(
     }
   }
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
-  for (const [path, bytes] of links) {
-    resolveLink(path, bytes, files)
-  }
+  resolveLinks(files, links)
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
   return { files, name, sha }
 }

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 
 import { download } from '../pilot/inputs.ts'
 import { checkout } from '../pilot/repository.ts'
-import { targetFor } from '../pilot/target.ts'
+import { mainPackage, targetFor } from '../pilot/target.ts'
 
 const badDigest = /Integrity check failed/u
 const badPath = /Invalid repository path/u
@@ -79,10 +79,13 @@ test('selects a single Go command and lets a Dockerfile or explicit entry resolv
     ['go.mod', text.encode('module example.test/cli')],
     ['main_test.go', text.encode(source)],
     ['cmd/one/start.go', text.encode(source)],
+    ['tools.go', text.encode(`//go:build ignore\n\n${source}`)],
   ])
-  assert.equal(targetFor(files, '').entry, './cmd/one')
+  assert.equal(targetFor(files, '').entry, '')
+  assert.equal(mainPackage('/s/cmd/one\n'), './cmd/one')
+  assert.equal(mainPackage('/s\n/s/cmd/one\n'), '.')
   files.set('cmd/two/start.go', text.encode(source))
-  assert.throws(() => targetFor(files, ''), choice)
+  assert.throws(() => mainPackage('/s/cmd/two\n/s/cmd/one\n'), choice)
   const recipe = text.encode(JSON.stringify({ images: ['example/base:dev'], goEntry: './cmd/two' }))
   assert.deepEqual(targetFor(files, '', recipe), {
     language: 'Go',
@@ -92,4 +95,44 @@ test('selects a single Go command and lets a Dockerfile or explicit entry resolv
   assert.equal(targetFor(files, 'cmd/one', recipe).entry, './cmd/one')
   assert.equal(targetFor(files, 'web/main.tsx', recipe).language, 'JavaScript')
   assert.throws(() => targetFor(files, '../outside'), badEntry)
+})
+
+const circular = /cycle/iu
+test('resolves chains independent of fetch order and rejects link cycles', async () => {
+  const original = globalThis.fetch
+  const values = new Map([
+    ['a', 'b'],
+    ['b', 'c'],
+    ['c', source],
+  ])
+  async function readLinks(cycle: boolean) {
+    const responses = [
+      Response.json({ sha, commit: { tree: { sha: tree } } }),
+      Response.json({
+        truncated: false,
+        tree: [...values].map(([path, value]) => ({
+          path,
+          type: 'blob',
+          mode: !cycle && path === 'c' ? '100644' : '120000',
+          size: value.length,
+          sha: createHash('sha1')
+            .update(`blob ${String(value.length)}\0${value}`)
+            .digest('hex'),
+        })),
+      }),
+    ]
+    globalThis.fetch = async (input) => {
+      const path = (input instanceof Request ? input.url : String(input)).split('/').at(-1) ?? ''
+      return responses.shift() ?? new Response(values.get(path))
+    }
+    return await checkout({ ...request, directory: '' }, () => {})
+  }
+  try {
+    const project = await readLinks(false)
+    assert.equal(new TextDecoder().decode(project.files.get('a')), source)
+    values.set('c', 'a')
+    await assert.rejects(readLinks(true), circular)
+  } finally {
+    globalThis.fetch = original
+  }
 })

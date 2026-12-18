@@ -73,23 +73,25 @@ export function lockedPackages(files: Files): Registry {
   return locked
 }
 
+const PRERELEASE = /^(?<base>\d+\.\d+\.\d+)-/u
+const PRERELEASE_BOUND = /(?:^|[\s,<>=^~])v?(?<base>\d+\.\d+\.\d+)-/giu
+
 function newest(releases: Release[], spec: string) {
-  // npm allows wildcards and partial versions in individual comparator sets.
-  const range = spec
-    .split('||')
-    .map((set) => {
-      const parts = PARTIAL.exec(set.trim())?.groups?.['parts']
-      return parts === undefined ? set : `~${parts}`
-    })
-    .join('||')
-  const accepts = parseRange(range)
-  return releases
-    .filter(
-      ({ version }) =>
-        VERSION.test(version) &&
-        (!version.includes('-') || range.includes('-')) &&
-        accepts(version) === true,
+  // npm only admits a prerelease when its own comparator set names a
+  // prerelease with the same major, minor and patch.
+  const ranges = spec.split('||').map((set) => {
+    const parts = PARTIAL.exec(set.trim())?.groups?.['parts']
+    const accepts = parseRange(parts === undefined ? set : `~${parts}`)
+    const bases = new Set(
+      [...set.matchAll(PRERELEASE_BOUND)].map((match) => match.groups?.['base']),
     )
+    return (version: string) => {
+      const base = PRERELEASE.exec(version)?.groups?.['base']
+      return (base === undefined || bases.has(base)) && accepts(version) === true
+    }
+  })
+  return releases
+    .filter(({ version }) => VERSION.test(version) && ranges.some((accepts) => accepts(version)))
     .toSorted((a, b) => compareVersions(b.version, a.version) ?? 0)
     .at(0)
 }

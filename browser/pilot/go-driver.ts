@@ -3,6 +3,7 @@ import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
 import { readOrigin } from './go-origin.ts'
 import { runTool } from './go-tool.ts'
+import { mainPackage } from './target.ts'
 
 // The SDK's wasm_exec.js creates these globals before goTrace is invoked.
 declare const fs: unknown
@@ -71,6 +72,7 @@ export async function goTrace(
     GOVCS: '*:off',
     GOTELEMETRY: 'off',
   }
+  const mode = vendor ? '-mod=vendor' : '-mod=readonly'
   const argv = [
     'go',
     'build',
@@ -81,13 +83,36 @@ export async function goTrace(
     '-trimpath',
     '-gcflags=all=-N -l -dwarf=false',
     '-ldflags=-s -w -buildid=',
-    vendor ? '-mod=vendor' : '-mod=readonly',
+    mode,
     '--',
-    entry,
   ]
   try {
+    let target = entry
+    if (!target) {
+      log('Finding Go commands for Linux amd64')
+      const list = [
+        'go',
+        'list',
+        '-e',
+        '-find',
+        '-buildvcs=false',
+        mode,
+        '-f',
+        '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}',
+        '.',
+        './cmd/...',
+      ]
+      const status = await runTool(module, list, env)
+      trace += decoder.decode()
+      if (status !== 0) {
+        throw new Error(trace.trim() || 'Could not list Go packages.')
+      }
+      target = mainPackage(trace)
+      trace = ''
+    }
+    log(`Planning go build ${target} for Linux amd64`)
     log(vendor ? 'Resolving vendored packages' : 'Resolving Go modules')
-    const status = await runTool(module, argv, env)
+    const status = await runTool(module, [...argv, target], env)
     trace += decoder.decode()
     if (status !== 0) {
       throw new Error(trace.trim() || 'Could not resolve Go dependencies.')

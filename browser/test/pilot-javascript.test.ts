@@ -2,7 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { lockedPackages, resolvePackage } from '../pilot/javascript-npm.ts'
-import { buildJS, javascriptPlan } from '../pilot/javascript.ts'
+import { buildJS, javascriptPlan, missingPackages } from '../pilot/javascript.ts'
 
 function files(contents: Record<string, string>) {
   const encoder = new TextEncoder()
@@ -174,4 +174,46 @@ test('discovers a nonstandard source from a simple build script without evaluati
     'lib/other.ts': 'export const value = 12',
   })
   assert.deepEqual(javascriptPlan(project, '').entries, ['lib/tool.ts'])
+})
+
+test('allows prereleases only for their exact base version in the matching comparator set', async () => {
+  const versions = ['1.0.0-rc.2', '1.1.0', '1.2.0-beta.0'].map((version) => ({
+    version,
+    integrity: `sha512-${hash}`,
+  }))
+  const lock = new Map([['lib', versions]])
+  assert.equal((await resolvePackage(lock, 'lib', '^1.0.0-rc.1')).version, '1.1.0')
+  assert.equal((await resolvePackage(lock, 'lib', '^1 || >=1.2.0-rc.1')).version, '1.1.0')
+  assert.equal((await resolvePackage(lock, 'lib', '>=1.0.0-rc.1 <1.0.0')).version, '1.0.0-rc.2')
+})
+
+function missing(issuer: string) {
+  return `✘ [ERROR] Could not resolve "dep"\n\n    ${issuer}:1:2:\n`
+}
+
+test('isolates workspace dependencies across simultaneous and subsequent bundle requests', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"dep":"^3"}}',
+    'index.js': '',
+    'packages/one/package.json': '{"name":"one","dependencies":{"dep":"^1"}}',
+    'packages/one/index.ts': '',
+    'packages/two/package.json': '{"name":"two","dependencies":{"dep":"^2"}}',
+    'packages/two/index.cjs': '',
+  })
+  const { manifests } = javascriptPlan(project, '')
+  const packages = missingPackages(
+    missing('packages/one/index.ts') + missing('packages/two/index.cjs'),
+    manifests,
+    new Set(),
+  )
+  assert.equal(packages.get('packages/one/node_modules/dep')?.spec, '^1')
+  assert.equal(packages.get('packages/two/node_modules/dep')?.spec, '^2')
+  const root = missingPackages(
+    missing('index.js'),
+    manifests,
+    new Set(['packages/one/node_modules/dep']),
+  )
+  assert.equal(root.size, 2)
+  assert.equal(root.get('node_modules/dep')?.spec, '^3')
+  assert.equal(root.get('packages/two/node_modules/dep')?.spec, '^2')
 })
