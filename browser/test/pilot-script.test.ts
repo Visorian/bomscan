@@ -42,18 +42,18 @@ test('exports regular output files and keeps the original Go module and sources'
   src.writeFile('static/index.html', 'new')
   src.writeFile('static/assets/styles.css', 'body{}')
   src.writeFile('static/main.js', 'console.log(42)')
-  const go = generatedFiles(src, inputs, true).files
-  assert.deepEqual([...go.keys()].toSorted(), [
+  const go = generatedFiles(src, inputs, true)
+  assert.deepEqual([...go.files].toSorted(), [
     'static/assets/styles.css',
     'static/index.html',
     'static/main.js',
   ])
-  assert.equal(new TextDecoder().decode(go.get('static/main.js')), 'console.log(42)')
+  assert.equal(go.size, encoder.encode('newbody{}console.log(42)').length)
   const js = generatedFiles(src, inputs, false).files
   assert.ok(js.has('added.go'))
   assert.equal(js.has('dist/guest'), false)
   assert.equal(js.has('readme.md'), false)
-  assert.equal(new TextDecoder().decode(js.get('static/index.html')), 'new')
+  assert.ok(js.has('static/index.html'))
 })
 
 test('runs a declared Dockerfile script even when there is no default build', () => {
@@ -170,4 +170,20 @@ test('keeps relative links to exported files and directories within a new deploy
     '.out/server/manifest',
     '.out/server/node_modules/example',
   ])
+})
+
+const goFileLimit = /10,000 files/u
+const archiveFileLimit = /50,000 files/u
+test('allows large script exports while keeping the Go input count bounded', () => {
+  const src = new MemoryFs()
+  for (let index = 0; index <= 10000; index++) {
+    src.writeFile(`dist/${String(index)}`, 'x')
+  }
+  const files = new Map<string, Uint8Array>()
+  assert.equal(generatedFiles(src, files, false).files.size, 10001)
+  assert.throws(() => generatedFiles(src, files, true), goFileLimit)
+  for (let index = 10001; index <= 50000; index++) {
+    src.writeFile(`dist/${String(index)}`, '')
+  }
+  assert.throws(() => generatedFiles(src, files, false), archiveFileLimit)
 })

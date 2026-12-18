@@ -18,7 +18,8 @@ const bun = {
 type Files = ReadonlyMap<string, Uint8Array>
 type Log = (message: string) => void
 const project = '/tmp/project'
-const MAX_BYTES = 192 * 1024 ** 2
+const MiB = 1024 ** 2
+const archiveMiB = 512
 
 export function hasProjectBuild(files: Files, name = 'build'): boolean {
   const pkg = packageAt(files, 'package.json')
@@ -49,7 +50,7 @@ async function archives(files: Files, log: Log) {
       // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry downloads.
       const bytes = await download(pin)
       size += bytes.length
-      if (size > MAX_BYTES) {
+      if (size > 192 * MiB) {
         throw new Error('Locked package downloads exceed 192 MiB.')
       }
       inputs.writeFile(String(index), bytes)
@@ -145,9 +146,11 @@ export function generatedFiles(
   files: Files,
   go: boolean,
   outputs: readonly string[] = [],
-): { files: Map<string, Uint8Array>; links: string[] } {
-  const output = new Map<string, Uint8Array>()
+): { files: Set<string>; links: string[]; size: number } {
+  const output = new Set<string>()
   const candidates = new Map<string, string>()
+  const maxMiB = go ? 192 : archiveMiB
+  const maxFiles = go ? 10000 : 50000
   // A new deployment directory may contain its own hidden files and bundled
   // dependencies. Never widen the export for an existing workspace or Go.
   const inputs = !go && outputs.length > 0 ? [...files.keys()] : []
@@ -184,16 +187,29 @@ export function generatedFiles(
           candidates.set(path, target)
         }
       } else if (type === 'file' && !(go && GO_INPUT.test(path))) {
-        const bytes = source.readFile(path)
+        // MemoryFs.readFile copies the contents. The guest tar command only
+        // needs paths, so read bytes here only for same-size input comparisons.
+        const length = source.getattr(path).size
+        if (length === undefined) {
+          throw new Error(`Missing file size for ${path}.`)
+        }
         const before = files.get(path)
-        if (before?.length === bytes.length && bytes.every((byte, i) => before[i] === byte)) {
+        if (
+          before?.length === length &&
+          source.readFile(path).every((byte, i) => before[i] === byte)
+        ) {
           continue
         }
-        size += bytes.length
-        output.set(path, bytes)
+        size += length
+        output.add(path)
       }
-      if (size > MAX_BYTES || output.size + candidates.size > 10000) {
-        throw new Error('Build output exceeds 192 MiB or 10,000 files.')
+      if (size > maxMiB * MiB) {
+        throw new Error(`Build output exceeds ${String(maxMiB)} MiB.`)
+      }
+      if (output.size + candidates.size > maxFiles) {
+        throw new Error(
+          `Build output exceeds ${maxFiles.toLocaleString('en-US')} files including links.`,
+        )
       }
     }
   }
@@ -205,7 +221,7 @@ export function generatedFiles(
   const links: string[] = []
   if (candidates.size > 0) {
     const targets = new Set<string>()
-    for (const path of output.keys()) {
+    for (const path of output) {
       let part = path
       while (part && !targets.has(part)) {
         targets.add(part)
@@ -218,7 +234,7 @@ export function generatedFiles(
       }
     }
   }
-  return { files: output, links }
+  return { files: output, links, size }
 }
 
 async function pack(vm: KernelHandle, outputs: readonly string[]) {
@@ -226,12 +242,13 @@ async function pack(vm: KernelHandle, outputs: readonly string[]) {
     cwd: project,
     input: outputs.map((path) => `./${path}\n`).join(''),
     encoding: 'buffer',
-    maxBuffer: MAX_BYTES,
+    maxBuffer: archiveMiB * MiB,
   })
-  if (archive.exitCode !== 0 || archive.stdout.length === 0) {
+  const { stdout } = archive
+  if (archive.exitCode !== 0 || stdout.length === 0 || !(stdout.buffer instanceof ArrayBuffer)) {
     throw new Error('Could not package build script outputs.')
   }
-  return archive.stdout.slice()
+  return new Uint8Array(stdout.buffer, stdout.byteOffset, stdout.byteLength)
 }
 
 // Parse the lock in the guest with its existing YAML implementation. Keep the
@@ -386,14 +403,18 @@ export async function projectBuild(
     if (status.type !== 'exit' || status.code !== 0) {
       throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
-    const { files: outputs, links } = generatedFiles(source, baseline, go, settings.outputs)
+    const { files: outputs, links, size } = generatedFiles(source, baseline, go, settings.outputs)
     log(
-      `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} including ${[...outputs.keys()].slice(0, 4).join(', ')}`,
+      `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} (${(size / MiB).toFixed(1)} MiB) including ${[...outputs].slice(0, 4).join(', ')}`,
     )
     if (links.length > 0) {
-      log(`Preserving ${String(links.length)} relative links inside generated outputs`)
+      log(
+        `Preserving ${String(links.length)} relative ${links.length === 1 ? 'link' : 'links'} inside generated outputs`,
+      )
     }
-    return go ? outputs : await pack(vm, [...outputs.keys(), ...links])
+    return go
+      ? new Map([...outputs].map((path) => [path, source.readFile(path)]))
+      : await pack(vm, [...outputs, ...links])
   } finally {
     await vm.stop()
   }
