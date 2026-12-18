@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 
 import { MemoryFs } from 'unkernel/web'
 
-import { generatedFiles, hasProjectBuild } from '../pilot/project-script.ts'
+import { generatedFiles, hasProjectBuild, stageFiles } from '../pilot/project-script.ts'
+import { targetFor } from '../pilot/target.ts'
 
 const encoder = new TextEncoder()
 test('selects a project script only for an installable build', () => {
@@ -79,4 +80,24 @@ test('activates pnpm only for locked builds that declare an exact pnpm version',
     encoder.encode(JSON.stringify({ ...pkg, packageManager: 'npm@11.0.0' })),
   )
   assert.equal(hasProjectBuild(files), false)
+})
+
+test('applies local Dockerfile copies and defaults only when the project script runs', () => {
+  const files = new Map([
+    ['src/main.ts', encoder.encode('import "./config.ts"')],
+    ['docker/config.ts', encoder.encode('export const port = 8000')],
+  ])
+  const bytes = encoder.encode(
+    JSON.stringify({
+      script: 'build:docker',
+      scriptEnv: { PORT: '8000' },
+      scriptCopies: [{ source: 'docker/config.ts', path: 'src' }],
+    }),
+  )
+  const auto = targetFor(files, '', bytes)
+  assert.deepEqual(auto.environment, { PORT: '8000' })
+  assert.equal(targetFor(files, 'src/main.ts', bytes).environment, undefined)
+  const staged = stageFiles(files, new Set(), auto.copies)
+  assert.equal(staged.readText('src/config.ts'), 'export const port = 8000')
+  assert.equal(files.has('src/config.ts'), false)
 })
