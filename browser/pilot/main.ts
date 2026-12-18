@@ -28,8 +28,10 @@ function download(file: File, label: string) {
   return link
 }
 
-const form = document.querySelector('form')
-const button = element('button')
+const form = document.querySelector<HTMLFormElement>('main form')
+const button = element('main button')
+const dialog = document.querySelector('dialog')
+const fileURL = element('#file-url')
 const links = element('footer')
 
 function busy(active: boolean): void {
@@ -56,9 +58,12 @@ function build(request: BuildRequest): () => void {
   }
   tick()
   const timer = globalThis.setInterval(tick, 250)
+  const lifecycle = new AbortController()
   const worker = new Worker('run.js', { type: 'module' })
   function finish(state: 'done' | 'error' | 'cancelled', message: string): void {
     worker.terminate()
+    lifecycle.abort()
+    dialog?.close('deny')
     globalThis.clearInterval(timer)
     tick()
     panel.dataset['state'] = state
@@ -71,7 +76,24 @@ function build(request: BuildRequest): () => void {
     finish('error', 'Build failed')
   })
   worker.addEventListener('message', ({ data }: MessageEvent<BuildMessage>) => {
-    if ('log' in data) {
+    if ('approval' in data) {
+      if (!dialog) {
+        finish('error', 'Missing download controls')
+        return
+      }
+      fileURL.textContent = data.approval
+      status.textContent = 'Waiting for download approval'
+      dialog.returnValue = 'deny'
+      dialog.addEventListener(
+        'close',
+        () => {
+          status.textContent = 'Building and scanning'
+          worker.postMessage(dialog.returnValue === 'allow' ? data.approval : null, [])
+        },
+        { once: true, signal: lifecycle.signal },
+      )
+      dialog.showModal()
+    } else if ('log' in data) {
       append(data.log)
     } else if ('error' in data) {
       append(data.error)

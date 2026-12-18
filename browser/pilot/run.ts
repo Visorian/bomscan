@@ -24,8 +24,22 @@ interface Inventory {
 
 export type BuildMessage =
   | { log: string }
+  | { approval: string }
   | { error: string }
   | { outputs: Inventory[]; sha: string }
+
+async function approve(url: string): Promise<boolean> {
+  return await new Promise<boolean>((resolve) => {
+    globalThis.addEventListener(
+      'message',
+      (event: MessageEvent<unknown>) => {
+        resolve(event.data === url)
+      },
+      { once: true },
+    )
+    postMessage({ approval: url })
+  })
+}
 
 function log(message: string): void {
   postMessage({ log: message })
@@ -106,7 +120,7 @@ async function run(request: BuildRequest): Promise<void> {
   // let the build create assets before Go resolves its embed directives.
   const generated =
     !request.entry && request.skipScripts !== true && hasProjectBuild(files, target.script)
-      ? await projectBuild(files, executables, go, target, log)
+      ? await projectBuild(files, executables, go, target, log, approve)
       : undefined
   if (generated instanceof Map) {
     for (const [path, bytes] of generated) {

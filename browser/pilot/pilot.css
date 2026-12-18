@@ -215,3 +215,40 @@ details p {
     grid-template-columns: 1fr;
   }
 }
+dialog {
+  width: min(30rem, 80%);
+  padding: 1.3rem;
+  color: inherit;
+  background: #141721;
+  border: 1px solid #444c63;
+  border-radius: 0.6rem;
+}
+dialog::backdrop {
+  background: #06070bc9;
+}
+dialog p {
+  margin: 0.6rem 0 1rem;
+}
+dialog code {
+  display: block;
+  background: #090b11;
+  padding: 0.8rem;
+  border-radius: 0.4rem;
+  overflow-wrap: anywhere;
+  max-height: 28vh;
+  overflow-y: auto;
+}
+dialog form {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin: 1.25rem 0 0;
+}
+dialog button[value='deny'] {
+  background: #32394d;
+  color: #fff;
+}
+dialog button[value='deny']:hover {
+  background: #444c63;
+}

@@ -82,10 +82,18 @@ The pilot reads the Dockerfile to find a Go or esbuild target and a package scri
 
 ### Project scripts
 
-The browser verifies npm tarballs against their SHA-512 digests. The project runs in a Linux arm64 guest without a network interface. Installation skips dependency lifecycle hooks. Missing integrity records, native extensions and scripts that need the network can stop a build.
+The browser verifies npm tarballs against their SHA-512 digests. The project runs in a Linux arm64 guest without a network interface. Installation skips dependency lifecycle hooks. Missing integrity records, native extensions and unsupported network operations can stop a build.
 
 - For npm lockfiles v2 and v3, the guest runs the script with Bun. Projects without declared dependencies can run without a lockfile. Bun and the runtime libraries cost about 40 MiB on the first run.
 - For pnpm lockfiles v9, declare an exact pnpm version in `packageManager` or `engines.pnpm`. The browser loads the workspace installer and verified Linux arm64 musl pnpm executable only for that build. The release must publish that executable. For example, pnpm 12.3.4 adds about 18 MB. The installer uses browser memory for up to 1.5 GiB of expanded dependencies. It supports registry packages and local workspace links. The guest runs pnpm offline. For Prisma client generation it can use the schema Wasm binary that ships with the CLI.
+
+### Files requested by project scripts
+
+When a script requests a file with a plain HTTPS GET through `fetch` or `https.get`, the tab shows the full URL. Check the hostname and path before choosing **Download file**. The project controls the URL and the server sees it. **Deny** or Escape returns an error to the script without contacting the server. An optional step can handle that error and continue.
+
+The tab asks once per distinct URL in each build. It shares the same read-only file across repeat requests and remembers denials until the build ends. It logs the SHA-256 digest of each download. These files can change between builds. Source files, locked dependencies and compiler tools still follow their usual verification steps.
+
+The tab requires Chrome's public address check and a cross-origin server that allows browser reads. It sends no cookies, credentials, referrer or script headers. It rejects IP literals, custom ports, query strings, fragments and redirects. A build can request up to 32 distinct URLs and download up to 192 MiB this way.
 
 ### Build outputs
 
