@@ -224,6 +224,17 @@ function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
   }
 }
 
+// Prisma generate uses its own Wasm build, but checks for an engine path
+// before running. Point only that invocation at the bundled binary. Commands
+// that actually need a native engine must still fail in the offline guest.
+const prisma = `#!/bin/sh
+if [ "$1" = generate ] && [ -z "$PRISMA_SCHEMA_ENGINE_BINARY" ]; then
+  export PRISMA_SCHEMA_ENGINE_BINARY="\${0%/*}/../prisma/build/prisma_schema_build_bg.wasm"
+  export CHECKPOINT_DISABLE=1
+fi
+exec "$0.cli" "$@"
+`
+
 function link(source: MemoryFs, { directory, name, target }: Link) {
   const path = directory + name
   if (path === target) {
@@ -247,7 +258,16 @@ function link(source: MemoryFs, { directory, name, target }: Link) {
       if (source.exists(executable)) {
         source.setattr(executable, { mode: 0o755 })
       }
-      source.writeLink(command, `/tmp/project/${executable}`)
+      if (
+        key === 'prisma' &&
+        name === 'prisma' &&
+        source.exists(`${target}/build/prisma_schema_build_bg.wasm`)
+      ) {
+        source.writeLink(`${command}.cli`, `/tmp/project/${executable}`)
+        source.writeFile(command, prisma, { mode: 0o755 })
+      } else {
+        source.writeLink(command, `/tmp/project/${executable}`)
+      }
     }
   }
 }

@@ -195,3 +195,27 @@ test('rejects tampered archives, symlinks, path traversal and executable escapes
   const bin = archive('plugin', '../escape')
   await assert.rejects(install(project(), onePlugin(bin), new Map([[pluginURL, bin]])), invalidBin)
 })
+
+test('uses the bundled Prisma Wasm engine only for client generation', async () => {
+  const source = project()
+  const bytes = archive(
+    'prisma',
+    'build/index.js',
+    Buffer.concat([
+      entry('package/build/index.js', 'script'),
+      entry('package/build/prisma_schema_build_bg.wasm', 'wasm'),
+    ]),
+  )
+  await install(
+    source,
+    {
+      lockfileVersion: '9.0',
+      importers: { '.': { dependencies: { prisma: { version: '1.0.0' } } } },
+      packages: { 'prisma@1.0.0': { resolution: resolution(bytes) } },
+      snapshots: { 'prisma@1.0.0': {} },
+    },
+    new Map([['https://registry.npmjs.org/prisma/-/prisma-1.0.0.tgz', bytes]]),
+  )
+  assert.ok(source.readText('node_modules/.bin/prisma').includes('prisma_schema_build_bg.wasm'))
+  assert.ok(source.readlink('node_modules/.bin/prisma.cli').endsWith('prisma/build/index.js'))
+})
