@@ -1,0 +1,205 @@
+import { createKernel, MemoryFs } from 'unkernel/web'
+import type { KernelHandle } from 'unkernel/web'
+
+import { fields, optional } from '../../shared/json.ts'
+import { download } from './inputs.ts'
+import { packageAt } from './javascript-npm.ts'
+import { npmInstall } from './npm-install.ts'
+
+const bun = {
+  url: 'https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.2.tgz',
+  sha512:
+    '+Sm6y+lSiSFBOtXmnekp5Q6n1tUKlyv71FCPWBc61Cgb14T5eBs8SN/nh4MUCOKzONkI3O+as3MGUgikS4aCBQ==',
+}
+type Files = ReadonlyMap<string, Uint8Array>
+type Log = (message: string) => void
+const project = '/tmp/project'
+const MAX_BYTES = 192 * 1024 ** 2
+
+export function hasProjectBuild(files: Files): boolean {
+  const pkg = packageAt(files, 'package.json')
+  const script = optional(pkg.get('scripts'), fields)?.get('build')
+  if (typeof script !== 'string' || !script.trim()) {
+    return false
+  }
+  return (
+    files.has('package-lock.json') ||
+    ![
+      'dependencies',
+      'devDependencies',
+      'optionalDependencies',
+      'peerDependencies',
+      'workspaces',
+    ].some((field) => pkg.has(field))
+  )
+}
+
+async function archives(files: Files, log: Log) {
+  const install = files.has('package-lock.json') ? npmInstall(files) : []
+  log(`Reading ${String(install.length)} locked packages for the build guest`)
+  const inputs = new MemoryFs()
+  const queue = install.entries()
+  let count = 0
+  let size = 0
+  async function fetchPackage() {
+    for (const [index, { pin }] of queue) {
+      // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry downloads.
+      const bytes = await download(pin)
+      size += bytes.length
+      if (size > MAX_BYTES) {
+        throw new Error('Locked package downloads exceed 192 MiB.')
+      }
+      inputs.writeFile(String(index), bytes)
+      count++
+      if (count % 25 === 0 || count === install.length) {
+        log(`Verified ${String(count)} / ${String(install.length)} packages`)
+      }
+    }
+  }
+  async function tools() {
+    const response = await fetch('./runtime-libs.tar.gz')
+    if (!response.ok) {
+      throw new Error('Could not load the guest runtime libraries.')
+    }
+    inputs.writeFile('libs', new Uint8Array(await response.arrayBuffer()))
+    inputs.writeFile('bun', await download(bun))
+  }
+  await Promise.all([
+    tools(),
+    ...Array.from({ length: Math.min(install.length, 10) }, fetchPackage),
+  ])
+  inputs.writeFile(
+    'packages',
+    install.map(({ path }, index) => `${String(index)} ${path}\n`).join(''),
+  )
+  inputs.writeFile(
+    'bins',
+    install.flatMap(({ bins }) => bins.map(({ path, target }) => `${path} ${target}\n`)).join(''),
+  )
+  return inputs
+}
+
+// No project content is interpolated into this script. Package installs never
+// run lifecycle hooks. Only the isolated guest executes the project's build.
+const setup = `
+tar -xzf /archives/libs -C /
+tar -xzf /archives/bun -C /tmp package/bin/bun
+ln -s /tmp/package/bin/bun /bin/bun
+ln -s /tmp/package/bin/bun /bin/node
+ln -s /bin/env /usr/bin/env
+ln -s /lib/ld-musl-aarch64.so.1 /usr/bin/ldd
+cd /tmp
+mkdir -p node_modules
+while read -r index path; do
+  mkdir -p "$path"
+  tar -xzf "/archives/$index" -C "$path" --strip-components=1
+done < /archives/packages
+while read -r path target; do
+  mkdir -p "\${path%/*}"
+  ln -s "$target" "$path"
+  chmod +x "$path"
+done < /archives/bins
+`
+
+const UNSAFE = /[\p{Cc}\\]/u
+const GO_INPUT = /(?:^|\/)(?:go\.(?:mod|sum|work)|vendor\/)|\.(?:go|syso|s|h)$/iu
+
+// Read only regular generated files. Guest links must never be resolved on
+// the host, and a frontend build must not rewrite Go's package graph.
+export function generatedFiles(
+  source: MemoryFs,
+  files: Files,
+  go: boolean,
+): Map<string, Uint8Array> {
+  const output = new Map<string, Uint8Array>()
+  const dirs = ['']
+  let size = 0
+  while (dirs.length > 0) {
+    const dir = dirs.pop() ?? ''
+    for (const { name, type } of source.readdir(dir)) {
+      if (name === 'node_modules' || name.startsWith('.') || UNSAFE.test(name)) {
+        continue
+      }
+      const path = dir + name
+      if (type === 'dir') {
+        dirs.push(`${path}/`)
+      } else if (type === 'file' && !files.has(path) && !(go && GO_INPUT.test(path))) {
+        const bytes = source.readFile(path)
+        size += bytes.length
+        if (size > MAX_BYTES || output.size >= 10000) {
+          throw new Error('Build output exceeds 192 MiB or 10,000 files.')
+        }
+        output.set(path, bytes)
+      }
+    }
+  }
+  if (output.size === 0) {
+    throw new Error('The build script did not create any exportable files.')
+  }
+  return output
+}
+
+async function pack(vm: KernelHandle, outputs: Files) {
+  const archive = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
+    cwd: project,
+    input: [...outputs.keys()].map((path) => `./${path}\n`).join(''),
+    encoding: 'buffer',
+    maxBuffer: MAX_BYTES,
+  })
+  if (archive.exitCode !== 0 || archive.stdout.length === 0) {
+    throw new Error('Could not package build script outputs.')
+  }
+  return archive.stdout.slice()
+}
+
+export async function projectBuild(
+  files: Files,
+  go: boolean,
+  log: Log,
+): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
+  const source = new MemoryFs()
+  for (const [path, bytes] of files) {
+    if (path.split('/').includes('node_modules')) {
+      throw new Error('Expected source files without node_modules.')
+    }
+    source.writeFile(path, bytes)
+  }
+  source.writeLink('node_modules', '/tmp/node_modules')
+  const inputs = await archives(files, log)
+  const vm = await createKernel({
+    kernel: new URL('unkernel.wasm', location.href).href,
+    memoryMiB: 1024,
+    mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
+  })
+  try {
+    log('Preparing the offline Linux guest')
+    const installed = await vm.exec('sh', ['-ec', setup])
+    if (installed.exitCode !== 0) {
+      throw new Error(installed.stderr || 'Could not install build tools.')
+    }
+    log('Running package.json build in the offline guest')
+    const result = await vm.exec('/bin/bun', ['run', '--bun', 'build'], {
+      cwd: project,
+      env: {
+        PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
+        BUN_JSC_useJIT: 'false',
+        BUN_DISABLE_CRASH_REPORTING: '1',
+        BUN_INSTALL_AUTO: 'disable',
+        CI: 'true',
+      },
+      maxBuffer: 4 * 1024 ** 2,
+    })
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `Project build failed.\n${result.stdout.slice(-1000)}\n${result.stderr.slice(-3000)}`,
+      )
+    }
+    const outputs = generatedFiles(source, files, go)
+    log(
+      `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} including ${[...outputs.keys()].slice(0, 4).join(', ')}`,
+    )
+    return go ? outputs : await pack(vm, outputs)
+  } finally {
+    await vm.stop()
+  }
+}
