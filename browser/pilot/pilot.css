@@ -149,6 +149,10 @@ footer {
   overflow-wrap: anywhere;
   gap: 0.4rem 1rem;
 }
+footer p {
+  flex-basis: 100%;
+  max-width: none;
+}
 a {
   color: var(--accent);
   text-underline-offset: 3px;
