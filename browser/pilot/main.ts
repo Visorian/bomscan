@@ -77,22 +77,26 @@ function build(request: BuildRequest): () => void {
       append(data.error)
       finish('error', 'Build failed')
     } else {
-      const summary =
-        data.components === 1 ? '1 component' : `${String(data.components)} components`
-      const size = (data.artifact.size / 1024 ** 2).toFixed(1)
-      const coverage = document.createElement('p')
-      coverage.textContent = data.scope
-      if (data.images.length > 0) {
-        coverage.append(` Excluded Dockerfile images: ${data.images.join(', ')}.`)
+      for (const result of data.outputs) {
+        let summary = 'Unscanned'
+        if (result.components !== undefined) {
+          summary =
+            result.components === 1 ? '1 component' : `${String(result.components)} components`
+        }
+        const size = (result.artifact.size / 1024 ** 2).toFixed(1)
+        const coverage = document.createElement('p')
+        coverage.textContent = result.scope
+        links.append(
+          coverage,
+          `${summary} · ${data.sha.slice(0, 10)}`,
+          download(result.artifact, `${result.artifact.name} (${size} MiB)`),
+        )
+        if (result.sbom) {
+          links.append(download(result.sbom, 'CycloneDX JSON'))
+          append(`Detected ${summary} in ${result.artifact.name}.`)
+        }
       }
-      links.append(
-        coverage,
-        `${summary} · ${data.sha.slice(0, 10)}`,
-        download(data.artifact, `${data.artifact.name} (${size} MiB)`),
-        download(data.sbom, 'CycloneDX JSON'),
-      )
       links.hidden = false
-      append(`Detected ${summary} in ${data.artifact.name}.`)
       finish('done', 'Artifact scan complete')
     }
   })

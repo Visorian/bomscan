@@ -18,8 +18,8 @@
       <h1>Build and scan</h1>
       <p>
         Compile a public Go, TypeScript or JavaScript project in this tab. Download the generated
-        files and their CycloneDX inventory. The scan excludes container images and packages
-        installed by Dockerfile commands.
+        files and their CycloneDX inventory. For supported Go Dockerfiles you can also download the
+        runtime filesystem and its inventory.
       </p>
       <form>
         <label for="repository">GitHub repository</label>
@@ -78,14 +78,17 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
         </p>
         <p>
           For projects with an npm lockfile or no declared dependencies, the guest can run the
-          package.json build script with Bun. Go can embed the generated assets in a Linux amd64
-          executable with cgo disabled. JavaScript and TypeScript builds return a tar of generated
-          files. Other source builds use esbuild. Set an entry point to skip project scripts.
+          package.json script selected by the Dockerfile or the default build script with Bun. Go
+          can embed the generated assets in a Linux amd64 executable with cgo disabled. JavaScript
+          and TypeScript builds return a tar of generated files. Other source builds use esbuild.
+          Set an entry point to skip project scripts.
         </p>
         <p>
-          The pilot can infer an entry point from a Dockerfile. It skips container layers and
-          Dockerfile shell instructions. Bomscan only inventories components it can identify in the
-          generated files. Downloads last until the next build or until you close this tab.
+          For a single Go executable, the pilot can assemble a runtime from scratch or from
+          supported Docker Official Images published in Git. It handles simple Alpine upgrades,
+          package installs and links. Package scripts and other Dockerfile commands stay disabled.
+          The filesystem archive omits image configuration. Each inventory covers its own download.
+          Downloads last until the next build or until you close this tab.
         </p>
         <a href="licenses/NOTICE.md">Software notices</a>
       </details>

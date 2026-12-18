@@ -6,6 +6,7 @@ import { buildJS } from './javascript.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
+import { assembleRuntime } from './runtime.ts'
 import { targetFor } from './target.ts'
 
 declare function postMessage(message: BuildMessage): void
@@ -14,10 +15,17 @@ declare class Go {
   run(instance: WebAssembly.Instance): Promise<void>
 }
 
+interface Inventory {
+  artifact: File
+  sbom?: File
+  components?: number
+  scope: string
+}
+
 export type BuildMessage =
   | { log: string }
   | { error: string }
-  | { artifact: File; sbom: File; components: number; sha: string; scope: string; images: string[] }
+  | { outputs: Inventory[]; sha: string }
 
 function log(message: string): void {
   postMessage({ log: message })
@@ -91,7 +99,7 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const target = targetFor(files, request.entry, recipe)
   if (target.images.length > 0) {
-    log(`Dockerfile bases excluded from this source build: ${target.images.join(', ')}`)
+    log(`Dockerfile bases: ${target.images.join(', ')}`)
   }
   const go = target.language === 'Go'
   // An explicit source entry bypasses project scripts. For mixed projects,
@@ -124,12 +132,54 @@ async function run(request: BuildRequest): Promise<void> {
     scope = 'Scanned the selected bundles only. No project build script ran.'
   }
   const filename = go ? name : `${name}.tar`
-  const artifact = new File([data], filename, { type: 'application/octet-stream' })
-  log(`Scanning ${filename} with Bomscan`)
-  const json = await helper(module, go ? 'executable' : 'tar', data, filename)
-  const components = array(fields(parse(new TextDecoder().decode(json))).get('components')).length
-  const sbom = new File([json], `${name}.cdx.json`, { type: 'application/json' })
-  postMessage({ artifact, components, sbom, sha, scope, images: target.images })
+  async function inventory(
+    bytes: Uint8Array<ArrayBuffer>,
+    path: string,
+    description: string,
+    executable: boolean,
+  ) {
+    log(`Scanning ${path} with Bomscan`)
+    const json = await helper(module, executable ? 'executable' : 'tar', bytes, path)
+    return {
+      artifact: new File([bytes], path, { type: 'application/octet-stream' }),
+      components: array(fields(parse(new TextDecoder().decode(json))).get('components')).length,
+      sbom: new File([json], `${executable ? path : path.slice(0, -4)}.cdx.json`, {
+        type: 'application/json',
+      }),
+      scope: description,
+    }
+  }
+  if (target.images.length > 0) {
+    scope += ` Excluded Dockerfile images: ${target.images.join(', ')}.`
+  }
+  const standalone = await inventory(data, filename, scope, go)
+  const outputs: Inventory[] = [standalone]
+  if (target.runtime) {
+    const plan = target.runtime
+    try {
+      log(`Assembling ${plan.base} with the executable at ${plan.binary}`)
+      const root = await assembleRuntime(plan, data, log)
+      let description = `Runtime filesystem from ${plan.base} with ${plan.binary}.`
+      if (plan.upgrade || plan.packages.length > 0) {
+        description += ' Alpine package scripts were disabled.'
+      }
+      const path = `${name}.rootfs.tar`
+      try {
+        outputs.unshift(await inventory(root, path, description, false))
+      } catch (error) {
+        log(`Runtime scan failed. ${error instanceof Error ? error.message : String(error)}`)
+        outputs.unshift({
+          artifact: new File([root], path),
+          scope: `${description} No runtime inventory available.`,
+        })
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      log(`Runtime scan unavailable. ${reason}`)
+      standalone.scope += ' Runtime assembly did not complete.'
+    }
+  }
+  postMessage({ outputs, sha })
 }
 
 async function start(request: BuildRequest): Promise<void> {
