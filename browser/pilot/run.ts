@@ -97,8 +97,8 @@ async function run(request: BuildRequest): Promise<void> {
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
   const generated =
-    !request.entry && hasProjectBuild(files)
-      ? await projectBuild(files, executables, go, log)
+    !request.entry && hasProjectBuild(files, target.script)
+      ? await projectBuild(files, executables, go, target.script ?? 'build', log)
       : undefined
   if (generated instanceof Map) {
     for (const [path, bytes] of generated) {

@@ -16,9 +16,9 @@ type Log = (message: string) => void
 const project = '/tmp/project'
 const MAX_BYTES = 192 * 1024 ** 2
 
-export function hasProjectBuild(files: Files): boolean {
+export function hasProjectBuild(files: Files, name = 'build'): boolean {
   const pkg = packageAt(files, 'package.json')
-  const script = optional(pkg.get('scripts'), fields)?.get('build')
+  const script = optional(pkg.get('scripts'), fields)?.get(name)
   if (typeof script !== 'string' || !script.trim()) {
     return false
   }
@@ -156,6 +156,7 @@ export async function projectBuild(
   files: Files,
   executables: ReadonlySet<string>,
   go: boolean,
+  script: string,
   log: Log,
 ): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
   const source = new MemoryFs()
@@ -178,8 +179,8 @@ export async function projectBuild(
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
     }
-    log('Running package.json build in the offline guest')
-    const result = await vm.exec('/bin/bun', ['run', '--bun', 'build'], {
+    log(`Running package.json ${script} in the offline guest`)
+    const result = await vm.exec('/bin/bun', ['run', '--bun', script], {
       cwd: project,
       env: {
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',

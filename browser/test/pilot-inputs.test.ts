@@ -157,3 +157,10 @@ test('identifies a failed file host and explains how to resume a large checkout'
     interrupted,
   )
 })
+
+test('respects the Dockerfile script only for automatic builds', () => {
+  const recipe = text.encode(JSON.stringify({ script: 'assemble:web' }))
+  const files = new Map<string, Uint8Array>()
+  assert.equal(targetFor(files, '', recipe).script, 'assemble:web')
+  assert.equal(targetFor(files, 'manual.ts', recipe).script, undefined)
+})

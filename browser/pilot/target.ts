@@ -47,18 +47,20 @@ export function targetFor(
   files: ReadonlyMap<string, Uint8Array>,
   entry: string,
   recipe?: Uint8Array,
-): { language: 'JavaScript' | 'Go'; entry: string; images: string[] } {
+): { language: 'JavaScript' | 'Go'; entry: string; images: string[]; script?: string } {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
+  const script = hints.get('script')
+  const settings = !entry && typeof script === 'string' ? { images, script } : { images }
   const go = string(hints.get('goEntry') ?? '')
   const js = string(hints.get('jsEntry') ?? '')
   const requested = entry || (go && js ? '' : go || js)
   if (requested ? SCRIPT.test(requested) : !files.has('go.mod')) {
-    return { language: 'JavaScript', entry: requested, images }
+    return { language: 'JavaScript', entry: requested, ...settings }
   }
   return {
     language: 'Go',
     entry: requested ? goEntry(requested) : '',
-    images,
+    ...settings,
   }
 }
