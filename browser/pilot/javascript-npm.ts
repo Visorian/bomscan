@@ -137,7 +137,13 @@ export async function resolvePackage(
   if (!release) {
     throw new Error(`Cannot resolve ${name}@${spec}${pins ? ' in the lockfile' : ''}.`)
   }
-  const { version, integrity } = release
+  return registryPin(name, release.version, release.integrity)
+}
+
+export function registryPin(name: string, version: string, integrity: string): PackagePin {
+  if (!PACKAGE.test(name) || !VERSION.test(version)) {
+    throw new Error(`Invalid npm package: ${name}@${version}.`)
+  }
   const sha512 = HASH.exec(integrity)?.groups?.['hash']
   if (sha512 === undefined) {
     throw new Error(`Missing SHA-512 integrity for ${name}@${version}.`)
