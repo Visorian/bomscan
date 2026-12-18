@@ -45,21 +45,44 @@ export function mainPackage(listing: string): string {
   throw new Error(`Choose a Go entry from ${[...commands].toSorted().join(', ')}.`)
 }
 
+export interface ScriptSettings {
+  script?: string
+  environment?: Record<string, string>
+  copies?: { source: string; path: string }[]
+}
+
+function scriptSettings(hints: ReadonlyMap<string, unknown>): ScriptSettings {
+  const script = hints.get('script')
+  if (typeof script !== 'string') {
+    return {}
+  }
+  const settings: ScriptSettings = { script }
+  if (hints.has('scriptEnv')) {
+    const env = fields(hints.get('scriptEnv'))
+    settings.environment = Object.fromEntries([...env].map(([key, value]) => [key, string(value)]))
+  }
+  if (hints.has('scriptCopies')) {
+    settings.copies = array(hints.get('scriptCopies')).map((item) => {
+      const pair = fields(item)
+      return { source: string(pair.get('source')), path: string(pair.get('path')) }
+    })
+  }
+  return settings
+}
+
 export function targetFor(
   files: ReadonlyMap<string, Uint8Array>,
   entry: string,
   recipe?: Uint8Array,
-): {
+): ScriptSettings & {
   language: 'JavaScript' | 'Go'
   entry: string
   images: string[]
-  script?: string
   runtime?: RuntimePlan
 } {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
-  const script = hints.get('script')
-  const settings = !entry && typeof script === 'string' ? { images, script } : { images }
+  const settings = entry ? { images } : { images, ...scriptSettings(hints) }
   const go = string(hints.get('goEntry') ?? '')
   const js = string(hints.get('jsEntry') ?? '')
   const requested = entry || (go && js ? '' : go || js)

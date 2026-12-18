@@ -106,7 +106,7 @@ async function run(request: BuildRequest): Promise<void> {
   // let the build create assets before Go resolves its embed directives.
   const generated =
     !request.entry && hasProjectBuild(files, target.script)
-      ? await projectBuild(files, executables, go, target.script ?? 'build', log)
+      ? await projectBuild(files, executables, go, target, log)
       : undefined
   if (generated instanceof Map) {
     for (const [path, bytes] of generated) {

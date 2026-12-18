@@ -6,6 +6,7 @@ import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
 import { npmInstall } from './npm-install.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
+import type { ScriptSettings } from './target.ts'
 
 const bun = {
   url: 'https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.2.tgz',
@@ -194,13 +195,11 @@ async function preparePnpm(
   await pnpmInstall(parse(lock.stdout), source, log)
 }
 
-export async function projectBuild(
+export function stageFiles(
   files: Files,
   executables: ReadonlySet<string>,
-  go: boolean,
-  script: string,
-  log: Log,
-): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
+  copies: ScriptSettings['copies'],
+): MemoryFs {
   const source = new MemoryFs()
   for (const [path, bytes] of files) {
     if (path.split('/').includes('node_modules')) {
@@ -208,6 +207,32 @@ export async function projectBuild(
     }
     source.writeFile(path, bytes.slice(), { mode: executables.has(path) ? 0o755 : 0o644 })
   }
+  for (const { source: from, path } of copies ?? []) {
+    const bytes = files.get(from)
+    if (!bytes) {
+      throw new Error(`Expected a regular Dockerfile source file at ${from}.`)
+    }
+    const prefix = path.endsWith('/') ? path : `${path}/`
+    const directory =
+      path.endsWith('/') || [...files.keys()].some((file) => file.startsWith(prefix))
+    const dest = directory ? prefix + from.slice(from.lastIndexOf('/') + 1) : path
+    if (dest.split('/').includes('node_modules')) {
+      throw new Error('Cannot copy project files into node_modules.')
+    }
+    source.writeFile(dest, bytes.slice(), { mode: executables.has(from) ? 0o755 : 0o644 })
+  }
+  return source
+}
+
+export async function projectBuild(
+  files: Files,
+  executables: ReadonlySet<string>,
+  go: boolean,
+  settings: ScriptSettings,
+  log: Log,
+): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
+  const script = settings.script ?? 'build'
+  const source = stageFiles(files, executables, settings.copies)
   const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
   if (pnpm === undefined) {
     source.writeLink('node_modules', '/tmp/node_modules')
@@ -233,6 +258,7 @@ export async function projectBuild(
     const result = await vm.exec(manager, args, {
       cwd: project,
       env: {
+        ...settings.environment,
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
         ...(pnpm === undefined
           ? {}
