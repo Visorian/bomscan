@@ -12,6 +12,7 @@ import (
 // SourceRuntime describes only the final filesystem changes the browser can
 // reproduce around a single executable. No RUN text crosses into the guest.
 type SourceRuntime struct {
+	Prebuilt string       `json:"prebuilt,omitempty"`
 	Base     string       `json:"base"`
 	Binary   string       `json:"binary"`
 	Packages []string     `json:"packages"`
@@ -46,6 +47,7 @@ func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
 		return nil
 	}
 	rt := &SourceRuntime{Base: final.BaseName, Packages: []string{}, Links: []SourceLink{}}
+	var entrypoint string
 	for _, cmd := range final.Commands {
 		switch c := cmd.(type) {
 		case *instructions.CopyCommand:
@@ -55,6 +57,14 @@ func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
 				return nil
 			}
 			rt.Binary = c.DestPath
+			if prebuilt {
+				rt.Prebuilt = path.Base(c.SourcePaths[0])
+			}
+		case *instructions.EntrypointCommand:
+			entrypoint = ""
+			if !c.PrependShell && len(c.CmdLine) > 0 {
+				entrypoint = c.CmdLine[0]
+			}
 		case *instructions.RunCommand:
 			if rt.Binary == "" || rt.Base == "scratch" || len(c.FlagsUsed) != 0 || len(c.Files) != 0 || !c.PrependShell {
 				return nil
@@ -69,14 +79,16 @@ func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
 				return nil
 			}
 		case *instructions.LabelCommand, *instructions.UserCommand, *instructions.ExposeCommand,
-			*instructions.CmdCommand, *instructions.EntrypointCommand, *instructions.HealthCheckCommand,
+			*instructions.CmdCommand, *instructions.HealthCheckCommand,
 			*instructions.EnvCommand, *instructions.ArgCommand, *instructions.StopSignalCommand:
 			// Metadata only.
 		default:
 			return nil
 		}
 	}
-	if rt.Binary == "" {
+	// A staged file could also be data. Only substitute a missing executable
+	// when its exact final path is the declared entry point.
+	if rt.Binary == "" || (prebuilt && entrypoint != rt.Binary) {
 		return nil
 	}
 	return rt

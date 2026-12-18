@@ -17,6 +17,12 @@ test('uses the single Go runtime destination only with the detected target', () 
   assert.deepEqual(targetFor(files, '', bytes).runtime, runtime)
   assert.equal(targetFor(files, './cmd/other', bytes).runtime, undefined)
   assert.equal(targetFor(new Map(), '', bytes).runtime, undefined)
+  const staged = new TextEncoder().encode(
+    JSON.stringify({ runtime: { ...runtime, prebuilt: 'service' } }),
+  )
+  assert.deepEqual(targetFor(files, '', staged).runtime, runtime)
+  files.set('service', new Uint8Array([42]))
+  assert.equal(targetFor(files, '', staged).runtime, undefined)
 })
 
 test('the base supplies an Alpine release and repository name, never a download host', () => {

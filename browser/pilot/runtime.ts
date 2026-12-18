@@ -18,8 +18,7 @@ export interface RuntimePlan {
   upgrade: boolean
   links: { path: string; target: string }[]
 }
-export function runtimePlan(value: unknown): RuntimePlan {
-  const hint = fields(value)
+export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
   return {
     base: string(hint.get('base')),
     binary: string(hint.get('binary')),
