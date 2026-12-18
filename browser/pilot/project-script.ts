@@ -247,11 +247,13 @@ export async function projectBuild(
   const vm = await createKernel({
     commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
     kernel: new URL('unkernel.wasm', location.href).href,
-    memoryMiB: 1024,
+    // Workspace type checking can exceed 1 GiB. Use the desktop guest limit
+    // for pnpm workspaces only. Wasm pages are committed as the guest uses them.
+    memoryMiB: pnpm !== undefined && files.has('pnpm-workspace.yaml') ? 3584 : 1024,
     mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
   })
   try {
-    log('Preparing the offline Linux guest')
+    log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`)
     const installed = await vm.exec('sh', ['-ec', setup])
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
