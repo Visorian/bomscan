@@ -63,3 +63,20 @@ test('runs a declared Dockerfile script even when there is no default build', ()
   assert.ok(hasProjectBuild(files, 'assemble:web'))
   assert.equal(hasProjectBuild(files, 'missing'), false)
 })
+
+test('activates pnpm only for locked builds that declare an exact pnpm version', () => {
+  const pkg = {
+    scripts: { build: 'pnpm -r run compile' },
+    dependencies: { dependency: '1.0.0' },
+    packageManager: 'pnpm@12.3.4',
+  }
+  const files = new Map([['package.json', encoder.encode(JSON.stringify(pkg))]])
+  assert.equal(hasProjectBuild(files), false)
+  files.set('pnpm-lock.yaml', encoder.encode("lockfileVersion: '9.0'"))
+  assert.ok(hasProjectBuild(files))
+  files.set(
+    'package.json',
+    encoder.encode(JSON.stringify({ ...pkg, packageManager: 'npm@11.0.0' })),
+  )
+  assert.equal(hasProjectBuild(files), false)
+})
