@@ -136,3 +136,17 @@ test('resolves chains independent of fetch order and rejects link cycles', async
     globalThis.fetch = original
   }
 })
+
+const interrupted = /raw\.githubusercontent\.com.*verified files/iu
+const interruptedRequest = async (): Promise<Response> => {
+  throw new TypeError('Failed to fetch')
+}
+test('identifies a failed file host and explains how to resume a large checkout', async () => {
+  await assert.rejects(
+    download(
+      { url: 'https://raw.githubusercontent.com/example/project/file', blob },
+      interruptedRequest,
+    ),
+    interrupted,
+  )
+})
