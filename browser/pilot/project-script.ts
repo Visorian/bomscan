@@ -104,6 +104,7 @@ done < /archives/bins
 `
 
 const UNSAFE = /[\p{Cc}\\]/u
+const PRIVATE_PATH = /(?:^|\/)(?:\.|node_modules(?:\/|$))/u
 const GO_INPUT = /(?:^|\/)(?:go\.(?:mod|sum|work)|vendor\/)|\.(?:go|syso|s|h)$/iu
 
 // Read only regular generated files. Guest links must never be resolved on
@@ -112,17 +113,37 @@ export function generatedFiles(
   source: MemoryFs,
   files: Files,
   go: boolean,
+  outputs: readonly string[] = [],
 ): Map<string, Uint8Array> {
   const output = new Map<string, Uint8Array>()
+  // A new deployment directory may contain its own hidden files and bundled
+  // dependencies. Never widen the export for an existing workspace or Go.
+  const inputs = !go && outputs.length > 0 ? [...files.keys()] : []
+  const trees = go
+    ? []
+    : outputs.filter(
+        (root) => !files.has(root) && !inputs.some((key) => key.startsWith(`${root}/`)),
+      )
   const dirs = ['']
   let size = 0
   while (dirs.length > 0) {
     const dir = dirs.pop() ?? ''
     for (const { name, type } of source.readdir(dir)) {
-      if (name === 'node_modules' || name.startsWith('.') || UNSAFE.test(name)) {
+      if (UNSAFE.test(name)) {
         continue
       }
       const path = dir + name
+      if (
+        PRIVATE_PATH.test(path) &&
+        !trees.some(
+          (root) =>
+            path === root ||
+            path.startsWith(`${root}/`) ||
+            (type === 'dir' && root.startsWith(`${path}/`)),
+        )
+      ) {
+        continue
+      }
       if (type === 'dir') {
         dirs.push(`${path}/`)
       } else if (type === 'file' && !(go && GO_INPUT.test(path))) {
@@ -307,7 +328,7 @@ export async function projectBuild(
     if (status.type !== 'exit' || status.code !== 0) {
       throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
-    const outputs = generatedFiles(source, baseline, go)
+    const outputs = generatedFiles(source, baseline, go, settings.outputs)
     log(
       `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} including ${[...outputs.keys()].slice(0, 4).join(', ')}`,
     )

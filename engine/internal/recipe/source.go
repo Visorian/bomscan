@@ -15,13 +15,14 @@ import (
 
 // SourceHints contains external images and unambiguous source targets from a Dockerfile.
 type SourceHints struct {
-	Images       []string          `json:"images"`
-	GoEntry      string            `json:"goEntry"`
-	JSEntry      string            `json:"jsEntry"`
-	Script       string            `json:"script,omitempty"`
-	ScriptEnv    map[string]string `json:"scriptEnv,omitempty"`
-	ScriptCopies []ScriptCopy      `json:"scriptCopies,omitempty"`
-	Runtime      *SourceRuntime    `json:"runtime,omitempty"`
+	Images        []string          `json:"images"`
+	GoEntry       string            `json:"goEntry"`
+	JSEntry       string            `json:"jsEntry"`
+	Script        string            `json:"script,omitempty"`
+	ScriptEnv     map[string]string `json:"scriptEnv,omitempty"`
+	ScriptCopies  []ScriptCopy      `json:"scriptCopies,omitempty"`
+	ScriptOutputs []string          `json:"scriptOutputs,omitempty"`
+	Runtime       *SourceRuntime    `json:"runtime,omitempty"`
 }
 
 // InspectSource extracts build hints without executing shell commands or requiring
@@ -58,7 +59,7 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 	aliases := map[string]bool{}
 	seen := map[string]bool{}
 	goEntries, jsEntries, scripts := entries{}, entries{}, entries{}
-	goBuilds, scriptRuns := 0, 0
+	goBuilds, scriptRuns, scriptStage := 0, 0, 0
 	var beforeScript []instructions.Command
 	for i, stage := range stages {
 		base, _, err := lex.ProcessWord(stage.BaseName, env)
@@ -88,6 +89,7 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 				if script := buildScript(argv); script != "" {
 					scripts[script] = true
 					scriptRuns++
+					scriptStage = i
 					beforeScript = stage.Commands[:j]
 				}
 				if len(argv) > 0 && (argv[0] == "npx" || argv[0] == "bunx") {
@@ -102,7 +104,9 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
 	if scriptRuns == 1 {
 		hints.ScriptEnv = scriptEnv(lex, args, beforeScript)
-		hints.ScriptCopies = scriptCopies(beforeScript)
+		dir, copies := scriptCopies(beforeScript)
+		hints.ScriptCopies = copies
+		hints.ScriptOutputs = scriptOutputs(stages, scriptStage, dir)
 	}
 	if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
 		hints.Runtime = sourceRuntime(stages, goBuilds == 0)

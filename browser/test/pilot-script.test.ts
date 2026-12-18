@@ -104,3 +104,48 @@ test('applies local Dockerfile copies and defaults only when the project script 
   staged.writeFile('src/config.ts', 'generated')
   assert.deepEqual([...generatedFiles(staged, baseline, false).keys()], ['src/config.ts'])
 })
+
+test('exports generated deployment trees only below paths copied from the build stage', () => {
+  const files = new Map([['src/index.ts', encoder.encode('source')]])
+  const recipe = encoder.encode(
+    JSON.stringify({
+      script: 'build',
+      scriptOutputs: ['.site/server', '.site/static', 'dist', 'src'],
+    }),
+  )
+  const target = targetFor(files, '', recipe)
+  const { source } = stageFiles(files, new Set(), [])
+  source.writeFile('.site/server/.output/app.js', 'bundle')
+  source.writeFile('.site/server/node_modules/.pnpm/lib/package.json', 'dependency')
+  source.writeFile('.site/static/index.css', 'css')
+  source.writeFile('.site/server-old/log', 'unrelated')
+  source.writeFile('.site/.cache/trace', 'unrelated')
+  source.writeFile('dist/.hidden/app.js', 'bundle')
+  source.writeFile('dist/main.js', 'bundle')
+  source.writeFile('src/node_modules/tool/package.json', 'workspace install')
+  source.writeFile('node_modules/.cache/tool.js', 'cache')
+  source.writeLink('.site/server/link', '/bin/bun')
+  const output = generatedFiles(source, files, false, target.outputs)
+  assert.deepEqual([...output.keys()].toSorted(), [
+    '.site/server/.output/app.js',
+    '.site/server/node_modules/.pnpm/lib/package.json',
+    '.site/static/index.css',
+    'dist/.hidden/app.js',
+    'dist/main.js',
+  ])
+  assert.deepEqual(
+    [...generatedFiles(source, files, true, target.outputs).keys()],
+    ['dist/main.js'],
+  )
+  assert.deepEqual(
+    [
+      ...generatedFiles(
+        source,
+        files,
+        false,
+        targetFor(files, 'src/index.ts', recipe).outputs,
+      ).keys(),
+    ],
+    ['dist/main.js'],
+  )
+})

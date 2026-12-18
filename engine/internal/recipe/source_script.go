@@ -81,7 +81,7 @@ func scriptEnv(lex *shell.Lex, args []instructions.ArgCommand, commands []instru
 	return values
 }
 
-func scriptCopies(commands []instructions.Command) []ScriptCopy {
+func scriptCopies(commands []instructions.Command) (string, []ScriptCopy) {
 	var dir string
 	var copied bool
 	var copies []ScriptCopy
@@ -113,5 +113,37 @@ func scriptCopies(commands []instructions.Command) []ScriptCopy {
 			}
 		}
 	}
-	return copies
+	if !copied {
+		return "", nil
+	}
+	return dir, copies
+}
+
+// Only literal COPY sources in the script's project can identify deployment
+// trees. Ownership and permissions at the destination don't change the source.
+func scriptOutputs(stages []instructions.Stage, builder int, dir string) []string {
+	last := len(stages) - 1
+	if dir == "" || builder == last {
+		return nil
+	}
+	recipe := Recipe{Stages: stages}
+	var outputs []string
+	for _, cmd := range stages[last].Commands {
+		c, ok := cmd.(*instructions.CopyCommand)
+		if !ok || c.From == "" || len(c.ExcludePatterns) != 0 || c.Parents {
+			continue
+		}
+		if index, found := recipe.StageIndex(c.From); !found || index != builder {
+			continue
+		}
+		for _, raw := range c.SourcePaths {
+			src := "/" + strings.TrimPrefix(strings.TrimPrefix(raw, "/"), "./")
+			file, inside := strings.CutPrefix(strings.TrimSuffix(src, "/"), dir)
+			if inside && file != "." && fs.ValidPath(file) && sourcePath.MatchString(file) &&
+				!slices.Contains(strings.Split(file, "/"), "node_modules") {
+				outputs = append(outputs, file)
+			}
+		}
+	}
+	return outputs
 }
