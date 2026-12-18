@@ -1,9 +1,7 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
 
 const decoder = new TextDecoder()
-const MAIN = /^\s*package\s+main\b/mu
 const SCRIPT = /\.[cm]?[jt]sx?$/u
-const COMMAND = /^cmd\/[^/]+$/u
 const PATH = /^[\w@.-]+(?:\/[\w@.-]+)*$/u
 const TRAILING = /\/$/u
 
@@ -23,18 +21,16 @@ function goEntry(path: string): string {
   return `./${dir}`
 }
 
-function mainPackage(files: ReadonlyMap<string, Uint8Array>): string {
+// Use the target toolchain's package discovery, including filename suffixes,
+// build constraints and cgo exclusions. Other lines can be module diagnostics.
+export function mainPackage(listing: string): string {
   const commands = new Set<string>()
-  for (const [file, bytes] of files) {
-    if (!file.endsWith('.go') || file.endsWith('_test.go')) {
-      continue
+  for (const dir of listing.split('\n')) {
+    if (dir === '/s') {
+      return '.'
     }
-    const dir = file.slice(0, Math.max(0, file.lastIndexOf('/')))
-    if ((!dir || COMMAND.test(dir)) && MAIN.test(decoder.decode(bytes))) {
-      if (!dir) {
-        return '.'
-      }
-      commands.add(dir)
+    if (dir.startsWith('/s/cmd/')) {
+      commands.add(dir.slice(3))
     }
   }
   const [command] = commands
@@ -62,7 +58,7 @@ export function targetFor(
   }
   return {
     language: 'Go',
-    entry: requested ? goEntry(requested) : mainPackage(files),
+    entry: requested ? goEntry(requested) : '',
     images,
   }
 }

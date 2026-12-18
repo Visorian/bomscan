@@ -183,12 +183,59 @@ async function command(vm: KernelHandle, file: string, args: string[], input?: U
   return result.stdout
 }
 
+interface DependencyLink {
+  name: string
+  directory: string
+  spec: string
+}
+
+export function missingPackages(
+  diagnostics: string,
+  manifests: ReadonlyMap<string, Manifest>,
+  installed: ReadonlySet<string>,
+): Map<string, DependencyLink> {
+  const pending = new Map<string, DependencyLink>()
+  function enqueue(directory: string, name: string, spec: string) {
+    const key = `${directory}node_modules/${name}`
+    if (!installed.has(key)) {
+      pending.set(key, { name, directory, spec })
+    }
+  }
+  for (const match of diagnostics.matchAll(MISSING)) {
+    const { pkg: name, issuer } = match.groups ?? {}
+    if (name === undefined || issuer === undefined || !PACKAGE.test(name)) {
+      continue
+    }
+    const { manifest, directory } = manifestAt(issuer, manifests)
+    const spec = requirement(manifest, name)
+    if (spec === null) {
+      continue
+    }
+    enqueue(directory ? `${directory}/` : '', name, spec)
+    // A root link is also visible to every workspace. Shadow it before
+    // esbuild runs again, including workspaces bundled in a later format.
+    if (!directory) {
+      for (const [dir, workspace] of manifests) {
+        if (!dir || dir.startsWith(STORE)) {
+          continue
+        }
+        const local = requirement(workspace, name)
+        if (local !== null && local !== spec) {
+          enqueue(dir, name, local)
+        }
+      }
+    }
+  }
+  return pending
+}
+
 // Keep each package's links next to its real versioned directory. The source maps
 // retain the package identities and unrelated importers can use different versions.
 async function install(
   vm: KernelHandle,
   name: string,
-  parent: string,
+  directory: string,
+  src: MemoryFs,
   pin: PackagePin,
   manifests: Map<string, Manifest>,
   log: (message: string) => void,
@@ -206,7 +253,11 @@ async function install(
     }
     manifests.set(`${key}/`, manifest)
   }
-  const target = `${parent}/node_modules/${name}`
+  if (!directory.startsWith(STORE)) {
+    src.writeLink(`${directory}node_modules/${name}`, dir)
+    return
+  }
+  const target = `${SOURCE}/${directory}node_modules/${name}`
   await command(vm, 'mkdir', ['-p', target.slice(0, target.lastIndexOf('/'))])
   await command(vm, 'ln', ['-s', dir, target])
 }
@@ -250,32 +301,16 @@ export async function buildJS(
     if (result.exitCode === 0) {
       return
     }
-    const pending = new Map<string, { name: string; parent: string; spec: string }>()
-    for (const match of result.stderr.matchAll(MISSING)) {
-      const { pkg: name, issuer } = match.groups ?? {}
-      if (name === undefined || issuer === undefined || !PACKAGE.test(name)) {
-        continue
-      }
-      const { manifest, directory } = manifestAt(issuer, manifests)
-      const spec = requirement(manifest, name)
-      if (spec === null) {
-        continue
-      }
-      const parent = directory.startsWith(STORE) ? `${SOURCE}/${directory}` : '/tmp/project'
-      const key = `${parent}/${name}`
-      if (!installed.has(key)) {
-        pending.set(key, { name, parent, spec })
-      }
-    }
+    const pending = missingPackages(result.stderr, manifests, installed)
     if (pending.size === 0) {
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
     // The guest must finish extracting a package before a second importer links it.
-    for (const [key, { name, parent, spec }] of pending) {
+    for (const [key, { name, directory, spec }] of pending) {
       // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
       const pin = await resolvePackage(locks, name, spec)
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      await install(vm, name, parent, pin, manifests, log)
+      await install(vm, name, directory, src, pin, manifests, log)
       installed.add(key)
     }
     await bundle(args)
