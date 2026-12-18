@@ -1,5 +1,5 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
-import { download } from './inputs.ts'
+import { buildCache, download } from './inputs.ts'
 
 const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
@@ -37,7 +37,10 @@ function source(item: unknown): { path: string; blob: string } | null {
 }
 
 async function github(repo: string, hash: string): Promise<Source[]> {
-  const response = await tree(`https://api.github.com/repos/${repo}/git/trees/${hash}?recursive=1`)
+  const response = await tree(
+    `https://api.github.com/repos/${repo}/git/trees/${hash}?recursive=1`,
+    { cache: 'force-cache' },
+  )
   const data = fields(await response.json())
   if (boolean(data.get('truncated'))) {
     throw new Error('GitHub returned an incomplete module tree.')
@@ -65,24 +68,47 @@ async function github(repo: string, hash: string): Promise<Source[]> {
 async function gitlab(repo: string, hash: string): Promise<Source[]> {
   const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(repo)}/repository`
   const list: Source[] = []
-  async function query(selection: string) {
-    const response = await tree('https://gitlab.com/api/graphql', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
-      }),
+  const cache = await buildCache()
+  async function query(selection: string, metadata: boolean) {
+    const url = 'https://gitlab.com/api/graphql'
+    const request = JSON.stringify({
+      query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
     })
-    const body = fields(await response.json())
+    // HTTP caches do not reuse GraphQL POSTs. Key tree and size pages by
+    // the complete query, including the project, commit and cursor or paths.
+    // download() already caches individual blobs after verification.
+    let key = ''
+    if (metadata && cache) {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request))
+      const id = btoa(String.fromCodePoint(...new Uint8Array(digest)))
+      key = `${url}?sha256=${encodeURIComponent(id)}`
+    }
+    const hit = key ? await cache?.match(key) : undefined
+    const response =
+      hit ??
+      (await tree(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: request,
+      }))
+    const json: unknown = await response.json()
+    const body = fields(json)
     if (body.has('errors')) {
       throw new Error(string(fields(array(body.get('errors'))[0]).get('message')))
     }
     const project = fields(fields(body.get('data')).get('project'))
-    return fields(project.get('repository'))
+    const repository = fields(project.get('repository'))
+    if (key && !hit) {
+      await cache?.put(key, Response.json(json)).catch(() => null)
+    }
+    return repository
   }
   async function blobs(files: Source[], field: string) {
     const paths = JSON.stringify(files.map((file) => file.path))
-    const result = await query(`blobs(ref:"${hash}",paths:${paths}){nodes{path ${field}}}`)
+    const result = await query(
+      `blobs(ref:"${hash}",paths:${paths}){nodes{path ${field}}}`,
+      field === 'size',
+    )
     return new Map(
       array(fields(result.get('blobs')).get('nodes')).map((item) => {
         const entry = fields(item)
@@ -139,7 +165,8 @@ async function gitlab(repo: string, hash: string): Promise<Source[]> {
   do {
     // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor with each page.
     const result = await query(
-      `tree(ref:"${hash}",recursive:true){blobs(first:80,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+      `tree(ref:"${hash}",recursive:true){blobs(first:100,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+      true,
     )
     const page = fields(fields(result.get('tree')).get('blobs'))
     const info = fields(page.get('pageInfo'))
