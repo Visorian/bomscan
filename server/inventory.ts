@@ -26,7 +26,13 @@ import {
   repositorySnapshots,
 } from './lockfile-store.ts'
 import type { LockfilePackage } from './lockfile-store.ts'
-import { identityOfPurl, isOsEcosystem, normalizedVersion, packageKey } from './package-identity.ts'
+import {
+  identityOfPurl,
+  isOsEcosystem,
+  NODE_ECOSYSTEM,
+  normalizedVersion,
+  packageKey,
+} from './package-identity.ts'
 import type { PackageIdentity } from './package-identity.ts'
 import type { ScannedBuild } from './scanned-build.ts'
 
@@ -228,6 +234,7 @@ function originOf(component: Component, identity: PackageIdentity): Origin {
     return 'go-binary'
   }
   if (
+    identity.ecosystem === NODE_ECOSYSTEM ||
     foundBy === 'binary-classifier-cataloger' ||
     paths.some((path) => RUNTIME_TOOLING.some((pattern) => pattern.test(path)))
   ) {

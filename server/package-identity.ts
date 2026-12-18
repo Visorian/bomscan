@@ -6,11 +6,15 @@
  * form. Names compare without case, which only joins names no registry would tell apart.
  */
 
+import { compareVersions } from '../shared/version-range.ts'
+
 interface PackageIdentity {
   readonly ecosystem: string
   readonly name: string
   readonly version: string
 }
+
+const NODE_ECOSYSTEM = 'Node.js'
 
 /** Purl types that name operating system packages, by the ecosystem bomscan shows for them. */
 const OS_ECOSYSTEMS: Readonly<Record<string, string>> = {
@@ -42,6 +46,7 @@ const ECOSYSTEMS: Readonly<Record<string, string>> = {
 const PURL = /^pkg:(?<type>[a-z][a-z\d.+-]*)\/(?<path>[^?#]+)/iu
 const PYPI_SEPARATORS = /[-_.]+/gu
 const LEADING_GO_VERSION = /^(?:v|go(?=\d))/u
+const LEADING_V = /^v/iu
 
 function decode(text: string): string {
   try {
@@ -67,9 +72,13 @@ function isOsEcosystem(ecosystem: string): boolean {
   )
 }
 
-/** A version as compared: Go's `v1.2.3` and stdlib's `go1.2.3` are osv-scanner's `1.2.3`. */
+/** A version as compared: Go's `v1.2.3` and stdlib's `go1.2.3`, and Node's `v26.15.0`, lose their prefix. */
 function normalizedVersion(ecosystem: string, version: string): string {
-  return family(ecosystem) === 'Go' ? version.replace(LEADING_GO_VERSION, '') : version
+  const base = family(ecosystem)
+  if (base === 'Go') {
+    return version.replace(LEADING_GO_VERSION, '')
+  }
+  return base === NODE_ECOSYSTEM ? version.replace(LEADING_V, '') : version
 }
 
 function normalizedName(ecosystem: string, name: string): string {
@@ -82,8 +91,28 @@ function packageKey(identity: Pick<PackageIdentity, 'ecosystem' | 'name'>): stri
   return `${family(identity.ecosystem)}\u0000${normalizedName(identity.ecosystem, identity.name)}`
 }
 
+/** Normalized SemVer version of a Node.js runtime purl (`pkg:generic/node@<version>`), or null. */
+function nodeRuntimeVersion(purl: string): string | null {
+  const parts = PURL.exec(purl)?.groups
+  const type = parts?.['type']?.toLowerCase() ?? ''
+  const path = parts?.['path'] ?? ''
+  const at = path.lastIndexOf('@')
+  if (type !== 'generic' || at <= path.lastIndexOf('/') || at === path.length - 1) {
+    return null
+  }
+  if (decode(path.slice(0, at)) !== 'node') {
+    return null
+  }
+  const version = decode(path.slice(at + 1)).replace(LEADING_V, '')
+  return compareVersions(version, version) === null ? null : version
+}
+
 /** The name and version a purl gives, in the ecosystem osv-scanner would report it under. */
 function identityOfPurl(purl: string): PackageIdentity | null {
+  const nodeVersion = nodeRuntimeVersion(purl)
+  if (nodeVersion !== null) {
+    return { ecosystem: NODE_ECOSYSTEM, name: 'node', version: nodeVersion }
+  }
   const parts = PURL.exec(purl)?.groups
   const type = parts?.['type']?.toLowerCase() ?? ''
   const path = parts?.['path'] ?? ''
@@ -116,6 +145,8 @@ export {
   family,
   identityOfPurl,
   isOsEcosystem,
+  NODE_ECOSYSTEM,
+  nodeRuntimeVersion,
   normalizedName,
   normalizedVersion,
   OS_ECOSYSTEMS,

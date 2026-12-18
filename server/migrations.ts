@@ -1,5 +1,8 @@
 import type { Transaction } from '@tursodatabase/database'
 
+import { array, fields, number, string } from '../shared/json.ts'
+import { nodeRuntimeVersion } from './package-identity.ts'
+
 /** One schema change. Each runs once, in its own transaction, recorded in schema_version. */
 interface Migration {
   readonly version: number
@@ -390,6 +393,33 @@ const migrations: readonly Migration[] = [
       );
     `),
     version: 14,
+  },
+  {
+    /*
+     * Backfills `image_components.package` for stored `pkg:generic/node@<semver>` components so
+     * existing inventories get Node.js package identity before their next artifact change.
+     */
+    up: async (transaction) => {
+      const rows: unknown = await transaction.all(
+        "SELECT repository, service, ordinal, purl FROM image_components WHERE package IS NULL AND purl LIKE 'pkg:generic/node@%'",
+      )
+      for (const row of array(rows)) {
+        const data = fields(row)
+        const purl = string(data.get('purl'))
+        if (nodeRuntimeVersion(purl) === null) {
+          continue
+        }
+        // oxlint-disable-next-line no-await-in-loop -- Sequential updates inside one SQLite transaction.
+        await transaction.run(
+          'UPDATE image_components SET package = ? WHERE repository = ? AND service = ? AND ordinal = ?',
+          purl,
+          string(data.get('repository')),
+          string(data.get('service')),
+          number(data.get('ordinal')),
+        )
+      }
+    },
+    version: 15,
   },
 ]
 

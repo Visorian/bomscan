@@ -52,7 +52,7 @@ const summary = computed(() => {
     <p :id="`${ids}-help`" class="inventory-search-help">
       An exact version works for every ecosystem. Ranges such as <code>^1.2</code>,
       <code>~1.2.3</code> or <code>&gt;=1.2 &lt;2</code>, joined with <code>||</code>, work for npm,
-      Go and crates.io.
+      Go, crates.io and Node.js.
     </p>
     <p v-if="error" role="alert" class="error inventory-search-help">{{ error }}</p>
     <template v-else-if="result">

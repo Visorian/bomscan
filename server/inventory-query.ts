@@ -12,7 +12,7 @@ import type { PackageIdentity } from './package-identity.ts'
 import { SettingsError } from './settings-error.ts'
 
 /** Ecosystems whose versions follow SemVer, so a range can order them. */
-const RANGE_ECOSYSTEMS = new Set(['npm', 'Go', 'crates.io'])
+const RANGE_ECOSYSTEMS = new Set(['npm', 'Go', 'crates.io', 'Node.js'])
 const LEADING_V = /^v/u
 const WHITESPACE = /\s/u
 const collator = new Intl.Collator('en')

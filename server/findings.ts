@@ -11,7 +11,7 @@ import type { Database, Transaction } from '@tursodatabase/database'
 import { severities } from '../shared/findings-model.ts'
 import { importTargetName, isImportStorageKey } from '../shared/import-keys.ts'
 import { array, fields, nullable, number, oneOf, optional, parse, string } from '../shared/json.ts'
-import { findingKey, findingsOf, parseRanges } from '../shared/osv-findings.ts'
+import { advisoryUrl, findingKey, findingsOf, parseRanges } from '../shared/osv-findings.ts'
 import type { Finding, FindingLocation, PackageIdentity } from '../shared/osv-findings.ts'
 import { auditIgnores } from './audit-ignores.ts'
 import { bunPeers } from './bun-lock.ts'
@@ -25,10 +25,13 @@ import {
   workflowTexts,
 } from './lockfile-store.ts'
 import type { LockfileSnapshot } from './lockfile-store.ts'
+import { cachedNodeAdvisories, extractNodeRuntimes, matchNodeRuntimes } from './node-advisories.ts'
+import type { NodeAdvisory, NodeRuntime } from './node-advisories.ts'
 import { npmPeers } from './npm-lock.ts'
 import { normalizeSbomForOsv } from './osv-sbom.ts'
 import { matchFiles, OSV_SCANNER } from './osv-scanner.ts'
 import type { MatchFile, OsvScanner } from './osv-scanner.ts'
+import { nodeRuntimeVersion } from './package-identity.ts'
 import { pnpmPeers } from './pnpm-lock.ts'
 
 // The origin every stored finding has; the column once told imported findings apart.
@@ -71,6 +74,8 @@ interface MatchState {
 /** One file given to the scanner, and where its findings belong. */
 interface Input extends MatchFile {
   readonly location: Omit<FindingLocation, 'scope'>
+  /** For an image input, Node.js runtime components extracted from its stored CycloneDX SBOM. */
+  readonly nodeRuntimes?: readonly NodeRuntime[]
   /** For a lockfile, its stored packages by `ecosystem name version`, to tell runtime from dev. */
   readonly scopes: ReadonlyMap<string, readonly (Scope | null)[]> | null
   readonly peers?: ReadonlySet<string>
@@ -145,15 +150,17 @@ async function lockfileInputs(database: Database, repository: string): Promise<I
 async function imageInputs(database: Database, repository: string): Promise<Input[]> {
   const { inventory } = await imageInventory(database, repository)
   return await Promise.all(
-    (inventory?.images ?? []).map(async (image, index): Promise<Input> => ({
-      content: JSON.stringify(
-        normalizeSbomForOsv(await storedSbom(database, repository, image.service)),
-      ),
-      location: { kind: 'image', path: image.service },
-      // OSV-Scanner reads a CycloneDX document by its `.cdx.json` name.
-      path: posix.join(IMAGES, `${index}.cdx.json`),
-      scopes: null,
-    })),
+    (inventory?.images ?? []).map(async (image, index): Promise<Input> => {
+      const sbom = await storedSbom(database, repository, image.service)
+      return {
+        content: JSON.stringify(normalizeSbomForOsv(sbom)),
+        location: { kind: 'image', path: image.service },
+        nodeRuntimes: extractNodeRuntimes([{ sbom, service: image.service }]),
+        // OSV-Scanner reads a CycloneDX document by its `.cdx.json` name.
+        path: posix.join(IMAGES, `${index}.cdx.json`),
+        scopes: null,
+      }
+    }),
   )
 }
 
@@ -195,8 +202,8 @@ function inputForPath(byPath: ReadonlyMap<string, Input>, path: string): Input |
   return candidate?.location.kind === 'image' ? candidate : undefined
 }
 
-/** Packages of an image's SBOM the scanner reported without an ecosystem, which OSV can't match. */
-function unmatchable(output: unknown, inputs: readonly Input[]): Unresolved[] {
+/** Packages of an image's SBOM the scanner reported without an ecosystem, which neither OSV nor the Node.js matcher covers. */
+function unmatchable(output: unknown, inputs: readonly Input[], matchNode: boolean): Unresolved[] {
   const byPath = new Map(inputs.map((input) => [input.path, input]))
   return array(fields(output).get('results') ?? []).flatMap((value) => {
     const result = fields(value)
@@ -208,18 +215,61 @@ function unmatchable(output: unknown, inputs: readonly Input[]): Unresolved[] {
       const found = fields(fields(entry).get('package'))
       const ecosystem = found.get('ecosystem')
       const version = found.get('version')
-      return typeof ecosystem === 'string' && ecosystem !== ''
-        ? []
-        : [
-            {
-              name: string(found.get('name')),
-              reason: 'OSV-Scanner gives it no ecosystem to match',
-              service: input.location.path,
-              version: typeof version === 'string' ? version : null,
-            },
-          ]
+      if (typeof ecosystem === 'string' && ecosystem !== '') {
+        return []
+      }
+      const purl = found.get('purl')
+      if (matchNode && typeof purl === 'string' && nodeRuntimeVersion(purl) !== null) {
+        return []
+      }
+      const name = string(found.get('name'))
+      const versionText = typeof version === 'string' ? version : null
+      return [
+        {
+          name,
+          reason: 'OSV-Scanner gives it no ecosystem to match',
+          service: input.location.path,
+          version: versionText,
+        },
+      ]
     })
   })
+}
+
+async function resolveNodeAdvisories(
+  scanner: OsvScanner,
+  signal?: AbortSignal,
+): Promise<readonly NodeAdvisory[]> {
+  if (scanner.nodeAdvisories !== undefined) {
+    return await scanner.nodeAdvisories(signal)
+  }
+  return await cachedNodeAdvisories(signal)
+}
+
+function mergeFindings(primary: readonly Finding[], extra: readonly Finding[]): Finding[] {
+  if (extra.length === 0) {
+    return [...primary]
+  }
+  const byKey = new Map<string, Finding>()
+  for (const finding of [...primary, ...extra]) {
+    const key = findingKey(finding)
+    const existing = byKey.get(key)
+    if (existing === undefined) {
+      byKey.set(key, finding)
+      continue
+    }
+    const mergedLocations = [...existing.locations, ...finding.locations]
+    byKey.set(key, {
+      ...existing,
+      locations: mergedLocations.filter(
+        (entry, index) =>
+          mergedLocations.findIndex(
+            (other) => other.kind === entry.kind && other.path === entry.path,
+          ) === index,
+      ),
+    })
+  }
+  return [...byKey.values()]
 }
 
 function packageTotal(output: unknown): number {
@@ -361,16 +411,23 @@ async function matchRepository(
     }
     const output = await matchFiles(scanner, inputs, signal)
     const byPath = new Map(inputs.map((input) => [input.path, input]))
-    const findings = findingsOf(output, (path, identity) => {
+    const osvFindings = findingsOf(output, (path, identity) => {
       const input = inputForPath(byPath, path)
       return input === undefined ? null : locationIn(input, identity)
     })
+    const matchNode = scanner.nodeAdvisories !== undefined || scanner.advisoryDatabase === undefined
+    const nodeRuntimes = matchNode ? images.flatMap((image) => image.nodeRuntimes ?? []) : []
+    const nodeFindings =
+      nodeRuntimes.length === 0
+        ? []
+        : matchNodeRuntimes(nodeRuntimes, await resolveNodeAdvisories(scanner, signal))
+    const findings = mergeFindings(osvFindings, nodeFindings)
     const summary: MatchSummary = {
       findings: findings.length,
       images: images.length,
       lockfiles: lockfiles.length,
       packages: packageTotal(output),
-      unresolved: unmatchable(output, images),
+      unresolved: unmatchable(output, images, matchNode),
     }
     await writeGuarded([
       ...replaceFindings(repository, findings),
@@ -522,7 +579,7 @@ async function findingsFrom(
       severity: oneOf(data.get('severity'), severities),
       soleFix: typeof sole === 'string' ? sole : null,
       summary: string(data.get('summary')),
-      url: `https://osv.dev/vulnerability/${encodeURIComponent(advisory)}`,
+      url: advisoryUrl(advisory, ecosystem),
       version,
     }
   })

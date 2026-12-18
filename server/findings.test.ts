@@ -16,8 +16,10 @@ import type { Recording } from './github-replay.ts'
 import { GitHub } from './github.ts'
 import { COMPUTED, components, parseArtifact } from './image-artifacts.ts'
 import { refreshImageInventories, saveInventory } from './image-inventory.ts'
+import { searchInventories } from './inventory-search.ts'
 import { refreshLockfiles, storedLockfiles } from './lockfile-collector.ts'
 import { saveBuilt } from './lockfile-store.ts'
+import { parseMitreCve } from './node-advisories.ts'
 import { writeAdvisoryDatabase } from './osv-offline.ts'
 import { provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
@@ -731,6 +733,157 @@ it(
     const stdlibFinding = feed.findings.find((finding) => finding.advisory === 'GO-2025-0002')
     expect(stdlibFinding?.remediation.state).toBe('bundled')
     expect(stdlibFinding?.remediation.steps[0]?.summary).toContain('/usr/local/bin/app')
+  },
+  scannerTimeout,
+)
+
+it(
+  'matches pkg:generic/node image runtimes against Node.js advisories, keeps other generic packages unresolved, and preserves findings on feed failure',
+  async () => {
+    const repository = 'example/node-runtime'
+    const cve2026 = parseMitreCve({
+      containers: {
+        cna: {
+          affected: [
+            {
+              defaultStatus: 'unaffected',
+              product: 'node',
+              vendor: 'nodejs',
+              versions: [{ lessThan: '26.15.1', status: 'affected', version: '26.0.0' }],
+            },
+          ],
+          metrics: [{ cvssV3_0: { baseScore: 9.8, baseSeverity: 'CRITICAL', version: '3.0' } }],
+          title: 'Node.js JSON.parse() memory corruption',
+        },
+      },
+      cveMetadata: { cveId: 'CVE-2026-143945', state: 'PUBLISHED' },
+    })
+    if (cve2026 === null) {
+      throw new Error('Expected CVE-2026-143945 fixture to parse.')
+    }
+    const sbom = {
+      bomFormat: 'CycloneDX',
+      components: [
+        {
+          'bom-ref': 'pkg:generic/node@26.15.0',
+          evidence: { occurrences: [{ location: '/usr/local/bin/node' }] },
+          name: 'custom-node-runtime',
+          properties: [{ name: 'syft:package:foundBy', value: 'binary-classifier-cataloger' }],
+          purl: 'pkg:generic/node@26.15.0',
+          type: 'application',
+          version: '26.15.0',
+        },
+        {
+          'bom-ref': 'pkg:generic/unrelated-node@26.15.0',
+          name: 'node',
+          purl: 'pkg:generic/unrelated-node@26.15.0',
+          type: 'application',
+          version: '26.15.0',
+        },
+        {
+          'bom-ref': 'pkg:generic/bun@1.4.5',
+          name: 'bun',
+          purl: 'pkg:generic/bun@1.4.5',
+          type: 'application',
+          version: '1.4.5',
+        },
+      ],
+      specVersion: '1.6',
+      version: 1,
+    }
+    await saveInventory(
+      database,
+      { branch: 'main', repository },
+      {
+        artifactId: null,
+        build: { runId: null, runUrl: null, sha: 'b'.repeat(40) },
+        contract: COMPUTED,
+        images: [
+          {
+            components: components(sbom.components),
+            digest: null,
+            provenance: null,
+            reference: 'Dockerfile@bbbbbbbbbbbb',
+            sbom,
+            service: 'azureargus',
+            source: 'engine',
+          },
+        ],
+        scannedAt: Date.now(),
+      },
+    )
+    const baseMatcher = await against('node-runtime-db', [], ['npm'])
+    const matched = await matchRepository(
+      database,
+      { ...baseMatcher, nodeAdvisories: async () => await Promise.resolve([cve2026]) },
+      repository,
+    )
+    expect(matched.error).toBeNull()
+    expect(matched.summary).toMatchObject({
+      findings: 1,
+      images: 1,
+      unresolved: [
+        {
+          name: 'node',
+          reason: 'OSV-Scanner gives it no ecosystem to match',
+          service: 'azureargus',
+          version: '26.15.0',
+        },
+        {
+          name: 'bun',
+          reason: 'OSV-Scanner gives it no ecosystem to match',
+          service: 'azureargus',
+          version: '1.4.5',
+        },
+      ],
+    })
+
+    const feed = await findingsFeed(database, {
+      owners: [],
+      repositories: [repository.toLowerCase()],
+    })
+    const nodeFinding = feed.findings.find((finding) => finding.advisory === 'CVE-2026-143945')
+    expect(nodeFinding).toMatchObject({
+      advisory: 'CVE-2026-143945',
+      cves: ['CVE-2026-143945'],
+      ecosystem: 'Node.js',
+      fixed: ['26.15.1'],
+      name: 'node',
+      purl: 'pkg:generic/node@26.15.0',
+      remediation: {
+        state: 'image',
+        steps: [expect.objectContaining({ state: 'image', target: '26.15.1' })],
+      },
+      severity: 'critical',
+      soleFix: '26.15.1',
+      url: 'https://www.cve.org/CVERecord?id=CVE-2026-143945',
+      version: '26.15.0',
+    })
+
+    // Package Search applies SemVer ranges to Node.js runtimes and surfaces matched advisories.
+    const search = await searchInventories(database, [repository], 'node >=26.0.0 <26.15.1')
+    expect(search.hits).toStrictEqual([
+      expect.objectContaining({
+        ecosystem: 'Node.js',
+        kind: 'image',
+        name: 'node',
+        path: 'azureargus',
+        versions: [{ advisories: ['CVE-2026-143945'], scope: null, version: '26.15.0' }],
+      }),
+    ])
+
+    // If the Node.js advisory feed fails, previous findings stay and the error is recorded.
+    const failed = await matchRepository(
+      database,
+      {
+        ...baseMatcher,
+        nodeAdvisories: async () => await Promise.reject(new Error('OpenJS CNA feed unavailable')),
+      },
+      repository,
+    )
+    expect(failed.error).toContain('OpenJS CNA feed unavailable')
+    expect(failed.matchedAt).toBe(matched.matchedAt)
+    expect((await repositoryFindings(database, repository)).findings).toHaveLength(1)
   },
   scannerTimeout,
 )

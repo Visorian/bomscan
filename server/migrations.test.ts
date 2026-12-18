@@ -339,3 +339,52 @@ it('keeps the other images of an imported target that mixed an old scan in', asy
     await database.close()
   }
 })
+
+it('backfills image_components.package for stored pkg:generic/node SemVer components in migration 15', async () => {
+  const filename = join(directory, 'bomscan.db')
+  const released = await openDatabase(
+    filename,
+    migrations.filter((migration) => migration.version <= 14),
+  )
+  await released.batch(
+    [
+      {
+        args: ['acme/node-app'],
+        sql: "INSERT INTO image_inventories VALUES (?, 'main', 'bomscan-sboms.json', 1, 1700000000000, NULL, NULL)",
+      },
+      {
+        args: ['acme/node-app'],
+        sql: "INSERT INTO image_sboms VALUES (?, 'api', 'ghcr.io/acme/app:1', NULL, 'syft', '{}', NULL)",
+      },
+      {
+        args: ['acme/node-app'],
+        sql: "INSERT INTO image_components VALUES (?, 'api', 0, 'application', 'node', '26.15.0', 'pkg:generic/node@26.15.0', NULL, '[]')",
+      },
+      {
+        args: ['acme/node-app'],
+        sql: "INSERT INTO image_components VALUES (?, 'api', 1, 'application', 'node', 'not-semver', 'pkg:generic/node@not-semver', NULL, '[]')",
+      },
+      {
+        args: ['acme/node-app'],
+        sql: "INSERT INTO image_components VALUES (?, 'api', 2, 'application', 'bun', '1.4.5', 'pkg:generic/bun@1.4.5', NULL, '[]')",
+      },
+    ],
+    'immediate',
+  )
+  await released.close()
+
+  const database = await openDatabase(filename)
+  try {
+    const rows = array(await rowsOf(database, 'image_components', 'acme/node-app')).map((row) => {
+      const data = fields(row)
+      return [data.get('ordinal'), data.get('purl'), data.get('package')]
+    })
+    expect(rows).toStrictEqual([
+      [0, 'pkg:generic/node@26.15.0', 'pkg:generic/node@26.15.0'],
+      [1, 'pkg:generic/node@not-semver', null],
+      [2, 'pkg:generic/bun@1.4.5', null],
+    ])
+  } finally {
+    await database.close()
+  }
+})

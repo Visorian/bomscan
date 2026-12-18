@@ -72,6 +72,22 @@ interface Finding {
   readonly locations: readonly FindingLocation[]
 }
 
+const NODE_CORE_PREFIX = 'NODEJS-CORE-'
+const CVE_PREFIX = 'CVE-'
+const NODE_ECOSYSTEM = 'Node.js'
+
+/** Where an advisory link points: security-wg for unnumbered Node.js records, cve.org for Node.js CVEs, else osv.dev. */
+function advisoryUrl(advisory: string, ecosystem?: string): string {
+  if (advisory.startsWith(NODE_CORE_PREFIX)) {
+    const key = advisory.slice(NODE_CORE_PREFIX.length)
+    return `https://github.com/nodejs/security-wg/blob/main/vuln/core/${encodeURIComponent(key)}.json`
+  }
+  if (ecosystem === NODE_ECOSYSTEM && advisory.startsWith(CVE_PREFIX)) {
+    return `https://www.cve.org/CVERecord?id=${encodeURIComponent(advisory)}`
+  }
+  return `https://osv.dev/vulnerability/${encodeURIComponent(advisory)}`
+}
+
 const levels = { critical: 9, high: 7, medium: 4 }
 const ratings: Readonly<Record<string, Severity>> = {
   CRITICAL: 'critical',
@@ -320,7 +336,7 @@ function groupFinding(found: Found, group: Fields, earlier: Finding | undefined)
     severity: severityOf(group, grouped),
     soleFix: soleFix(grouped, identity, ids),
     summary: typeof summary === 'string' ? summary : '',
-    url: `https://osv.dev/vulnerability/${encodeURIComponent(advisory)}`,
+    url: advisoryUrl(advisory),
     version: text(identity.get('version')),
   }
 }
@@ -386,5 +402,5 @@ function findingsOf(osv: unknown, locate: Locate): Finding[] {
   return findingsOfAll([{ locate, osv }])
 }
 
-export { findingKey, findingsOf, findingsOfAll, parseRanges }
+export { advisoryUrl, findingKey, findingsOf, findingsOfAll, parseRanges }
 export type { AffectedRange, Finding, FindingLocation, PackageIdentity, RangeEvent, Severity }
