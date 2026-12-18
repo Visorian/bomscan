@@ -1,0 +1,51 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { alpineFiles, alpineRepositories } from '../pilot/runtime.ts'
+import { targetFor } from '../pilot/target.ts'
+
+test('uses the single Go runtime destination only with the detected target', () => {
+  const files = new Map([['go.mod', new Uint8Array()]])
+  const runtime = {
+    base: 'example:latest',
+    binary: '/usr/bin/service',
+    upgrade: true,
+    packages: ['tzdata'],
+    links: [{ path: '/usr/bin/alias', target: '/usr/bin/service' }],
+  }
+  const bytes = new TextEncoder().encode(JSON.stringify({ runtime }))
+  assert.deepEqual(targetFor(files, '', bytes).runtime, runtime)
+  assert.equal(targetFor(files, './cmd/other', bytes).runtime, undefined)
+  assert.equal(targetFor(new Map(), '', bytes).runtime, undefined)
+})
+
+test('the base supplies an Alpine release and repository name, never a download host', () => {
+  const main = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main'
+  const community = 'https://cdn.alpinelinux.org/v3.24/community'
+  assert.deepEqual(
+    [...alpineRepositories(`${main}\n${community}\n`)],
+    [
+      ['main', 'v3.24'],
+      ['community', 'v3.24'],
+    ],
+  )
+  assert.throws(() => alpineRepositories('https://example.test/v3.24/main'))
+  assert.throws(() => alpineRepositories(`${main}\n${main}`))
+  assert.throws(() => alpineRepositories(`${main}/../community`))
+})
+
+test('downloads only the selected APK versions and rejects paths outside the mirror', () => {
+  const main = '/inputs/main/x86_64/'
+  const list = `${main}lib-1-r2.apk\n${main}runtime-2-r1.apk\n/inputs/community/x86_64/extra-3-r0.apk\n`
+  assert.deepEqual(
+    [...alpineFiles(list, 'lib-1-r2\nruntime-2-r0\n')],
+    ['main/x86_64/runtime-2-r1.apk', 'community/x86_64/extra-3-r0.apk'],
+  )
+  for (const invalid of [
+    '../package.apk',
+    'https://example.test/malicious.apk',
+    'name?query.apk',
+  ]) {
+    assert.throws(() => alpineFiles(main + invalid, ''))
+  }
+})

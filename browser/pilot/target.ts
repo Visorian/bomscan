@@ -1,4 +1,6 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
+import { runtimePlan } from './runtime.ts'
+import type { RuntimePlan } from './runtime.ts'
 
 const decoder = new TextDecoder()
 const SCRIPT = /\.[cm]?[jt]sx?$/u
@@ -47,7 +49,13 @@ export function targetFor(
   files: ReadonlyMap<string, Uint8Array>,
   entry: string,
   recipe?: Uint8Array,
-): { language: 'JavaScript' | 'Go'; entry: string; images: string[]; script?: string } {
+): {
+  language: 'JavaScript' | 'Go'
+  entry: string
+  images: string[]
+  script?: string
+  runtime?: RuntimePlan
+} {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
   const script = hints.get('script')
@@ -62,5 +70,6 @@ export function targetFor(
     language: 'Go',
     entry: requested ? goEntry(requested) : '',
     ...settings,
+    ...(!entry && hints.has('runtime') ? { runtime: runtimePlan(hints.get('runtime')) } : {}),
   }
 }
