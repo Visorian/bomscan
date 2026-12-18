@@ -29,8 +29,11 @@ function pathOf(path: string): string {
   return path
 }
 
-async function github(url: string) {
-  const response = await fetch(url, { credentials: 'omit', cache: 'no-cache' })
+async function github(url: string, immutable: boolean) {
+  const response = await fetch(url, {
+    credentials: 'omit',
+    cache: immutable ? 'force-cache' : 'no-cache',
+  })
   if (!response.ok) {
     const limit = response.status === 429 || response.headers.get('x-ratelimit-remaining') === '0'
     throw new Error(
@@ -148,10 +151,13 @@ export async function checkout(
   const ref = request.ref || 'HEAD'
   const api = `https://api.github.com/repos/${repo}`
   log(`Resolving ${repo} at ${ref}`)
-  const commit = await github(`${api}/commits/${encodeURIComponent(pathOf(ref))}?per_page=1`)
+  const commit = await github(
+    `${api}/commits/${encodeURIComponent(pathOf(ref))}?per_page=1`,
+    HASH.test(ref),
+  )
   const sha = hash(commit.get('sha'))
   const tree = hash(fields(fields(commit.get('commit')).get('tree')).get('sha'))
-  const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`), prefix)
+  const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`, true), prefix)
   log(`Reading ${String(list.length)} files at ${sha}`)
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()

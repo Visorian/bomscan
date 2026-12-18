@@ -10,6 +10,12 @@ async function blobID(bytes: ArrayBuffer): Promise<string> {
 
 type Input = { url: string; sha512: string } | { url: string; blob: string; size?: number }
 
+export async function buildCache(): Promise<Cache | null> {
+  return typeof caches === 'undefined'
+    ? null
+    : await caches.open('bomscan-build-inputs').catch(() => null)
+}
+
 /** Recheck both the content-addressed cache and fresh responses. */
 export async function download(
   pin: Input,
@@ -17,10 +23,7 @@ export async function download(
 ): Promise<Uint8Array<ArrayBuffer>> {
   const expected = 'blob' in pin ? pin.blob : pin.sha512
   const key = `${pin.url}?integrity=${encodeURIComponent(expected)}`
-  const cache =
-    typeof caches === 'undefined'
-      ? null
-      : await caches.open('bomscan-build-inputs').catch(() => null)
+  const cache = await buildCache()
   const hit = await cache?.match(key)
   let response = hit
   if (!response) {
