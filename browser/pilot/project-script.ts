@@ -2,6 +2,7 @@ import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
 import { fields, optional, parse } from '../../shared/json.ts'
+import { buildFiles, preload } from './build-files.ts'
 import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
 import { npmInstall } from './npm-install.ts'
@@ -232,6 +233,7 @@ export async function projectBuild(
   go: boolean,
   settings: ScriptSettings,
   log: Log,
+  approve: (url: string) => Promise<boolean>,
 ): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
   const script = settings.script ?? 'build'
   const { source, baseline } = stageFiles(files, executables, settings.copies)
@@ -240,7 +242,10 @@ export async function projectBuild(
     source.writeLink('node_modules', '/tmp/node_modules')
   }
   const inputs = await archives(files, log)
+  inputs.writeFile('build-files.mjs', preload)
+  const file = buildFiles(inputs, approve, log)
   const vm = await createKernel({
+    commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
     kernel: new URL('unkernel.wasm', location.href).href,
     memoryMiB: 1024,
     mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
@@ -262,6 +267,7 @@ export async function projectBuild(
       cwd: project,
       env: {
         ...settings.environment,
+        BUN_OPTIONS: '--preload=/archives/build-files.mjs',
         PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
         ...(pnpm === undefined
           ? {}

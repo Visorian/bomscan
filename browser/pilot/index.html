@@ -81,7 +81,8 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
         </p>
         <p>
           The offline guest runs project scripts with Bun. For pnpm workspaces it fetches the
-          declared pnpm version on demand. Set an entry point to skip scripts. Go builds produce
+          declared pnpm version on demand. If a script requests a public file, this tab asks you
+          before downloading each new URL. Set an entry point to skip scripts. Go builds produce
           Linux amd64 executables with cgo disabled. JavaScript and TypeScript builds return a tar
           of generated files, excluding hidden paths, symlinks and node_modules.
         </p>
@@ -95,5 +96,17 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
         <a href="licenses/NOTICE.md">Software notices</a>
       </details>
     </main>
+    <dialog aria-labelledby="file-title" aria-describedby="file-detail file-url">
+      <h2 id="file-title">Download this build file?</h2>
+      <p id="file-detail">
+        A project script requested this URL. Check the full address before sharing it with the
+        server. This tab sends no cookies or credentials. Approval lasts for this build only.
+      </p>
+      <code id="file-url" dir="ltr" tabindex="0"></code>
+      <form method="dialog">
+        <button value="deny" autofocus>Deny</button>
+        <button value="allow">Download file</button>
+      </form>
+    </dialog>
   </body>
 </html>
