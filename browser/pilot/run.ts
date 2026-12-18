@@ -2,7 +2,8 @@ import { array, fields, parse } from '../../shared/json.ts'
 import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
-import { buildJS } from './javascript.ts'
+import { buildJS, nextRoutes } from './javascript.ts'
+import { pnpmVersion } from './pnpm-tool.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
@@ -15,7 +16,7 @@ declare class Go {
   run(instance: WebAssembly.Instance): Promise<void>
 }
 
-interface Inventory {
+export interface Inventory {
   artifact: File
   sbom?: File
   components?: number
@@ -116,10 +117,12 @@ async function run(request: BuildRequest): Promise<void> {
     log(`Dockerfile bases: ${target.images.join(', ')}`)
   }
   const go = target.language === 'Go'
+  const routes = !go && !target.entry && nextRoutes(files).length > 0
+  const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
   const generated =
-    !request.entry && request.skipScripts !== true && hasProjectBuild(files, target.script)
+    !request.entry && scripts && hasProjectBuild(files, target.script)
       ? await projectBuild(files, executables, go, target, log, approve)
       : undefined
   if (generated instanceof Map) {
@@ -142,8 +145,24 @@ async function run(request: BuildRequest): Promise<void> {
     scope =
       'Scanned generated files. Hidden paths, bundled dependencies and internal relative links are included only in new outputs selected by the final Dockerfile stage.'
   } else {
-    data = await buildJS(files, target.entry, log)
+    if (routes) {
+      log(
+        'Bundling Next.js routes and detected entries. Skipping project scripts, code generation and page rendering.',
+      )
+    }
+    const locked =
+      routes &&
+      request.scripts !== 'skip' &&
+      !files.has('package-lock.json') &&
+      pnpmVersion(files) !== undefined
+    data = await buildJS(files, target.entry, log, locked)
     scope = 'Scanned the selected bundles only. No project build script ran.'
+    if (routes) {
+      const imports = locked
+        ? 'Includes bundled dependencies. Next.js and unresolved aliases stay external.'
+        : 'Package imports in routes stay external.'
+      scope = `Scanned route bundles and detected entries. ${imports} This omits Next.js production output and generated files.`
+    }
   }
   const filename = go ? name : `${name}.tar`
   async function inventory(
@@ -168,6 +187,17 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const standalone = await inventory(data, filename, scope, go)
   const outputs: Inventory[] = [standalone]
+  if (routes && !generated) {
+    try {
+      const { sourceInventory } = await import('./source-inventory.js')
+      const locked = sourceInventory(files, name, sha)
+      if (locked) {
+        outputs.push(locked)
+      }
+    } catch (error) {
+      log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   if (target.runtime) {
     const plan = target.runtime
     try {

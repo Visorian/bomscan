@@ -1,7 +1,7 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
-import { fields, parse } from '../../shared/json.ts'
+import { array, fields, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
@@ -13,6 +13,7 @@ import {
   resolvePackage,
 } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
+import { archives, installBundlePackages, setup } from './project-script.ts'
 
 const compiler = {
   url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
@@ -26,6 +27,9 @@ const OUT = '/tmp/output'
 const STORE = '../../node_modules/.bun/'
 const SCRIPT = /\.[cm]?[jt]sx?$/u
 const DECLARATION = /\.d\.[cm]?ts$/u
+const ROUTE =
+  /^(?:src\/)?(?:pages\/.+|app\/(?:.*\/)?(?:page|route|layout|default|error|loading|not-found|global-error|template|sitemap|robots|manifest|icon|opengraph-image|twitter-image))\.[cm]?[jt]sx?$/u
+const TEST = /(?:^|\/)(?:__tests__|tests?|fixtures)\/|\.(?:spec|test)\.[^.]+$/u
 const CJS = /\.c[jt]s$/u
 const WORKSPACE = /^(?<dir>(?:apps|packages)\/[^/]+\/)package\.json$/u
 const ENTRY_NAMES = [
@@ -53,7 +57,43 @@ function relative(path: string) {
 }
 
 function sourceFile(path: string) {
-  return relative(path) && !path.includes('=') && SCRIPT.test(path) && !DECLARATION.test(path)
+  return (
+    relative(path) &&
+    !path.includes('=') &&
+    !path.includes('*') &&
+    SCRIPT.test(path) &&
+    !DECLARATION.test(path)
+  )
+}
+
+export function nextRoutes(files: Files): string[] {
+  if (requirement(packageAt(files, 'package.json'), 'next') === null) {
+    return []
+  }
+  return [...files.keys()]
+    .filter((path) => ROUTE.test(path) && sourceFile(path) && !TEST.test(path))
+    .toSorted()
+}
+
+// Resolve local tsconfig paths before deciding which non-package imports
+// have no source until the project's generators run. Never expand globs.
+export function unresolvedAliases(metadata: unknown): string[] {
+  const paths = new Set<string>()
+  for (const output of fields(fields(metadata).get('outputs')).values()) {
+    for (const value of array(fields(output).get('imports'))) {
+      const item = fields(value)
+      const path = string(item.get('path'))
+      if (
+        item.get('external') === true &&
+        (path.startsWith('@/') || path.startsWith('~/')) &&
+        relative(path) &&
+        !path.includes('*')
+      ) {
+        paths.add(path)
+      }
+    }
+  }
+  return [...paths].toSorted()
 }
 
 function clean(path: string) {
@@ -102,6 +142,7 @@ function manifestAt(path: string, manifests: ReadonlyMap<string, Manifest>) {
 
 interface Plan {
   readonly entries: string[]
+  readonly routes: string[]
   readonly aliases: string[]
   readonly groups: Map<string, string[]>
   readonly manifests: Map<string, Manifest>
@@ -140,7 +181,8 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
   const entries = entry.trim()
     ? entry.split(',').map((path) => clean(path.trim()))
     : [...new Set([...defaults, ...configured, ...browser.keys()])].toSorted()
-  if (entries.length === 0) {
+  const routes = entry.trim() ? [] : nextRoutes(files)
+  if (entries.length === 0 && routes.length === 0) {
     throw new Error(
       'No JavaScript entry found. Specify a repository-relative .js, .ts or .tsx path.',
     )
@@ -161,7 +203,7 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
     groups.set(format, list)
   }
   const aliases = [...workspaces].map(([name, path]) => `--alias:${name}=./${path}`)
-  return { entries, aliases, groups, manifests, browser }
+  return { entries, routes, aliases, groups, manifests, browser }
 }
 
 function sourceBytes(data: Uint8Array, bundle?: BrowserBundle) {
@@ -266,19 +308,26 @@ export async function buildJS(
   files: Files,
   entry: string,
   log: (message: string) => void,
+  includeLocked = false,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const { entries, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
+  const { entries, routes, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
   const locks = lockedPackages(files)
-  log(`Building ${entries.join(', ')} in the offline Linux guest`)
+  if (entries.length > 0) {
+    log(`Building ${entries.join(', ')} in the offline Linux guest`)
+  }
   const src = new MemoryFs()
   for (const [path, data] of files) {
     src.writeFile(path, sourceBytes(data, browser.get(path)))
   }
+  const inputs = includeLocked ? await archives(files, log) : undefined
   const binary = await download(compiler)
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
-    memoryMiB: 1024,
-    mounts: { [SOURCE]: { fs: src, readOnly: true } },
+    memoryMiB: inputs ? 2048 : 1024,
+    mounts: {
+      [SOURCE]: { fs: src, readOnly: true },
+      ...(inputs ? { '/archives': { fs: inputs, readOnly: true } } : {}),
+    },
   })
   const installed = new Set<string>()
 
@@ -301,6 +350,9 @@ export async function buildJS(
     if (result.exitCode === 0) {
       return
     }
+    if (inputs) {
+      throw new Error(result.stderr || 'Could not bundle the locked project.')
+    }
     const pending = missingPackages(result.stderr, manifests, installed)
     if (pending.size === 0) {
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
@@ -318,6 +370,10 @@ export async function buildJS(
 
   try {
     await command(vm, 'tar', ['-xzf', '-', '-C', '/tmp', 'package/bin/esbuild'], binary)
+    if (inputs) {
+      await command(vm, 'sh', ['-ec', setup])
+      await installBundlePackages(vm, src, SOURCE, log)
+    }
     for (const [format, paths] of groups) {
       // oxlint-disable-next-line no-await-in-loop -- both groups share the guest store.
       await bundle([
@@ -340,7 +396,45 @@ export async function buildJS(
         `--outfile=${OUT}/${output}`,
       ])
     }
-    const tar = await vm.exec('tar', ['-cf', '-', '.'], { cwd: OUT, encoding: 'buffer' })
+    if (routes.length > 0) {
+      log(`Bundling ${String(routes.length)} Next.js route entries with shared chunks`)
+      const args = [
+        ...routes.map((path) => `./${path}`),
+        '--platform=node',
+        '--format=esm',
+        '--jsx=automatic',
+        '--outbase=.',
+        '--splitting',
+      ]
+      const external = ['--packages=external']
+      if (inputs) {
+        await bundle([
+          ...args,
+          '--packages=external',
+          '--metafile=/tmp/graph.json',
+          '--outdir=/tmp/graph',
+        ])
+        const graph = await vm.exec('cat', ['/tmp/graph.json'], { maxBuffer: 32 * 1024 ** 2 })
+        if (graph.exitCode !== 0) {
+          throw new Error('Could not read the route dependency graph.')
+        }
+        const unresolved = unresolvedAliases(parse(graph.stdout))
+        log(`Bundling locked packages. Leaving ${['next', ...unresolved].join(', ')} external.`)
+        external.length = 0
+        external.push('--external:next', ...unresolved.map((path) => `--external:${path}`))
+      }
+      await bundle([
+        ...args,
+        ...external,
+        `--metafile=${OUT}/routes.json`,
+        `--outdir=${OUT}/routes`,
+      ])
+    }
+    const tar = await vm.exec('tar', ['-cf', '-', '.'], {
+      cwd: OUT,
+      encoding: 'buffer',
+      maxBuffer: 192 * 1024 ** 2,
+    })
     if (tar.exitCode !== 0 || tar.stdout.length === 0) {
       throw new Error('Could not package the JavaScript bundles.')
     }

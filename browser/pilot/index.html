@@ -34,6 +34,18 @@
           />
           <button type="submit">Build and scan</button>
         </div>
+        <label class="mode"
+          >Build mode
+          <select name="scripts">
+            <option value="auto">Automatic · 10 min limit</option>
+            <option value="run">Run project scripts · no time limit</option>
+            <option value="skip">Skip project scripts · 10 min limit</option>
+          </select>
+        </label>
+        <p class="hint">
+          For Next.js, Automatic bundles routes and scans the lockfile separately. It skips code
+          generation and page rendering. Running the project's own build can take over an hour.
+        </p>
         <details>
           <summary>Build options</summary>
           <div class="options">
@@ -53,9 +65,6 @@
               >Entry point<input name="entry" placeholder="Detect automatically" spellcheck="false"
             /></label>
           </div>
-          <label class="skip"
-            ><input type="checkbox" name="skipScripts" />Skip project scripts</label
-          >
           <p>
             Use a Go package directory such as <code>cmd/server</code> or comma-separated script
             paths such as <code>src/index.ts, src/cli.ts</code>. Paths start in the project

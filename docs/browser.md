@@ -78,7 +78,17 @@ bun run --cwd browser serve
 
 Open `http://localhost:8790/pilot/index.html`, paste a GitHub URL or `owner/repository`, and choose **Build and scan**. Leave the tab open. The browser resolves the default branch to one commit and verifies each source file against its Git blob ID. **Build options** accepts a branch, tag or commit, a project directory and an entry point. Set the directory to the module root for a nested Go module. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
 
-The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Select **Skip project scripts** to build the detected entries without installing project tools. For example, this lets you bundle workspace sources when the complete application needs network access. Set an entry point to skip scripts and runtime assembly.
+The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
+
+**Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker and keeps verified inputs for another attempt. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
+
+### Next.js route bundles
+
+For a JavaScript project that declares Next.js and has routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+
+With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip project scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
+
+The archive’s CycloneDX lists what Bomscan detected in the files. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run project scripts** for the project’s own build when supported.
 
 ### Project scripts
 

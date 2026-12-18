@@ -2,7 +2,8 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { lockedPackages, resolvePackage } from '../pilot/javascript-npm.ts'
-import { buildJS, javascriptPlan, missingPackages } from '../pilot/javascript.ts'
+import { buildJS, javascriptPlan, missingPackages, unresolvedAliases } from '../pilot/javascript.ts'
+import { sourceInventory } from '../pilot/source-inventory.ts'
 
 function files(contents: Record<string, string>) {
   const encoder = new TextEncoder()
@@ -17,6 +18,71 @@ test('selects real package exports ahead of conventional names, skipping declara
     'lib/tool.mts': '',
   })
   assert.deepEqual(javascriptPlan(project, '').entries, ['lib/tool.mts'])
+})
+
+test('selects Next routes alongside workspace entries and leaves supporting files for import resolution', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"next":"16"}}',
+    'src/app/[id]/page.tsx': 'export default () => <div/>',
+    'src/lib/data.ts': 'export const ok = true',
+    'src/lib/data.test.ts': '',
+    'src/app/route.d.ts': '',
+    'src/app/folder/helpers.ts': '',
+    'src/app/__tests__/page.tsx': '',
+    'src/__tests__/routes.tsx': '',
+    'scripts/dev.js': '',
+    'packages/client/package.json': '{"name":"@app/client"}',
+    'packages/client/src/index.ts': '',
+  })
+  const plan = javascriptPlan(project, '')
+  assert.deepEqual(plan.entries, ['packages/client/src/index.ts'])
+  assert.deepEqual(plan.routes, ['src/app/[id]/page.tsx'])
+  assert.deepEqual(javascriptPlan(project, 'src/lib/data.ts').routes, [])
+})
+
+const missingEntry = /No JavaScript entry/u
+test('compiles a Next pages project with no conventional entry, leaving unrelated projects alone', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"next":"16"}}',
+    'pages/index.jsx': 'export default () => <div/>',
+    'components/nav.tsx': '',
+    'tests/index.ts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, '').routes, ['pages/index.jsx'])
+  project.delete('package.json')
+  assert.throws(() => javascriptPlan(project, ''), missingEntry)
+})
+
+test('returns the original lock and its declared scopes as separate downloads', async () => {
+  const lock = JSON.stringify({
+    packages: {
+      'node_modules/prod': { version: '1.0.0' },
+      'node_modules/dev': { version: '2.0.0', dev: true },
+    },
+  })
+  const result = sourceInventory(files({ 'package-lock.json': lock }), 'demo', 'abcd')
+  assert.ok(result?.sbom)
+  assert.equal(await result.artifact.text(), lock)
+  assert.equal(result.sbom.name, 'demo.lock.cdx.json')
+  const text = await result.sbom.text()
+  assert.ok(text.includes('"value":"runtime"'))
+  assert.ok(text.includes('"value":"dev"'))
+  assert.equal(result.components, 2)
+  assert.equal(sourceInventory(files({}), 'demo', 'abcd'), null)
+})
+
+test('only externalizes exact local aliases still unresolved after tracing routes', () => {
+  const imports = [
+    { path: '@/resolved', external: false },
+    { path: '@/generated/client', external: true },
+    { path: '~/src/runtime', external: true },
+    { path: '@/generated/*', external: true },
+    { path: '@/../outside', external: true },
+    { path: '@scope/package', external: true },
+    { path: 'react', external: true },
+  ]
+  const meta = { outputs: { 'one.js': { imports }, 'two.js': { imports } } }
+  assert.deepEqual(unresolvedAliases(meta), ['@/generated/client', '~/src/runtime'])
 })
 
 test('links workspace imports to source when package manifests point at missing dist files', () => {

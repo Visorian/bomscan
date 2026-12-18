@@ -75,7 +75,7 @@ function workspace(owner: string, ref: string, importers: Manifest) {
   return target
 }
 
-function graph(lock: unknown, source: MemoryFs) {
+function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   const data = fields(lock)
   if (data.get('lockfileVersion') !== '9.0' || data.has('patchedDependencies')) {
     throw new Error('Expected pnpm lockfile v9 without patched dependencies.')
@@ -107,7 +107,11 @@ function graph(lock: unknown, source: MemoryFs) {
     if (resolution.has('tarball') && resolution.get('tarball') !== pin.url) {
       throw new Error(`Expected an npm registry tarball for ${id}.`)
     }
-    const directory = `node_modules/.pnpm/${String(locations.size)}/node_modules/`
+    // esbuild source maps need versioned paths. Use the same store layout as
+    // the entry compiler and isolate each peer context in its own directory.
+    const directory = bundle
+      ? `node_modules/.bun/${name.replace('/', '+')}@${version}+${locations.size.toString(16).padStart(16, '0')}/node_modules/`
+      : `node_modules/.pnpm/${String(locations.size)}/node_modules/`
     const location = { directory, target: directory + name }
     locations.set(key, location)
     const archive = archives.get(id) ?? { name, pin, destinations: [] }
@@ -235,12 +239,15 @@ fi
 exec "$0.cli" "$@"
 `
 
-function link(source: MemoryFs, { directory, name, target }: Link) {
+function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: string) {
   const path = directory + name
   if (path === target) {
     return
   }
-  source.writeLink(path, `/tmp/project/${target}`)
+  source.writeLink(path, `${bundleRoot ?? '/tmp/project'}/${target}`)
+  if (bundleRoot !== undefined) {
+    return
+  }
   const bin = fields(parse(source.readText(`${target}/package.json`))).get('bin')
   const commands =
     typeof bin === 'string'
@@ -277,8 +284,9 @@ export async function pnpmInstall(
   lock: unknown,
   source: MemoryFs,
   log: (message: string) => void,
+  bundleRoot?: string,
 ): Promise<void> {
-  const { archives, links } = graph(lock, source)
+  const { archives, links } = graph(lock, source, bundleRoot !== undefined)
   log(`Reading ${String(archives.size)} locked pnpm packages`)
   const queue = archives.values()
   let completed = 0
@@ -314,6 +322,6 @@ export async function pnpmInstall(
   }
   await Promise.all(Array.from({ length: Math.min(6, archives.size) }, install))
   for (const entry of links) {
-    link(source, entry)
+    link(source, entry, bundleRoot)
   }
 }

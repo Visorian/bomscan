@@ -36,7 +36,7 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
   )
 }
 
-async function archives(files: Files, log: Log) {
+export async function archives(files: Files, log: Log): Promise<MemoryFs> {
   const install = files.has('package-lock.json') ? npmInstall(files) : []
   if (install.length > 0) {
     log(`Reading ${String(install.length)} locked packages for the build guest`)
@@ -85,7 +85,7 @@ async function archives(files: Files, log: Log) {
 
 // No project content is interpolated into this script. Package installs never
 // run lifecycle hooks. Only the isolated guest executes the project's build.
-const setup = `
+export const setup = `
 tar -xzf /archives/libs -C /
 tar -xzf /archives/bun -C /tmp package/bin/bun
 ln -s /tmp/package/bin/bun /bin/bun
@@ -253,6 +253,39 @@ async function pack(vm: KernelHandle, outputs: readonly string[]) {
 
 // Parse the lock in the guest with its existing YAML implementation. Keep the
 // large workspace dependency tree on the mounted filesystem, outside tmpfs.
+async function readPnpmLock(vm: KernelHandle, root: string) {
+  const lock = await vm.exec(
+    '/bin/bun',
+    [
+      '-e',
+      'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(process.env.LOCKFILE).text())))',
+    ],
+    {
+      cwd: '/tmp',
+      env: {
+        BUN_JSC_useJIT: 'false',
+        BUN_INSTALL_AUTO: 'disable',
+        LOCKFILE: `${root}/pnpm-lock.yaml`,
+      },
+      maxBuffer: 16 * 1024 ** 2,
+    },
+  )
+  if (lock.exitCode !== 0) {
+    throw new Error(`Could not read the pnpm lockfile. ${lock.stderr.slice(-500)}`)
+  }
+  return parse(lock.stdout)
+}
+
+export async function installBundlePackages(
+  vm: KernelHandle,
+  source: MemoryFs,
+  root: string,
+  log: Log,
+): Promise<void> {
+  const { pnpmInstall } = await import('./pnpm-install.js')
+  await pnpmInstall(await readPnpmLock(vm, root), source, log, root)
+}
+
 async function preparePnpm(
   vm: KernelHandle,
   inputs: MemoryFs,
@@ -261,21 +294,7 @@ async function preparePnpm(
   log: Log,
 ) {
   log(`Preparing pnpm ${version} for this project`)
-  const lock = await vm.exec(
-    '/bin/bun',
-    [
-      '-e',
-      'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file("/tmp/project/pnpm-lock.yaml").text())))',
-    ],
-    {
-      cwd: '/tmp',
-      env: { BUN_JSC_useJIT: 'false', BUN_INSTALL_AUTO: 'disable' },
-      maxBuffer: 16 * 1024 ** 2,
-    },
-  )
-  if (lock.exitCode !== 0) {
-    throw new Error(`Could not read the pnpm lockfile. ${lock.stderr.slice(-500)}`)
-  }
+  const lock = await readPnpmLock(vm, project)
   // The separate module keeps pnpm graph handling out of every other build.
   const { pnpmInstall } = await import('./pnpm-install.js')
   inputs.writeFile('pnpm', await pnpmTool(version))
@@ -286,7 +305,7 @@ async function preparePnpm(
   if (installed.exitCode !== 0) {
     throw new Error(installed.stderr || 'Could not install pnpm.')
   }
-  await pnpmInstall(parse(lock.stdout), source, log)
+  await pnpmInstall(lock, source, log)
 }
 
 export function stageFiles(
