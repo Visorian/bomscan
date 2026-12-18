@@ -89,10 +89,13 @@ export function targetFor(
   if (requested ? SCRIPT.test(requested) : !files.has('go.mod')) {
     return { language: 'JavaScript', entry: requested, ...settings }
   }
+  const runtime = !entry && hints.has('runtime') ? fields(hints.get('runtime')) : undefined
+  const prebuilt = runtime?.get('prebuilt')
+  const existing = typeof prebuilt === 'string' && files.has(prebuilt)
   return {
     language: 'Go',
     entry: requested ? goEntry(requested) : '',
     ...settings,
-    ...(!entry && hints.has('runtime') ? { runtime: runtimePlan(hints.get('runtime')) } : {}),
+    ...(runtime && !existing ? { runtime: runtimePlan(runtime) } : {}),
   }
 }

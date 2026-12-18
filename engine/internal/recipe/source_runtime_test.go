@@ -48,7 +48,7 @@ COPY --from=build /server /server
 USER 65532:65532
 WORKDIR /
 ENTRYPOINT ["/server"]`)
-	want := &SourceRuntime{Base: "registry.example/static:nonroot", Binary: "/server", Packages: []string{}, Links: []SourceLink{}}
+	want := &SourceRuntime{Base: "registry.example/static:nonroot", Prebuilt: "server", Binary: "/server", Packages: []string{}, Links: []SourceLink{}}
 	if !reflect.DeepEqual(hints.Runtime, want) {
 		t.Fatalf("got runtime %+v", hints.Runtime)
 	}
@@ -64,6 +64,8 @@ func TestInspectRuntimeRequiresSupportedSteps(t *testing.T) {
 	}
 	for _, dockerfile := range []string{
 		"FROM alpine\nCOPY server /server",
+		"FROM debian AS base\nCOPY LICENSE /LICENSE\nFROM scratch\nCOPY --from=base /LICENSE /LICENSE",
+		"FROM debian AS base\nCOPY server /server\nFROM scratch\nCOPY --from=base /server /server\nENTRYPOINT [\"/other\"]",
 		builder + "FROM build\n" + copyBinary,
 		builder + "FROM scratch\n" + copyBinary + "\nRUN apk add test",
 		builder + "FROM alpine\nRUN apk add tzdata\n" + copyBinary,
