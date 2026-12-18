@@ -35,8 +35,7 @@ func runtimePath(p string) bool {
 }
 
 func plainCopy(c *instructions.CopyCommand) bool {
-	return len(c.SourcePaths) == 1 && len(c.SourceContents) == 0 && c.Chmod == "" && c.Chown == "" &&
-		!c.Link && !c.Parents && len(c.ExcludePatterns) == 0 && runtimePath(c.DestPath)
+	return singleCopy(c) && runtimePath(c.DestPath)
 }
 
 func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
