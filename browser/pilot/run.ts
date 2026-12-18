@@ -17,7 +17,7 @@ declare class Go {
 export type BuildMessage =
   | { log: string }
   | { error: string }
-  | { artifact: File; sbom: File; components: number; sha: string }
+  | { artifact: File; sbom: File; components: number; sha: string; scope: string; images: string[] }
 
 function log(message: string): void {
   postMessage({ log: message })
@@ -108,12 +108,20 @@ async function run(request: BuildRequest): Promise<void> {
     log('Using checked-in assets only. No frontend script ran. Generated UI files may be missing.')
   }
   let data: Uint8Array<ArrayBuffer>
+  let scope: string
   if (go) {
     data = await goBuild(files, target.entry)
+    scope = 'Scanned the Linux executable.'
+    if (files.has('package.json') && !generated) {
+      scope += ' No frontend build script ran.'
+    }
   } else if (generated instanceof Uint8Array) {
     data = generated
+    scope =
+      'Scanned the exported files from the build script. The export skips hidden paths, symlinks and node_modules.'
   } else {
     data = await buildJS(files, target.entry, log)
+    scope = 'Scanned the selected bundles only. No project build script ran.'
   }
   const filename = go ? name : `${name}.tar`
   const artifact = new File([data], filename, { type: 'application/octet-stream' })
@@ -121,7 +129,7 @@ async function run(request: BuildRequest): Promise<void> {
   const json = await helper(module, go ? 'executable' : 'tar', data, filename)
   const components = array(fields(parse(new TextDecoder().decode(json))).get('components')).length
   const sbom = new File([json], `${name}.cdx.json`, { type: 'application/json' })
-  postMessage({ artifact, components, sbom, sha })
+  postMessage({ artifact, components, sbom, sha, scope, images: target.images })
 }
 
 async function start(request: BuildRequest): Promise<void> {

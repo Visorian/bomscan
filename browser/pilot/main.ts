@@ -80,14 +80,20 @@ function build(request: BuildRequest): () => void {
       const summary =
         data.components === 1 ? '1 component' : `${String(data.components)} components`
       const size = (data.artifact.size / 1024 ** 2).toFixed(1)
+      const coverage = document.createElement('p')
+      coverage.textContent = data.scope
+      if (data.images.length > 0) {
+        coverage.append(` Excluded Dockerfile images: ${data.images.join(', ')}.`)
+      }
       links.append(
+        coverage,
         `${summary} · ${data.sha.slice(0, 10)}`,
         download(data.artifact, `${data.artifact.name} (${size} MiB)`),
         download(data.sbom, 'CycloneDX JSON'),
       )
       links.hidden = false
       append(`Detected ${summary} in ${data.artifact.name}.`)
-      finish('done', 'Build and scan complete')
+      finish('done', 'Artifact scan complete')
     }
   })
   worker.postMessage(request, [])
