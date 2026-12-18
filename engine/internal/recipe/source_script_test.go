@@ -76,3 +76,41 @@ func TestScriptHintsRequireKnownContext(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptOutputsFromFinalStage(t *testing.T) {
+	hints := inspectHints(t, `FROM node AS deps
+FROM node AS build
+WORKDIR /app
+COPY . .
+RUN npm run build
+FROM scratch AS intermediate
+COPY --from=build /app/.tmp /
+FROM scratch
+COPY --from=build --chown=app:app /app/.site/server/ ./
+COPY --from=1 app/.site/static ./static
+COPY --from=deps /app/.secret /
+COPY --from=build /app-old/.private /
+COPY --from=build /app/../.cache /
+COPY --from=build /app/$OUTPUT /
+COPY --from=build /app/.site/* /
+COPY --from=build /app/ /
+COPY --from=build --exclude=.secret /app/.partial /
+COPY --from=build /app/node_modules /deps`)
+	if !slices.Equal(hints.ScriptOutputs, []string{".site/server", ".site/static"}) {
+		t.Fatalf("unexpected output paths: %q", hints.ScriptOutputs)
+	}
+}
+
+func TestScriptOutputsRequireKnownBuildRoot(t *testing.T) {
+	for _, commands := range []string{
+		"COPY . .\nRUN npm run build",
+		"WORKDIR /app\nCOPY src .\nRUN npm run build",
+		"WORKDIR /app\nCOPY . .\nWORKDIR other\nRUN npm run build",
+		"WORKDIR /app\nCOPY . .\nRUN npm run build\nRUN npm run build",
+	} {
+		hints := inspectHints(t, "FROM node AS build\n"+commands+"\nFROM scratch\nCOPY --from=build /app/.site /")
+		if len(hints.ScriptOutputs) > 0 {
+			t.Errorf("unexpected outputs for %q: %q", commands, hints.ScriptOutputs)
+		}
+	}
+}

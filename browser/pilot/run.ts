@@ -140,7 +140,7 @@ async function run(request: BuildRequest): Promise<void> {
   } else if (generated instanceof Uint8Array) {
     data = generated
     scope =
-      'Scanned the exported files from the build script. The export skips hidden paths, symlinks and node_modules.'
+      'Scanned generated files without symlinks. Hidden paths and node_modules are included only in new outputs selected by the final Dockerfile stage.'
   } else {
     data = await buildJS(files, target.entry, log)
     scope = 'Scanned the selected bundles only. No project build script ran.'

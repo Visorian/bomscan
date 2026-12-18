@@ -49,6 +49,7 @@ export interface ScriptSettings {
   script?: string
   environment?: Record<string, string>
   copies?: { source: string; path: string }[]
+  outputs?: string[]
 }
 
 function scriptSettings(hints: ReadonlyMap<string, unknown>): ScriptSettings {
@@ -66,6 +67,9 @@ function scriptSettings(hints: ReadonlyMap<string, unknown>): ScriptSettings {
       const pair = fields(item)
       return { source: string(pair.get('source')), path: string(pair.get('path')) }
     })
+  }
+  if (hints.has('scriptOutputs')) {
+    settings.outputs = array(hints.get('scriptOutputs')).map((path) => string(path))
   }
   return settings
 }

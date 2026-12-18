@@ -84,7 +84,8 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
           declared pnpm version on demand. If a script requests a public file, this tab asks you
           before downloading each new URL. Set an entry point to skip scripts. Go builds produce
           Linux amd64 executables with cgo disabled. JavaScript and TypeScript builds return a tar
-          of generated files, excluding hidden paths, symlinks and node_modules.
+          of generated files without symlinks. The archive includes hidden paths and bundled
+          dependencies only in new outputs the final Dockerfile stage copies from the build.
         </p>
         <p>
           For a single Go executable, the pilot can assemble a runtime from scratch or from
