@@ -77,17 +77,16 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
           the Go module mirror, public Git hosts or npm.
         </p>
         <p>
-          For projects with an npm lockfile or no declared dependencies, the guest can run the
-          package.json script selected by the Dockerfile or the default build script with Bun. Go
-          can embed the generated assets in a Linux amd64 executable with cgo disabled. JavaScript
-          and TypeScript builds return a tar of generated files. Other source builds use esbuild.
-          Set an entry point to skip project scripts.
+          The offline guest runs project scripts with Bun. For pnpm workspaces it fetches the
+          declared pnpm version on demand. Set an entry point to skip scripts. Go builds produce
+          Linux amd64 executables with cgo disabled. JavaScript and TypeScript builds return a tar
+          of generated files, excluding hidden paths, symlinks and node_modules.
         </p>
         <p>
           For a single Go executable, the pilot can assemble a runtime from scratch or from
           supported Docker Official Images published in Git. It handles simple Alpine upgrades,
-          package installs and links. Package scripts and other Dockerfile commands stay disabled.
-          The filesystem archive omits image configuration. Each inventory covers its own download.
+          package installs and links. It skips APK install scripts and arbitrary shell commands. The
+          filesystem archive omits image configuration. Each inventory covers its own download.
           Downloads last until the next build or until you close this tab.
         </p>
         <a href="licenses/NOTICE.md">Software notices</a>
