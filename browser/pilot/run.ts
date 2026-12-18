@@ -1,4 +1,5 @@
 import { array, fields, parse } from '../../shared/json.ts'
+import { distrolessInventory } from './distroless.ts'
 import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
@@ -198,7 +199,15 @@ async function run(request: BuildRequest): Promise<void> {
       log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  if (target.runtime) {
+  if (target.runtime?.base.startsWith('gcr.io/distroless/') === true) {
+    try {
+      outputs.push(await distrolessInventory(target.runtime, name, data, standalone.sbom, log))
+    } catch (error) {
+      log(
+        `Distroless declarations unavailable. ${error instanceof Error ? error.message : String(error)}`,
+      )
+    }
+  } else if (target.runtime) {
     const plan = target.runtime
     try {
       log(`Assembling ${plan.base} with the executable at ${plan.binary}`)

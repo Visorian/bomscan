@@ -130,7 +130,7 @@ function build(request: BuildRequest): () => void {
         )
         if (result.sbom) {
           links.append(download(result.sbom, 'CycloneDX JSON'))
-          append(`Detected ${summary} in ${result.artifact.name}.`)
+          append(`${result.sbom.name} · ${summary}`)
         }
       }
       links.hidden = false

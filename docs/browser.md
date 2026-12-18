@@ -65,7 +65,7 @@ Only enable builds for trusted repositories. Their `RUN` instructions execute wi
 
 ## Try the source compilation pilot
 
-The standalone pilot compiles public GitHub projects in a desktop browser without a relay, browser extension or container registry. It runs separately from the dashboard. Use Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first build. Large projects can download more than a gigabyte of dependencies and take several minutes.
+The standalone pilot compiles public GitHub projects in a desktop browser without a relay, browser extension or registry login. It runs separately from the dashboard. Use Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first build. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
 To serve the pilot locally, run these commands from the repository root on Linux with Bun, GNU tar and at least the Go version in `engine/go.mod`. The chosen Go SDK determines the standard library version in the resulting executables. The site build packages the Go tools and SDK and extracts three shared libraries from verified Alpine packages. It needs no list of projects, base images, releases or compiler commands for the applications.
 
@@ -118,7 +118,15 @@ A Go Dockerfile that copies one executable from a previous stage can produce a s
 
 The guest can apply simple `apk upgrade`, `apk add` and `ln -sf` steps after the copy. The browser reads Alpine indexes and packages from a public mirror. The build log records each index URL and SHA-256 digest. Mirrors can briefly serve different package versions after an update. The guest uses apk from the same image tag to select and verify x86-64 packages with networking and package scripts disabled. The tar omits container configuration, file capabilities and build-stage commands such as license generation. Unsupported steps, inaccessible images and package errors leave the standalone output available. A failed runtime scan is labeled separately.
 
-Download the artifact and its CycloneDX JSON below the log. Each inventory covers the files in its own download. A bundle with no embedded dependencies may produce an empty inventory. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The browser rechecks cached Git blobs and npm tarballs before use. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
+### Distroless package declarations
+
+For a Go executable copied into `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag, the pilot can also produce `<name>.runtime.json` and `<name>.runtime.cdx.json`. The first file records the image digests, source revision, Debian package declarations and executable hash. The second combines the executable scan with the Debian release and declared packages. Each added component carries the source lockfile URL. The standalone CycloneDX file still covers only the executable.
+
+The browser looks up the tag and its amd64 variant in Google Artifact Registry. Both must point to a common Distroless source revision. The pilot reads that revision's static package list, derived package rules and Debian lockfile. It checks the SHA-256 of `base-files` from the Debian mirror at `mirrors.sdu.edu.cn` before the offline guest reads `/etc/debian_version`. If this lookup fails, the executable scan stays available. This process neither downloads the image layers nor produces a root filesystem. The declarations cannot confirm installed files, file capabilities or image configuration.
+
+### Download the results
+
+Download the artifact and its CycloneDX JSON below the log. A bundle with no embedded dependencies may produce an empty inventory. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The browser rechecks cached Git blobs and npm tarballs before use. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
 
 ### Compare the scan with local Bomscan
 

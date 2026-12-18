@@ -101,7 +101,12 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
           For a single Go executable, the pilot can assemble a runtime from scratch or from
           supported Docker Official Images published in Git. It handles simple Alpine upgrades,
           package installs and links. It skips APK install scripts and arbitrary shell commands. The
-          filesystem archive omits image configuration. Each inventory covers its own download.
+          filesystem archive omits image configuration.
+        </p>
+        <p>
+          For supported static Distroless bases, the tab reads Google Artifact Registry metadata,
+          the upstream package list and a verified Debian package. A separate report combines the
+          executable scan with the declared dependencies. It does not scan the image layers.
           Downloads last until the next build or until you close this tab.
         </p>
         <a href="licenses/NOTICE.md">Software notices</a>
