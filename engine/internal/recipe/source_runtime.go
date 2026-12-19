@@ -16,6 +16,7 @@ type SourceRuntime struct {
 	Base       string       `json:"base"`
 	Binary     string       `json:"binary"`
 	Capability string       `json:"capability,omitempty"`
+	Files      []ScriptCopy `json:"files,omitempty"`
 	Packages   []string     `json:"packages"`
 	Upgrade    bool         `json:"upgrade"`
 	Links      []SourceLink `json:"links"`

@@ -103,12 +103,14 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 	}
 	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
 	if scriptRuns == 1 {
-		hints.ScriptEnv = scriptEnv(lex, args, beforeScript)
+		hints.ScriptEnv = scriptEnv(lex, args, beforeScript, scriptValues{})
 		dir, copies := scriptCopies(beforeScript)
 		hints.ScriptCopies = copies
 		hints.ScriptOutputs = scriptOutputs(stages, scriptStage, dir)
 	}
-	if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
+	if goBuilds == 0 && len(stages) == 1 {
+		hints.Runtime = directRuntime(lex, args, stages[0])
+	} else if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
 		hints.Runtime = sourceRuntime(stages, goBuilds == 0)
 	}
 	return hints, nil

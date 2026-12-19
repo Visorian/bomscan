@@ -41,8 +41,7 @@ func (v scriptValues) set(lex *shell.Lex, key, raw string, before scriptValues) 
 
 // Only explicitly redeclared globals are visible inside a stage. ENV takes
 // precedence over ARG and all assignments in one ENV read the previous state.
-func scriptEnv(lex *shell.Lex, args []instructions.ArgCommand, commands []instructions.Command) map[string]string {
-	globals := scriptValues{}
+func scriptEnv(lex *shell.Lex, args []instructions.ArgCommand, commands []instructions.Command, globals scriptValues) scriptValues {
 	for _, cmd := range args {
 		for _, arg := range cmd.Args {
 			if arg.Value != nil {
