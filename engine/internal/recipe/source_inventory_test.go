@@ -41,6 +41,36 @@ ENTRYPOINT ["/usr/bin/service"]`
 	}
 }
 
+func TestInventoryModuleOutput(t *testing.T) {
+	const input = `FROM golang:1.27-alpine AS build
+WORKDIR /app
+COPY . /app
+RUN CGO_ENABLED=0 go build .
+FROM alpine
+WORKDIR /app
+COPY --from=build /app/widget .
+ENTRYPOINT ["/app/widget", "--config", "/app/config.yml"]`
+	if h := inspectHints(t, input); h.Runtime != nil {
+		t.Fatal("selected a binary without module evidence")
+	}
+	for _, module := range []string{"example.org/widget", "example.org/widget/v10"} {
+		h, err := InspectSourceFiles(strings.NewReader(input), "", map[string]string{"go.mod": "module " + module + "\n"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rt := h.Runtime
+		if rt == nil || !rt.ImplicitOutput || rt.Context || rt.Binary != "/app/widget" || !slices.Equal(rt.BuildArgs, []string{"build", "-o", "/app/widget", "."}) {
+			t.Fatalf("module %s produced %+v", module, rt)
+		}
+	}
+	for _, mod := range []string{"", "module example.org/other", "module example.org/widget/v1"} {
+		h, err := InspectSourceFiles(strings.NewReader(input), "", map[string]string{"go.mod": mod})
+		if err != nil || h.Runtime != nil {
+			t.Fatalf("accepted module %q: %+v %v", mod, h, err)
+		}
+	}
+}
+
 func TestInventoryCrossBuildDirectory(t *testing.T) {
 	const input = inventoryBuilder + `ENV CGO_ENABLED=0
 ARG VERSION=local

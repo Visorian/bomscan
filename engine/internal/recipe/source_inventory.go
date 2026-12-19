@@ -25,15 +25,15 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	var entry, wrapper string
 	for _, cmd := range final.Commands {
 		if c, ok := cmd.(*instructions.EntrypointCommand); ok {
-			if entry != "" || c.PrependShell || len(c.CmdLine) == 0 || len(c.CmdLine) > 2 {
+			if entry != "" || c.PrependShell || len(c.CmdLine) == 0 || c.CmdLine[0] == "" {
 				return
 			}
-			entry = c.CmdLine[len(c.CmdLine)-1]
-			if len(c.CmdLine) == 2 {
-				wrapper = c.CmdLine[0]
-				if !runtimePath(wrapper) || !strings.HasSuffix(wrapper, ".sh") || !runtimePath(entry) {
+			entry = c.CmdLine[0]
+			if len(c.CmdLine) > 1 && strings.HasSuffix(entry, ".sh") {
+				if len(c.CmdLine) != 2 || !runtimePath(entry) || !runtimePath(c.CmdLine[1]) {
 					return
 				}
+				wrapper, entry = entry, c.CmdLine[1]
 			}
 		}
 	}
@@ -157,6 +157,12 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	}
 	if driver != nil {
 		h.GoDriver = driver
+		return
+	}
+	// At the module root, go build names the binary after the import
+	// path. A different name from WORKDIR requires the filtered go.mod.
+	if rt.ImplicitOutput && goEntry == "." && path.Base(source) != path.Base(rt.WorkDir) {
+		h.ModuleOutput, h.moduleRuntime = path.Base(source), rt
 		return
 	}
 	h.Runtime, h.GoEntry = rt, goEntry
@@ -410,7 +416,7 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			}
 		}
 		if build.output == "" {
-			if !context || build.entry != "." || path.Dir(source) != path.Join(dir, subdir) || path.Base(source) != path.Base(path.Dir(source)) {
+			if !context || build.entry != "." || path.Dir(source) != path.Join(dir, subdir) || (subdir != "" && path.Base(source) != path.Base(subdir)) {
 				return "", false
 			}
 			if args[len(args)-1] == "." {

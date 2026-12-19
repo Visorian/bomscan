@@ -77,17 +77,16 @@ func process(operation, name string, data []byte) ([]byte, error) {
 		}
 		return json.Marshal(ignored)
 	case "recipe":
-		hints, err := recipe.InspectSourceWithVersion(bytes.NewReader(data), name)
-		if err != nil {
-			return nil, err
+		var context struct {
+			Version string
+			Files   map[string]string
 		}
-		return json.Marshal(hints)
-	case "recipe-files":
-		var files map[string]string
-		if err := json.Unmarshal([]byte(name), &files); err != nil {
-			return nil, err
+		if name != "" {
+			if err := json.Unmarshal([]byte(name), &context); err != nil {
+				return nil, err
+			}
 		}
-		hints, err := recipe.InspectSourceFiles(bytes.NewReader(data), files)
+		hints, err := recipe.InspectSourceFiles(bytes.NewReader(data), context.Version, context.Files)
 		if err != nil {
 			return nil, err
 		}

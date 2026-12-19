@@ -53,7 +53,7 @@ func TestConditionalGoDriver(t *testing.T) {
 		t.Fatalf("expected conditional build inputs, got %+v", h)
 	}
 	files := map[string]string{"tools/make.go": buildDriver, "go.mod": "module example.org/apps\n"}
-	h, err := InspectSourceFiles(strings.NewReader(conditionalDockerfile), files)
+	h, err := InspectSourceFiles(strings.NewReader(conditionalDockerfile), "", files)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestConditionalGoDriver(t *testing.T) {
 		t.Fatalf("unexpected hints %+v runtime %+v", h, rt)
 	}
 	files["cli-amd64"] = ""
-	h, err = InspectSourceFiles(strings.NewReader(conditionalDockerfile), files)
+	h, err = InspectSourceFiles(strings.NewReader(conditionalDockerfile), "", files)
 	if err != nil || h.Runtime != nil {
 		t.Fatalf("selected a build despite prebuilt input: %+v %v", h, err)
 	}
@@ -96,7 +96,7 @@ func TestConditionalDriverRejectsAmbiguousInputs(t *testing.T) {
 		{`[]string{"build"}`, `[]string{"install"}`},
 		{"return append(argv,pkgs...)", "return argv"},
 	} {
-		h, err := InspectSourceFiles(strings.NewReader(conditionalDockerfile), map[string]string{"go.mod": "module example.org/apps", "tools/make.go": strings.Replace(buildDriver, tc.from, tc.to, 1)})
+		h, err := InspectSourceFiles(strings.NewReader(conditionalDockerfile), "", map[string]string{"go.mod": "module example.org/apps", "tools/make.go": strings.Replace(buildDriver, tc.from, tc.to, 1)})
 		if err != nil || h.Runtime != nil {
 			t.Errorf("accepted ambiguous driver %q: %+v %v", tc.to, h, err)
 		}
