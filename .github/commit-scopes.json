@@ -1,0 +1,3 @@
+{
+  "scopes": ["client", "server", "engine", "action", "deps", "ci", "docs", "config"]
+}

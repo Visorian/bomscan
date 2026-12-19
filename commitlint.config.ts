@@ -1,5 +1,7 @@
 import { defineCommitlintConfig } from '@visorian/code-standards/commitlint'
 
+import commitScopes from './.github/commit-scopes.json' with { type: 'json' }
+
 export default defineCommitlintConfig({
-  scopes: ['client', 'server', 'engine', 'action', 'deps', 'ci', 'docs', 'config'],
+  scopes: commitScopes.scopes,
 })
