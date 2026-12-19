@@ -13,8 +13,8 @@ const SCRATCH =
   /^FROM[ \t]+scratch\nADD[ \t]+([\w.-]+\.(?:tar\.gz|tgz))[ \t]+\/(?:\nCMD[ \t]+.+)?$/iu
 const decoder = new TextDecoder()
 
-async function library(path: string) {
-  const response = await fetch(`https://raw.githubusercontent.com/docker-library/${path}`, {
+async function metadata(url: string) {
+  const response = await fetch(url, {
     credentials: 'omit',
     redirect: 'error',
     cache: 'no-cache',
@@ -25,6 +25,10 @@ async function library(path: string) {
     )
   }
   return await response.text()
+}
+
+async function library(path: string) {
+  return await metadata(`https://raw.githubusercontent.com/docker-library/${path}`)
 }
 
 // Docker Library records inherit the first paragraph's defaults. An architecture
@@ -54,7 +58,10 @@ function recipe(text: string, tag: string, arch: string) {
     )
   })
   const [record] = matches
-  if (!record || matches.length !== 1) {
+  if (!record) {
+    return null
+  }
+  if (matches.length !== 1) {
     throw new Error(`Expected one Docker Official Images recipe for ${tag} on ${arch}.`)
   }
   return (key: string) =>
@@ -62,6 +69,61 @@ function recipe(text: string, tag: string, arch: string) {
     record.get(key) ??
     defaults?.get(`${arch}-${key}`) ??
     defaults?.get(key)
+}
+
+const alpineTag = /^(?:[\w.-]+-)?alpine(?:\d+\.\d+)?$/u
+const versionTag = /^(\d+\.\d+\.\d+)-alpine/u
+const nodeDirectory = /^\d+\/alpine\d+\.\d+$/u
+
+// Patch releases disappear from the live catalog when the next release
+// ships. Commit messages only locate candidate catalogs. The tag must be
+// present verbatim in Docker Library's record for the target architecture.
+async function nodeRecipe(tag: string) {
+  const current = recipe(await library('official-images/master/library/node'), tag, 'amd64')
+  const version = versionTag.exec(tag)?.[1]
+  if (current || version === undefined) {
+    return current
+  }
+  const history = await metadata(
+    'https://api.github.com/repos/docker-library/official-images/commits?path=library/node&per_page=100',
+  )
+  for (const entry of array(parse(history))) {
+    const record = fields(entry)
+    if (!string(fields(record.get('commit')).get('message')).includes(version)) {
+      continue
+    }
+    const sha = string(record.get('sha'))
+    if (!COMMIT.test(sha)) {
+      throw new Error('Invalid Docker Library revision.')
+    }
+    // oxlint-disable-next-line no-await-in-loop -- stop at the newest catalog containing the tag.
+    const catalog = await library(`official-images/${sha}/library/node`)
+    const found = recipe(catalog, tag, 'amd64')
+    if (found) {
+      return found
+    }
+  }
+  return null
+}
+
+export async function nodeAlpineDockerfile(image: string): Promise<{ file: string; ref: string }> {
+  const [, name, tag = ''] = REFERENCE.exec(image) ?? []
+  if (name !== 'node' || !alpineTag.test(tag)) {
+    throw new Error('Expected an official Node Alpine tag.')
+  }
+  const value = await nodeRecipe(tag)
+  const ref = value?.('GitCommit') ?? ''
+  const directory = value?.('Directory') ?? ''
+  if (
+    value?.('GitRepo') !== 'https://github.com/nodejs/docker-node.git' ||
+    !COMMIT.test(ref) ||
+    !nodeDirectory.test(directory) ||
+    (value('File') ?? 'Dockerfile') !== 'Dockerfile'
+  ) {
+    throw new Error(`Missing official Node Alpine recipe for ${image} on amd64.`)
+  }
+  const url = `https://raw.githubusercontent.com/nodejs/docker-node/${ref}/${directory}/Dockerfile`
+  return { file: await metadata(url), ref }
 }
 
 type Files = ReadonlyMap<string, Uint8Array>
@@ -135,6 +197,9 @@ export async function officialImage(
     throw new Error('Expected a Docker Official Image name and optional tag, without a digest.')
   }
   const value = recipe(await library(`official-images/master/library/${name}`), tag, arch)
+  if (!value) {
+    throw new Error(`Expected one Docker Official Images recipe for ${tag} on ${arch}.`)
+  }
   const repository = value('GitRepo') ?? ''
   const ref = value('GitCommit') ?? ''
   if (!repository.startsWith('https://github.com/') || !COMMIT.test(ref)) {

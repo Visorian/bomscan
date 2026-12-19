@@ -1,7 +1,7 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
-import { array, boolean, fields, string } from '../../shared/json.ts'
+import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { distrolessBase, staticTarget } from './distroless.ts'
 import { sha256 } from './inputs.ts'
 import { officialImage } from './official.ts'
@@ -12,23 +12,47 @@ const mirror = 'https://mirrors.sdu.edu.cn/alpine/'
 const repository =
   /^https:\/\/(?:cdn\.alpinelinux\.org|dl-cdn\.alpinelinux\.org\/alpine)\/(v\d+\.\d+|edge)\/(main|community)$/u
 const packagePath = /^\/inputs\/((?:main|community)\/x86_64\/([a-zA-Z0-9][\w.+-]*)\.apk)$/u
+const certificates = /^ca-certificates-([0-9][0-9.]*-r[0-9]+)$/mu
+const upgrade = /^\( *\d+\/\d+\) Upgrading ([\w.+-]+) \(\S+ -> ([\w.+-]+)\)$/gmu
+const upgradeFile = /^([a-z0-9][\w.+-]*)\.(?:X[\da-f]+|Q1[\w+/]+=*)\.post-upgrade$/gmu
+const systemGroup = /(?:^|\n)addgroup -S ([a-z_][a-z0-9_-]{0,30}) 2>\/dev\/null\n/u
 
 export interface RuntimePlan {
   base: string
+  builder?: string
+  builderStage?: number
+  builderCommand?: number
+  workDir?: string
+  makeTarget?: string
+  context?: boolean
   binary: string
   capability?: string
   files?: { source: string; path: string }[]
   packages: string[]
   upgrade: boolean
+  installBeforeCopy?: boolean
+  updateCertificates?: boolean
   links: { path: string; target: string }[]
 }
 export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
   const plan: RuntimePlan = {
     base: string(hint.get('base')),
+    ...(hint.has('builder') ? { builder: string(hint.get('builder')) } : {}),
+    ...(hint.has('builderStage') ? { builderStage: number(hint.get('builderStage')) } : {}),
+    ...(hint.has('builderCommand') ? { builderCommand: number(hint.get('builderCommand')) } : {}),
+    ...(hint.has('workDir') ? { workDir: string(hint.get('workDir')) } : {}),
+    ...(hint.has('makeTarget') ? { makeTarget: string(hint.get('makeTarget')) } : {}),
+    ...(hint.has('context') ? { context: boolean(hint.get('context')) } : {}),
     binary: string(hint.get('binary')),
     ...(hint.has('capability') ? { capability: string(hint.get('capability')) } : {}),
     packages: array(hint.get('packages')).map((item) => string(item)),
     upgrade: boolean(hint.get('upgrade')),
+    ...(hint.has('installBeforeCopy')
+      ? { installBeforeCopy: boolean(hint.get('installBeforeCopy')) }
+      : {}),
+    ...(hint.has('updateCertificates')
+      ? { updateCertificates: boolean(hint.get('updateCertificates')) }
+      : {}),
     links: array(hint.get('links')).map((item) => {
       const link = fields(item)
       return { path: string(link.get('path')), target: string(link.get('target')) }
@@ -82,6 +106,66 @@ export function alpineFiles(list: string, installed: string): Set<string> {
   return files
 }
 
+// Only recognize an unconditional trailing pair of system-account declarations.
+// The package's script itself never runs.
+export function upgradeAccount(script: string): string | undefined {
+  const group = systemGroup.exec(script)
+  const user = group?.[1]
+  if (!group || user === undefined) {
+    return undefined
+  }
+  const add = `adduser -S -D -H -h /dev/null -s /sbin/nologin -G ${user} -g ${user} ${user} 2>/dev/null`
+  return script.slice(group.index + group[0].length).trimEnd() === `${add}\n\nexit 0`
+    ? user
+    : undefined
+}
+
+// Use the ARM applets in the separate tool root to allocate IDs and preserve
+// the same account database modes and backups as Alpine.
+const addAccount = `
+cd /tmp/root/etc
+if grep -q "^$1:" passwd group; then exit 0; fi
+cp -a passwd group shadow /tmp/tools/etc/
+chroot /tmp/tools /bin/busybox addgroup -S "$1"
+chroot /tmp/tools /bin/busybox adduser -S -D -H -h /dev/null -s /sbin/nologin -G "$1" -g "$1" "$1"
+cd /tmp/tools/etc
+cp -a passwd group shadow passwd- group- shadow- /tmp/root/etc/
+`
+
+async function upgradeAccounts(vm: KernelHandle, changes: string) {
+  const upgraded = new Set(
+    Array.from(
+      changes.matchAll(upgrade),
+      ([, name, version]) => `${string(name)}-${string(version)}`,
+    ),
+  )
+  if (upgraded.size === 0) {
+    return
+  }
+  // apk-tools 2 uses scripts.tar with base64 checksums. Version 3 uses
+  // scripts.tar.gz with hexadecimal checksums. Guest tar detects compression.
+  const db = '/tmp/root/lib/apk/db'
+  const name = (await command(vm, 'ls', ['-1', db]))
+    .split('\n')
+    .find((entry) => entry === 'scripts.tar' || entry === 'scripts.tar.gz')
+  if (name === undefined) {
+    return
+  }
+  const archive = `${db}/${name}`
+  const scripts = await command(vm, 'tar', ['-tf', archive])
+  for (const [file, id] of scripts.matchAll(upgradeFile)) {
+    if (!upgraded.has(string(id))) {
+      continue
+    }
+    // oxlint-disable-next-line no-await-in-loop -- preserve account allocation order.
+    const user = upgradeAccount(await command(vm, 'tar', ['-xOf', archive, file]))
+    if (user !== undefined) {
+      // oxlint-disable-next-line no-await-in-loop -- only one writer at a time.
+      await command(vm, 'sh', ['-ec', addAccount, 'account', user])
+    }
+  }
+}
+
 async function command(vm: KernelHandle, name: string, args: string[]) {
   const result = await vm.exec(name, args)
   if (result.exitCode !== 0 || result.stderr.trim()) {
@@ -110,7 +194,12 @@ async function unpack(
 
 // apk runs in a separate offline ARM guest against the amd64 root. Its signed
 // indexes select the archives. The same apk verifies them on installation.
-async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, log: Log) {
+async function install(
+  vm: KernelHandle,
+  inputs: MemoryFs,
+  plan: Pick<RuntimePlan, 'base' | 'packages' | 'upgrade' | 'updateCertificates'>,
+  log: Log,
+) {
   const roots = alpineRepositories(await command(vm, 'cat', ['/tmp/root/etc/apk/repositories']))
   let total = 0
   async function fetchFile(path: string) {
@@ -151,24 +240,26 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
       await fetchFile(`${repo}/x86_64/APKINDEX.tar.gz`)
     }),
   ])
-  async function apk(...args: string[]) {
+  async function apk(root: 'root' | 'tools', ...args: string[]) {
+    const sources = root === 'tools' ? ['main'] : repositories
     return await command(vm, '/tmp/tools/lib/ld-musl-aarch64.so.1', [
       '--library-path',
       '/tmp/tools/lib:/tmp/tools/usr/lib',
       '/tmp/tools/sbin/apk',
       '--root',
-      '/tmp/root',
+      `/tmp/${root}`,
       '--arch',
-      'x86_64',
+      root === 'tools' ? 'aarch64' : 'x86_64',
       '--no-network',
       '--no-cache',
       '--repositories-file',
       '/dev/null',
-      ...repositories.flatMap((repo) => ['--repository', `/inputs/${repo}`]),
+      ...sources.flatMap((repo) => ['--repository', `/inputs/${repo}`]),
       ...args,
     ])
   }
   const selected = await apk(
+    'root',
     'fetch',
     '--simulate',
     '--url',
@@ -176,7 +267,7 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
     ...(plan.upgrade ? ['--world'] : []),
     ...plan.packages,
   )
-  const files = alpineFiles(selected, await apk('info', '-v'))
+  const files = alpineFiles(selected, await apk('root', 'info', '-v'))
   log(`Fetching ${String(files.size)} Alpine packages for the offline guest`)
   const queue = files.values()
   async function worker() {
@@ -187,10 +278,30 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
   }
   await Promise.all(Array.from({ length: Math.min(files.size, 6) }, worker))
   if (plan.upgrade) {
-    log((await apk('upgrade', '--no-scripts')).trim())
+    // Install apk-tools alongside the other upgrades. An early self-upgrade
+    // would re-exec the target's amd64 apk in the ARM guest.
+    const changes = await apk('root', 'upgrade', '--no-scripts', '--no-self-upgrade')
+    log(changes.trim())
+    await upgradeAccounts(vm, changes)
   }
   if (plan.packages.length > 0) {
-    log((await apk('add', '--no-scripts', ...plan.packages)).trim())
+    log((await apk('root', 'add', '--no-scripts', ...plan.packages)).trim())
+  }
+  if (plan.updateCertificates === true) {
+    // The target's updater is an amd64 ELF. Install its exact signed ARM
+    // counterpart in the tools root, never executing scripts from the target.
+    const version = certificates.exec(await apk('root', 'info', '-v'))?.[1]
+    if (version === undefined) {
+      throw new Error('Missing Alpine ca-certificates package version.')
+    }
+    log(`Updating certificate links with ca-certificates ${version}`)
+    await Promise.all([
+      fetchFile('main/aarch64/APKINDEX.tar.gz'),
+      fetchFile(`main/aarch64/ca-certificates-${version}.apk`),
+    ])
+    await apk('tools', 'add', '--no-scripts', `ca-certificates=${version}`)
+    await command(vm, 'chroot', ['/tmp/tools', '/usr/sbin/update-ca-certificates'])
+    await command(vm, 'cp', ['-a', '/tmp/tools/etc/ssl/certs/.', '/tmp/root/etc/ssl/certs/'])
   }
 }
 
@@ -220,6 +331,42 @@ while [ "$#" -gt 0 ]; do
 done
 `
 
+async function runtimeArchive(inputs: MemoryFs, populate: (vm: KernelHandle) => Promise<void>) {
+  const vm = await createKernel({
+    kernel: new URL('unkernel.wasm', location.href).href,
+    memoryMiB: 1024,
+    mounts: { '/inputs': { fs: inputs, readOnly: true } },
+  })
+  try {
+    await command(vm, 'mkdir', ['-p', '/tmp/root', '/tmp/tools'])
+    await populate(vm)
+    const packed = await vm.exec('tar', ['-cf', '-', '-C', '/tmp/root', '.'], {
+      encoding: 'buffer',
+      maxBuffer: limit,
+    })
+    if (packed.exitCode !== 0 || packed.stdout.length === 0 || packed.stderr.length > 0) {
+      throw new Error('Could not export the runtime filesystem.')
+    }
+    return packed.stdout.slice()
+  } finally {
+    await vm.stop()
+  }
+}
+
+export async function assembleAlpine(
+  base: string,
+  packages: string[],
+  log: Log,
+  populate: (vm: KernelHandle, inputs: MemoryFs) => Promise<void>,
+): Promise<Uint8Array<ArrayBuffer>> {
+  const inputs = new MemoryFs()
+  return await runtimeArchive(inputs, async (vm) => {
+    await unpack(inputs, vm, base, 'root', log)
+    await install(vm, inputs, { base, packages, upgrade: false }, log)
+    await populate(vm, inputs)
+  })
+}
+
 export async function assembleRuntime(
   plan: RuntimePlan,
   data: Uint8Array<ArrayBuffer>,
@@ -238,20 +385,17 @@ export async function assembleRuntime(
     inputs.writeFile(key, file)
     copies.push(path, key, context?.executables.has(source) === true ? '755' : '644')
   }
-  const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
-    memoryMiB: 1024,
-    mounts: { '/inputs': { fs: inputs, readOnly: true } },
-  })
-  try {
-    await command(vm, 'mkdir', ['-p', '/tmp/root', '/tmp/tools'])
+  return await runtimeArchive(inputs, async (vm) => {
     if (plan.base.startsWith('gcr.io/distroless/')) {
       await distrolessBase(plan, inputs, vm, log)
     } else if (plan.base !== 'scratch') {
       await unpack(inputs, vm, plan.base, 'root', log)
     }
+    if (plan.installBeforeCopy === true) {
+      await install(vm, inputs, plan, log)
+    }
     await command(vm, 'sh', ['-ec', copy, 'files', 'copy', ...copies])
-    if (plan.upgrade || plan.packages.length > 0) {
+    if (plan.installBeforeCopy !== true && (plan.upgrade || plan.packages.length > 0)) {
       await install(vm, inputs, plan, log)
     }
     if (plan.links.length > 0) {
@@ -263,15 +407,5 @@ export async function assembleRuntime(
         ...plan.links.map((link) => link.path),
       ])
     }
-    const packed = await vm.exec('tar', ['-cf', '-', '-C', '/tmp/root', '.'], {
-      encoding: 'buffer',
-      maxBuffer: limit,
-    })
-    if (packed.exitCode !== 0 || packed.stdout.length === 0 || packed.stderr.length > 0) {
-      throw new Error('Could not export the runtime filesystem.')
-    }
-    return packed.stdout.slice()
-  } finally {
-    await vm.stop()
-  }
+  })
 }
