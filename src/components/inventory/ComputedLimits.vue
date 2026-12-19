@@ -12,10 +12,10 @@
         access.
       </li>
       <li>
-        The engine supports a Dockerfile subset: <code>ADD</code>, <code>VOLUME</code>,
-        <code>ONBUILD</code>, heredocs, <code>COPY --link</code> or <code>--chmod</code>,
-        <code>RUN --network</code> and secret, SSH or tmpfs mounts fail, and <code>CMD</code> and
-        <code>ENTRYPOINT</code> must use JSON form.
+        The engine rejects <code>ADD</code>, <code>ONBUILD</code>, heredocs,
+        <code>RUN --network</code> and secret, SSH or tmpfs mounts. Use octal permissions for
+        <code>COPY --chmod</code>, numeric owners for linked copies and JSON form for
+        <code>CMD</code> and <code>ENTRYPOINT</code>.
       </li>
       <li>
         Mutable base image tags, unlocked installs and package upgrades resolve when bomscan builds,

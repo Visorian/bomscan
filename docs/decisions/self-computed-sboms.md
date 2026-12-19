@@ -150,8 +150,9 @@ records stay local and are not needed to read these summaries.
 
 - Builds run repository `RUN` commands with host networking. Use an isolated
   worker and keep caches from untrusted repositories separate.
-- The engine supports a Dockerfile subset. `ADD`, `VOLUME`, `ONBUILD`,
-  heredocs, `COPY --link` or `--chmod`, `RUN --network` and secret, SSH or
+- The engine treats `VOLUME` as runtime metadata. `COPY --chmod` requires
+  octal permissions. With `COPY --link`, any owner and group must be numeric.
+  `ADD`, `ONBUILD`, heredocs, `RUN --network` and secret, SSH or
   tmpfs mounts fail with the offending line. `CMD` and `ENTRYPOINT` must use
   JSON form, and bind mounts must be read-only and come from a stage. Many
   public Dockerfiles fall outside this subset.
