@@ -62,7 +62,11 @@ export function traceWorkspace(
   const closure = new Map<string, unknown>()
   const pins: PackagePin[] = []
   let compiler: PackagePin | undefined
-  const dependencies = new Map([...external, ['next', { specifier: spec, version }] as const])
+  const requests = Array.from(
+    external,
+    ([name, { specifier, version: id }]) => [name, { specifier, version: id }] as const,
+  )
+  const dependencies = new Map([...requests, ['next', { specifier: spec, version }] as const])
   const direct = fields(root.get('dependencies'))
   for (const name of ['react', 'react-dom']) {
     const peer = optional(direct.get(name), fields)
@@ -161,7 +165,11 @@ const dir = process.cwd()
 const fs = require('node:fs')
 const nft = require('next/dist/compiled/@vercel/nft')
 const external = await Bun.file('/archives/external').json()
-const paths = external.map(name => require.resolve(name))
+const paths = []
+for (const name of external) {
+  try { paths.push(require.resolve(name)) } catch {}
+}
+if (!paths.length) throw new Error('No external entrypoints could be resolved.')
 const { fileList } = await nft.nodeFileTrace(paths, {
   base: dir, processCwd: dir, mixedModules: true, moduleSyncCatchall: true,
 })
@@ -232,16 +240,7 @@ async function loadTracePackages(pins: PackagePin[], signal: AbortSignal, log: L
     for (const pin of queue) {
       signal.throwIfAborted()
       // oxlint-disable-next-line no-await-in-loop -- limit the tab's downloads.
-      const bytes = await download(
-        pin,
-        async () =>
-          await fetch(pin.url, {
-            credentials: 'omit',
-            referrerPolicy: 'no-referrer',
-            redirect: 'error',
-            signal,
-          }),
-      )
+      const bytes = await download(pin, undefined, signal)
       total += bytes.length
       if (bytes.length > 64 * mib || total > 192 * mib) {
         throw new Error('Next.js trace inputs exceed 64 MiB per file or 192 MiB total.')
@@ -271,7 +270,7 @@ export async function runnerNext(
     throw new Error('Missing locked Next.js dependency.')
   }
   log('Preparing the Next.js server trace in a separate guest')
-  const inputs = await archives(new Map(), log)
+  const inputs = await archives(new Map(), log, signal)
   signal.throwIfAborted()
   inputs.writeFile('pnpm', tool)
   inputs.writeFile('pnpm-lock.yaml', lock)
@@ -297,7 +296,9 @@ export async function runnerNext(
     if (url.pathname.endsWith('.tgz')) {
       return new Response(null, { status: 404 })
     }
-    return await metadata(request)
+    return await metadata(
+      new Request(request, { signal: AbortSignal.any([request.signal, signal]) }),
+    )
   }
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
@@ -323,6 +324,7 @@ export async function runnerNext(
     BUN_DISABLE_CRASH_REPORTING: '1',
   }
   async function run(cmd: string, args: string[], dir = cwd) {
+    signal.throwIfAborted()
     const result = await vm.exec(cmd, args, { cwd: dir, env, signal, maxBuffer: 8 * mib })
     if (result.exitCode !== 0) {
       throw new Error(`Next.js trace failed. ${(result.stdout + result.stderr).slice(-600)}`)
@@ -341,17 +343,20 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       ],
       '/tmp',
     )
-    const original = await readPnpmLock(vm, '/archives')
-    const external = await runnerImports(files, original)
+    const original = await readPnpmLock(vm, '/archives', signal)
+    const external = await runnerImports(files, original, signal)
     log(
       `Tracing ${String(external.size)} external imports from the route graph: ${Array.from(external.keys()).join(', ')}`,
     )
-    inputs.writeFile('external', JSON.stringify([...external.keys()]))
+    inputs.writeFile(
+      'external',
+      JSON.stringify([...external.values()].flatMap((entry) => entry.paths)),
+    )
     const project = traceWorkspace(original, spec, external)
     if (!project.compiler) {
       throw new Error('No matching locked Turbopack guest tool.')
     }
-    inputs.writeFile('swc', await download(project.compiler))
+    inputs.writeFile('swc', await download(project.compiler, undefined, signal))
     inputs.writeFile('package.json', project.manifest)
     inputs.writeFile('pnpm-workspace.yaml', project.workspace)
     inputs.writeFile('staged', project.lock)

@@ -5,7 +5,7 @@ import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import { compiler, javascriptPlan } from './javascript.ts'
 
-type Imports = Map<string, { specifier: string; version: string }>
+type Imports = Map<string, { specifier: string; version: string; paths: string[] }>
 const packageName = /^((?:@[^/]+\/)?[^/]+)/u
 const comment = /^\s*\/\/[^\n]*$/gmu
 const finalComma = /,\s*\]$/u
@@ -48,7 +48,7 @@ export async function externalImports(
   )
   const found: Imports = new Map()
   const ambiguous = new Set<string>()
-  function consider(name: string, version: string) {
+  function consider(name: string, version: string, paths: Iterable<string> = [name]) {
     if (!allowed.has(name) || !PACKAGE.test(name) || !snapshots.has(`${name}@${version}`)) {
       return
     }
@@ -62,7 +62,11 @@ export async function externalImports(
     }
     const specifier = direct ? string(direct.get('specifier')) : versionPrefix.exec(version)?.[0]
     if (specifier !== undefined) {
-      found.set(name, { specifier, version })
+      found.set(name, {
+        specifier,
+        version,
+        paths: [...new Set([...(existing?.paths ?? []), ...paths])],
+      })
     }
   }
   const packages = fields(files.get('packages'))
@@ -72,7 +76,7 @@ export async function externalImports(
       continue
     }
     const ref = string(fields(deps.get(name)).get('version'))
-    consider(name, ref)
+    consider(name, ref, paths)
     const snapshot = optional(snapshots.get(`${name}@${ref}`), fields)
     const version = versionPrefix.exec(ref)?.[0]
     if (version === undefined || !snapshot || allowed.has(name)) {
@@ -103,8 +107,9 @@ export async function externalImports(
     // oxlint-disable-next-line no-await-in-loop -- reuse a single isolated compiler workspace.
     const resolved = packageImports(await inspect(name, version, [...paths]))
     for (const [child, childRef] of candidates) {
-      if (resolved.has(child)) {
-        consider(child, childRef)
+      const imports = resolved.get(child)
+      if (imports) {
+        consider(child, childRef, imports)
       }
     }
   }
@@ -119,7 +124,9 @@ export async function externalImports(
 export async function runnerImports(
   files: ReadonlyMap<string, Uint8Array>,
   lock: unknown,
+  signal: AbortSignal,
 ): Promise<Imports> {
+  signal.throwIfAborted()
   const { routes, aliases } = javascriptPlan(files, '')
   if (routes.length === 0) {
     return new Map()
@@ -132,7 +139,11 @@ export async function runnerImports(
   }
   const entry = fields(fields(fields(lock).get('packages')).get(`next@${version}`))
   const pin = registryPin('next', version, string(fields(entry.get('resolution')).get('integrity')))
-  const [next, esbuild] = await Promise.all([download(pin), download(compiler)])
+  const [next, esbuild] = await Promise.all([
+    download(pin, undefined, signal),
+    download(compiler, undefined, signal),
+  ])
+  signal.throwIfAborted()
   const source = new MemoryFs()
   for (const [path, bytes] of files) {
     source.writeFile(path, bytes)
@@ -143,16 +154,18 @@ export async function runnerImports(
     mounts: { '/source': { fs: source, readOnly: true } },
   })
   try {
+    signal.throwIfAborted()
     const config = await vm.exec(
       'tar',
       ['-xOzf', '-', 'package/dist/lib/server-external-packages.jsonc'],
-      { input: next },
+      { input: next, signal },
     )
     if (config.exitCode !== 0 || !config.stdout.trim()) {
       return new Map()
     }
     const unpack = await vm.exec('tar', ['-xzf', '-', '-C', '/tmp', 'package/bin/esbuild'], {
       input: esbuild,
+      signal,
     })
     if (unpack.exitCode !== 0) {
       throw new Error('Could not load the route compiler.')
@@ -172,12 +185,12 @@ export async function runnerImports(
         '--metafile=/tmp/graph.json',
         '--outdir=/tmp/graph',
       ],
-      { cwd: '/source' },
+      { cwd: '/source', signal },
     )
     if (result.exitCode !== 0) {
       return new Map()
     }
-    const graph = await vm.exec('cat', ['/tmp/graph.json'], { maxBuffer: 32 * 1024 ** 2 })
+    const graph = await vm.exec('cat', ['/tmp/graph.json'], { signal, maxBuffer: 32 * 1024 ** 2 })
     if (graph.exitCode !== 0) {
       return new Map()
     }
@@ -192,11 +205,12 @@ export async function runnerImports(
           release,
           string(fields(pkg.get('resolution')).get('integrity')),
         )
-        const bytes = await download(bundle)
+        const bytes = await download(bundle, undefined, signal)
         const dir = `/tmp/deps/node_modules/${name}`
-        await vm.exec('mkdir', ['-p', dir])
+        await vm.exec('mkdir', ['-p', dir], { signal })
         const extracted = await vm.exec('tar', ['-xzf', '-', '--strip-components=1', '-C', dir], {
           input: bytes,
+          signal,
         })
         if (extracted.exitCode !== 0) {
           throw new Error(`Could not read ${name} entrypoints.`)
@@ -212,12 +226,15 @@ export async function runnerImports(
             '--outdir=/tmp/resolved',
             '--metafile=/tmp/resolved.json',
           ],
-          { cwd: '/tmp/deps' },
+          { cwd: '/tmp/deps', signal },
         )
         if (built.exitCode !== 0) {
           return { outputs: {} }
         }
-        const meta = await vm.exec('cat', ['/tmp/resolved.json'], { maxBuffer: 8 * 1024 ** 2 })
+        const meta = await vm.exec('cat', ['/tmp/resolved.json'], {
+          signal,
+          maxBuffer: 8 * 1024 ** 2,
+        })
         return parse(meta.stdout)
       },
     )
