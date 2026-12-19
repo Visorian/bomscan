@@ -88,7 +88,7 @@ export function runnerRegistry(
       request.headers.get('accept')?.includes('install-v1') === true
         ? 'application/vnd.npm.install-v1+json'
         : 'application/json'
-    const response = await get(`${npm}/${name.replace('/', '%2F')}`, accept, request.signal)
+    const response = await get(`${npm}/${name.replaceAll('/', '%2F')}`, accept, request.signal)
     const metadata = fields(parse(await response.text()))
     if (metadata.get('name') !== name) {
       throw new Error('Unexpected runner package name in registry metadata.')
