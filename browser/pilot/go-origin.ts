@@ -29,7 +29,7 @@ function source(item: unknown): { path: string; blob: string } | null {
     return null
   }
   const path = string(entry.get('path'))
-  const blob = string(entry.get('sha'))
+  const blob = string(entry.get('sha') ?? entry.get('id'))
   if (BAD_PATH.test(path) || !HASH.test(blob)) {
     throw new Error('Invalid module source path or hash.')
   }
@@ -63,19 +63,52 @@ async function github(repo: string, hash: string): Promise<Source[]> {
   return list
 }
 
-// GitLab's unauthenticated REST quota is too small for one request per file.
-// Query the Git tree and batches of blobs through GitLab's public GraphQL API.
+// The REST tree lists Git blob IDs. Group identical inputs before asking
+// for sizes and contents so large generated repositories stay within budget.
 async function gitlab(repo: string, hash: string): Promise<Source[]> {
   const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(repo)}/repository`
   const list: Source[] = []
+  const cache = await buildCache()
+  for (let page = 1; page <= 1000; page++) {
+    const url = `${base}/tree?ref=${hash}&recursive=true&per_page=100&page=${String(page)}`
+    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the next page number.
+    const response = await cache?.match(url)
+    // oxlint-disable-next-line no-await-in-loop -- only fetch uncached pages of the immutable tree.
+    const result = response ?? (await tree(url, { cache: 'force-cache' }))
+    // oxlint-disable-next-line no-await-in-loop -- each page is checked before caching.
+    const data: unknown = await result.json()
+    for (const entry of array(data)) {
+      const file = source(entry)
+      if (file) {
+        list.push({ ...file, url: `${base}/blobs/${file.blob}/raw` })
+      }
+    }
+    const next = result.headers.get('x-next-page') ?? ''
+    if (next && Number(next) !== page + 1) {
+      throw new Error('Invalid GitLab tree pagination.')
+    }
+    if (cache && !response) {
+      // oxlint-disable-next-line no-await-in-loop -- preserve the cursor alongside the data.
+      await cache
+        .put(url, Response.json(data, { headers: { 'x-next-page': next } }))
+        .catch(() => null)
+    }
+    if (!next) {
+      return list
+    }
+  }
+  throw new Error('GitLab module exceeds 1,000 tree pages.')
+}
+
+async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
   const cache = await buildCache()
   async function query(selection: string, metadata: boolean) {
     const url = 'https://gitlab.com/api/graphql'
     const request = JSON.stringify({
       query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
     })
-    // HTTP caches do not reuse GraphQL POSTs. Key tree and size pages by
-    // the complete query, including the project, commit and cursor or paths.
+    // HTTP caches do not reuse GraphQL POSTs. Key size pages by
+    // the complete query, including the project, commit and paths.
     // download() already caches individual blobs after verification.
     let key = ''
     if (metadata && cache) {
@@ -161,30 +194,11 @@ async function gitlab(repo: string, hash: string): Promise<Source[]> {
     }
     batch(chunk)
   }
-  let cursor: string | null = null
-  do {
-    // Each page feeds a blob size query. GitLab charged 212 for 100 paths
-    // against the anonymous limit of 200. A 90-path query fits that budget.
-    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor with each page.
-    const result = await query(
-      `tree(ref:"${hash}",recursive:true){blobs(first:90,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
-      true,
-    )
-    const page = fields(fields(result.get('tree')).get('blobs'))
-    const info = fields(page.get('pageInfo'))
-    cursor = boolean(info.get('hasNextPage')) ? string(info.get('endCursor')) : null
-    const files: Source[] = []
-    for (const entry of array(page.get('nodes'))) {
-      const file = source(entry)
-      if (file) {
-        files.push({ ...file, url: `${base}/blobs/${file.blob}/raw` })
-      }
-    }
-    // oxlint-disable-next-line no-await-in-loop -- bound the number of large blob queries.
-    await group(files)
-    list.push(...files)
-  } while (cursor !== null)
-  return list
+  // 90 paths keep a blob query below the public complexity limit of 200.
+  for (let i = 0; i < unique.length; i += 90) {
+    // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
+    await group(unique.slice(i, i + 90))
+  }
 }
 
 /** The module proxy supplies the Git commit. cmd/go creates a canonical module
@@ -241,10 +255,11 @@ export async function readOrigin(
   report(0)
   // Repeated paths in generated SDKs often share a Git object. Download and
   // verify it once, but keep all paths in Go's module checksum and size limit.
-  // GitLab's GraphQL batches already combine requests and return data by path.
-  const groups = Map.groupBy(selected, (file) =>
-    lab ? file.path : `${file.blob}:${String(file.size)}`,
-  )
+  const groups = Map.groupBy(selected, (file) => `${file.blob}:${String(file.size)}`)
+  if (lab) {
+    const unique = [...groups.values()].flatMap((group) => group.slice(0, 1))
+    await gitlabBatches(repo, hash, unique)
+  }
   const queue = groups.values()
   let total = 0
   const result: [string, Uint8Array][] = []
