@@ -37,10 +37,20 @@ test('traces server externals through compiled entrypoints and required peers', 
   assert.deepEqual(
     candidates,
     new Map([
-      ['client', root],
-      ['driver', { version: '2.0.0', specifier: '2.0.0' }],
+      ['client', { ...root, paths: ['client'] }],
+      ['driver', { version: '2.0.0', specifier: '2.0.0', paths: ['driver/connection'] }],
     ]),
   )
+})
+
+test('preserves multiple entrypoints when a package has no root export', async () => {
+  const found = await externalImports(
+    lock,
+    graph('client/reader', 'client/writer'),
+    '["client"]',
+    async () => graph(),
+  )
+  assert.deepEqual(found.get('client')?.paths, ['client/reader', 'client/writer'])
 })
 
 test('ignores traversal, undeclared imports and unresolved optional peers', async () => {

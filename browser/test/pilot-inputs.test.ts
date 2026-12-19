@@ -76,6 +76,13 @@ test('rejects source paths outside the selected root and content that differs fr
   await assert.rejects(download({ url: 'data:,tampered', blob, size: 8 }), badDigest)
 })
 
+test('a timed-out trace cannot start another package download', async () => {
+  const pin = { url: 'data:,abc', sha512: createHash('sha512').update('abc').digest('base64') }
+  const expired = new Error('trace expired')
+  const signal = AbortSignal.abort(expired)
+  await assert.rejects(download(pin, undefined, signal), expired)
+})
+
 test('checks npm tarballs against base64 SHA-512 pins', async () => {
   const pin = { url: 'data:,abc', sha512: createHash('sha512').update('abc').digest('base64') }
   assert.equal(new TextDecoder().decode(await download(pin)), 'abc')

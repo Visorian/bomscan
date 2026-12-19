@@ -25,15 +25,24 @@ export async function buildCache(): Promise<Cache | null> {
 export async function download(
   pin: Input,
   request?: () => Promise<Response>,
+  signal?: AbortSignal,
 ): Promise<Uint8Array<ArrayBuffer>> {
+  signal?.throwIfAborted()
   const expected = 'blob' in pin ? pin.blob : pin.sha512
   const key = `${pin.url}?integrity=${encodeURIComponent(expected)}`
   const cache = await buildCache()
   const hit = await cache?.match(key)
+  signal?.throwIfAborted()
   let response = hit
   if (!response) {
     try {
-      response = await (request?.() ?? fetch(pin.url, { credentials: 'omit', redirect: 'error' }))
+      response = await (request?.() ??
+        fetch(pin.url, {
+          credentials: 'omit',
+          redirect: 'error',
+          referrerPolicy: 'no-referrer',
+          signal: signal ?? null,
+        }))
     } catch (error) {
       if (!(error instanceof TypeError)) {
         throw error
@@ -53,6 +62,7 @@ export async function download(
     throw new Error(`Downloading ${pin.url} failed with HTTP ${String(response.status)}.`)
   }
   const bytes = await response.arrayBuffer()
+  signal?.throwIfAborted()
   const actual =
     'blob' in pin
       ? await blobID(bytes)

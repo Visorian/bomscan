@@ -36,7 +36,7 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
   )
 }
 
-export async function archives(files: Files, log: Log): Promise<MemoryFs> {
+export async function archives(files: Files, log: Log, signal?: AbortSignal): Promise<MemoryFs> {
   const install = files.has('package-lock.json') ? npmInstall(files) : []
   if (install.length > 0) {
     log(`Reading ${String(install.length)} locked packages for the build guest`)
@@ -48,7 +48,7 @@ export async function archives(files: Files, log: Log): Promise<MemoryFs> {
   async function fetchPackage() {
     for (const [index, { pin }] of queue) {
       // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry downloads.
-      const bytes = await download(pin)
+      const bytes = await download(pin, undefined, signal)
       size += bytes.length
       if (size > 192 * MiB) {
         throw new Error('Locked package downloads exceed 192 MiB.')
@@ -61,12 +61,12 @@ export async function archives(files: Files, log: Log): Promise<MemoryFs> {
     }
   }
   async function tools() {
-    const response = await fetch('./runtime-libs.tar.gz')
+    const response = await fetch('./runtime-libs.tar.gz', { signal: signal ?? null })
     if (!response.ok) {
       throw new Error('Could not load the guest runtime libraries.')
     }
     inputs.writeFile('libs', new Uint8Array(await response.arrayBuffer()))
-    inputs.writeFile('bun', await download(bun))
+    inputs.writeFile('bun', await download(bun, undefined, signal))
   }
   await Promise.all([
     tools(),
@@ -253,7 +253,11 @@ async function pack(vm: KernelHandle, outputs: readonly string[]) {
 
 // Parse the lock in the guest with its existing YAML implementation. Keep the
 // large workspace dependency tree on the mounted filesystem, outside tmpfs.
-export async function readPnpmLock(vm: KernelHandle, root: string): Promise<unknown> {
+export async function readPnpmLock(
+  vm: KernelHandle,
+  root: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
   const lock = await vm.exec(
     '/bin/bun',
     [
@@ -267,6 +271,7 @@ export async function readPnpmLock(vm: KernelHandle, root: string): Promise<unkn
         BUN_INSTALL_AUTO: 'disable',
         LOCKFILE: `${root}/pnpm-lock.yaml`,
       },
+      ...(signal ? { signal } : {}),
       maxBuffer: 16 * 1024 ** 2,
     },
   )
