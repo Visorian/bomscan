@@ -150,6 +150,7 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
   const original = globalThis.fetch
   const stored = new Map<string, Response>()
   const cache = {
+    keys: async () => Array.from(stored.keys(), (key) => new Request(key)),
     match: async (key: string) => stored.get(key)?.clone(),
     async put(key: string, value: Response) {
       stored.set(key, value)
@@ -164,7 +165,7 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
   Object.assign(globalThis, { caches: { open: async () => cache } })
   globalThis.fetch = async (input, init) => {
     assert.equal(input, graphURL)
-    assert.ok(typeof init?.body === 'string' && init.body.includes(commit))
+    assert.ok(typeof init?.body === 'string')
     if (init.body.includes('tree(')) {
       pages++
       return treePage([{ ...file, path }])
@@ -182,6 +183,10 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
     assert.deepEqual(await read(), expected)
     assert.deepEqual(await read(), expected)
     assert.deepEqual([pages, batches], [1, 3])
+    // The same Git object in another revision needs a fresh tree, but
+    // neither its size nor its contents need to be queried again.
+    assert.deepEqual(await readOrigin(gitlabURL, 'b'.repeat(40), '', () => {}), expected)
+    assert.deepEqual([pages, batches], [2, 3])
     const key = [...stored.keys()].find((url) => url.includes('/blobs/'))
     assert.ok(key !== undefined)
     stored.set(key, new Response('changed'))

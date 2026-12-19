@@ -15,6 +15,11 @@ async function blobID(bytes: ArrayBuffer): Promise<string> {
 
 type Input = { url: string; sha512: string } | { url: string; blob: string; size?: number }
 
+export function inputKey(pin: Input): string {
+  const expected = 'blob' in pin ? pin.blob : pin.sha512
+  return `${pin.url}?integrity=${encodeURIComponent(expected)}`
+}
+
 export async function buildCache(): Promise<Cache | null> {
   return typeof caches === 'undefined'
     ? null
@@ -29,7 +34,7 @@ export async function download(
 ): Promise<Uint8Array<ArrayBuffer>> {
   signal?.throwIfAborted()
   const expected = 'blob' in pin ? pin.blob : pin.sha512
-  const key = `${pin.url}?integrity=${encodeURIComponent(expected)}`
+  const key = inputKey(pin)
   const cache = await buildCache()
   const hit = await cache?.match(key)
   signal?.throwIfAborted()
