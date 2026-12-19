@@ -4,6 +4,7 @@ import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
+import { pnpmLockDocument } from './pnpm-lock.ts'
 
 interface Archive {
   name: string
@@ -76,7 +77,7 @@ function workspace(owner: string, ref: string, importers: Manifest) {
 }
 
 function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
-  const data = fields(lock)
+  const data = pnpmLockDocument(lock)
   if (data.get('lockfileVersion') !== '9.0' || data.has('patchedDependencies')) {
     throw new Error('Expected pnpm lockfile v9 without patched dependencies.')
   }

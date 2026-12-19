@@ -4,6 +4,7 @@ import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import { compiler, javascriptPlan } from './javascript.ts'
+import { pnpmLockDocument } from './pnpm-lock.ts'
 
 type Imports = Map<string, { specifier: string; version: string; paths: string[] }>
 const packageName = /^((?:@[^/]+\/)?[^/]+)/u
@@ -37,7 +38,7 @@ export async function externalImports(
   config: string | undefined,
   inspect: (name: string, version: string, paths: string[]) => Promise<unknown>,
 ): Promise<Imports> {
-  const files = fields(lock)
+  const files = pnpmLockDocument(lock)
   const root = fields(fields(files.get('importers')).get('.'))
   const deps = fields(root.get('dependencies'))
   const snapshots = fields(files.get('snapshots'))
@@ -137,13 +138,14 @@ export async function runnerImports(
   if (routes.length === 0) {
     return new Map()
   }
-  const root = fields(fields(fields(lock).get('importers')).get('.'))
+  const lockData = pnpmLockDocument(lock)
+  const root = fields(fields(lockData.get('importers')).get('.'))
   const ref = string(fields(fields(root.get('dependencies')).get('next')).get('version'))
   const version = versionPrefix.exec(ref)?.[0]
   if (version === undefined) {
     return new Map()
   }
-  const entry = fields(fields(fields(lock).get('packages')).get(`next@${version}`))
+  const entry = fields(fields(lockData.get('packages')).get(`next@${version}`))
   const pin = registryPin('next', version, string(fields(entry.get('resolution')).get('integrity')))
   const [next, esbuild] = await Promise.all([
     download(pin, undefined, signal),
@@ -206,7 +208,7 @@ export async function runnerImports(
       parse(graph.stdout),
       webpack ? undefined : config.stdout,
       async (name, release, paths) => {
-        const pkg = fields(fields(fields(lock).get('packages')).get(`${name}@${release}`))
+        const pkg = fields(fields(lockData.get('packages')).get(`${name}@${release}`))
         const bundle = registryPin(
           name,
           release,

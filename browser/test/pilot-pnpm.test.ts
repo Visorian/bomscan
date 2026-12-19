@@ -268,3 +268,56 @@ test('uses the bundled Prisma Wasm engine only for client generation', async () 
   assert.ok(source.readText('node_modules/.bin/prisma').includes('prisma_schema_build_bg.wasm'))
   assert.ok(source.readlink('node_modules/.bin/prisma.cli').endsWith('prisma/build/index.js'))
 })
+
+const invalidMultiDoc = /prelude|configDependencies|YAML documents/u
+
+test('unwraps multi-document pnpm v9 lockfiles with packageManagerDependencies prelude', async () => {
+  const source = project()
+  const plugin = archive('plugin')
+  const prelude = {
+    lockfileVersion: '9.0',
+    importers: {
+      '.': {
+        configDependencies: {},
+        packageManagerDependencies: { pnpm: { specifier: '12.30.1', version: '12.30.1' } },
+      },
+    },
+    packages: { '@pnpm/exe.linux-arm64-musl@12.30.1': { resolution: resolution(plugin) } },
+    snapshots: { '@pnpm/exe.linux-arm64-musl@12.30.1': {} },
+  }
+  const requests = await install(
+    source,
+    [prelude, onePlugin(plugin)],
+    new Map([[pluginURL, plugin]]),
+  )
+  assert.deepEqual(requests, [pluginURL])
+  assert.ok(source.readlink('node_modules/plugin').endsWith('/plugin'))
+})
+
+test('rejects invalid multi-document pnpm lockfiles and non-empty configDependencies', async () => {
+  const plugin = archive('plugin')
+  const main = onePlugin(plugin)
+  await assert.rejects(
+    install(
+      project(),
+      [
+        {
+          lockfileVersion: '9.0',
+          importers: { '.': { configDependencies: { hook: { version: '1.0.0' } } } },
+        },
+        main,
+      ],
+      new Map(),
+    ),
+    invalidMultiDoc,
+  )
+  await assert.rejects(install(project(), [main, main, main], new Map()), invalidMultiDoc)
+  await assert.rejects(
+    install(
+      project(),
+      [{ lockfileVersion: '9.0', importers: { '.': { dependencies: {} } } }, main],
+      new Map(),
+    ),
+    invalidMultiDoc,
+  )
+})

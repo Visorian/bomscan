@@ -7,6 +7,7 @@ import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
 import { stageFonts } from './next-fonts.ts'
 import { npmInstall } from './npm-install.ts'
+import { unwrapPnpmLock } from './pnpm-lock.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
 
@@ -278,7 +279,7 @@ export async function readPnpmLock(
   if (lock.exitCode !== 0) {
     throw new Error(`Could not read the pnpm lockfile. ${lock.stderr.slice(-500)}`)
   }
-  return parse(lock.stdout)
+  return unwrapPnpmLock(parse(lock.stdout))
 }
 
 export async function installBundlePackages(

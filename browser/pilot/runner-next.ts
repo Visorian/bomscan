@@ -5,6 +5,7 @@ import { download } from './inputs.ts'
 import { registryPin, packageAt, requirement } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import { nextRoutes } from './javascript.ts'
+import { pnpmLockDocument } from './pnpm-lock.ts'
 import { archives, readPnpmLock, setup } from './project-script.ts'
 import { runnerImports } from './runner-imports.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
@@ -46,7 +47,7 @@ export function traceWorkspace(
   pins: PackagePin[]
   compiler: PackagePin | undefined
 } {
-  const data = fields(lock)
+  const data = pnpmLockDocument(lock)
   if (data.get('lockfileVersion') !== '9.0' || data.has('patchedDependencies')) {
     throw new Error('Expected pnpm lockfile v9 without patched dependencies.')
   }
