@@ -199,7 +199,7 @@ async function run(request: BuildRequest): Promise<void> {
   // A builder that copies the checkout sees any excluded tracked files as deletions.
   let hasGit = target.runtime !== undefined && target.runtime.builder === undefined
   let modified = false
-  if (target.runtime?.context === true || target.runner) {
+  if (target.runtime?.builder !== undefined || target.runner) {
     const ignore = files.get('Dockerfile.dockerignore') ?? files.get('.dockerignore')
     const omitted = ignore
       ? array(
@@ -215,7 +215,10 @@ async function run(request: BuildRequest): Promise<void> {
           ),
         ).map((path) => string(path))
       : []
-    hasGit = !omitted.includes('.git') && !omitted.includes('.git/HEAD')
+    hasGit =
+      target.runtime?.context === true &&
+      !omitted.includes('.git') &&
+      !omitted.includes('.git/HEAD')
     for (const path of omitted) {
       if (files.delete(path)) {
         executables.delete(path)
@@ -239,9 +242,11 @@ async function run(request: BuildRequest): Promise<void> {
     postMessage({ outputs: [scan], sha })
     return
   }
-  const allowMetadata = request.scripts !== 'run'
-  const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
-  const scripts = !allowMetadata || (request.scripts !== 'skip' && !routes && !direct)
+  // A later setcap RUN needs the actual build output in the native builder.
+  const allowMetadata = request.scripts !== 'run' && target.runtime?.capability === undefined
+  const direct =
+    allowMetadata && target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
+  const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes && !direct)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
   const generated =
@@ -254,7 +259,7 @@ async function run(request: BuildRequest): Promise<void> {
   if (go) {
     if (!(generated instanceof Map) && files.has('package.json')) {
       log(
-        direct && allowMetadata
+        direct
           ? 'Resolving Go packages from the checkout. Skipping frontend assets for the scan.'
           : 'Using checked-in assets only. No frontend script ran. Generated UI files may be missing.',
       )
@@ -267,7 +272,7 @@ async function run(request: BuildRequest): Promise<void> {
       log(
         `Verified Go release ${release.tag} at ${sha}${modified ? ' (modified build context)' : ''}`,
       )
-      if (direct && allowMetadata && dockerfile) {
+      if (direct && dockerfile) {
         target = targetFor(
           files,
           request.entry,
