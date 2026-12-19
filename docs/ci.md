@@ -83,9 +83,11 @@ needs the application and runs with the Bomscan validation above.
 [validation/public/fixtures.json](../validation/public/fixtures.json) and
 compares each build inventory with the engine's fetch inventory of the image the
 project published from the same revision. It checks the published image's SLSA
-provenance for that revision and its base image digests, pins the build to those
-bases, and writes one summary per fixture to `validation/public/`. After the
-engine checks above:
+provenance for that revision and its base image digests. The build uses the
+release's original Dockerfile, ignore rules and base references. A tag may
+resolve to a different digest today. The comparison fails if the Dockerfile
+hash in the build receipt differs from the checkout. It writes one summary per
+fixture to `validation/public/`. Run it after the engine checks above.
 
 ```nu
 with-env { CGO_ENABLED: "0" } { go -C engine run ./cmd/bomscan-compare }

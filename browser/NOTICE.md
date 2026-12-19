@@ -2,6 +2,8 @@
 
 The browser build serves bomscan's own code together with the third-party software below. bomscan's own code is in the [Visorian/bomscan](https://github.com/Visorian/bomscan) repository.
 
+The standalone compiler pilot uses unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The Debian image, relay and software downloaded inside the Debian guest apply only to the dashboard. The pilot fetches project inputs from GitHub, GitLab, the public Go module mirror and npm.
+
 ## unkernel
 
 The [unkernel](https://github.com/pithings/unkernel) SDK, version `0.3.0-261211-8c60aa6`, from source commit [`8c60aa603a3e57e385b2abc7217702faf9a6cf81`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81). The npm package is `MIT AND GPL-2.0-only`. Its JavaScript SDK, bundled into `loader.js`, is MIT ([unkernel/LICENSE-MIT](unkernel/LICENSE-MIT)).

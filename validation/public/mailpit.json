@@ -1,6 +1,6 @@
 {
   "schemaVersion": "bomscan.public-comparison/v1",
-  "generatedAt": "2026-11-17T09:09:14Z",
+  "generatedAt": "2026-12-19T11:28:06Z",
   "fixture": {
     "name": "mailpit",
     "repository": "https://github.com/axllent/mailpit",
@@ -11,10 +11,6 @@
     "buildArgs": {
       "VERSION": "v1.34.0"
     },
-    "baseOverrides": {
-      "alpine:latest": "alpine:latest@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf",
-      "golang:alpine": "golang:alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280"
-    },
     "image": "ghcr.io/axllent/mailpit@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e",
     "provenanceMaterials": [
       "sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
@@ -23,7 +19,7 @@
   },
   "input": {
     "originalDockerfileSHA256": "e13f1453f8ad25efb62bb487fc00b89a85e208a25cd8ebeafe7363b7354ef8b6",
-    "validatedDockerfileSHA256": "f39b2bbcae81236d3223ee5ad810d1004dd11c28699ae3df22af991bbe5358d0"
+    "validatedDockerfileSHA256": "e13f1453f8ad25efb62bb487fc00b89a85e208a25cd8ebeafe7363b7354ef8b6"
   },
   "provenance": {
     "attestationManifest": "sha256:4dff82dda396adc8f1f6584885c48cba1527963ab45c6c911b68cd1055afbc49",
@@ -39,70 +35,163 @@
     "source": "https://github.com/axllent/mailpit"
   },
   "tools": {
-    "comparerGo": "go1.26.9",
-    "engineSHA256": "64a9a5d26153a9e21a3937cec4051c807205a6ae3f6e255d3b4b0659afd2a368",
+    "comparerGo": "go1.27.5",
+    "engineSHA256": "455054c3d06e0702a67c3ce8dbd4acc6ec638e4709f5b1078535353bc01fadbd",
     "kernel": "7.2.8",
-    "syftSHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098"
+    "syftSHA256": "abf0b768c14d3c8317b44bbdbe043e554800838d13a2f2f6c00a61b398a5b7dd"
   },
   "build": {
     "exitCode": 0,
-    "wallSeconds": 61.267964712,
-    "maxProcessRSSBytes": 772632576,
-    "cgroupPeakBytes": 2861211648,
-    "subject": "sha256:1a7493370a1c4733f643d3daebda8326b4b2ff8698b24229210c065955706f08",
-    "sbomSHA256": "e88b3a15145309893a4c151b38cdaedf57763faf3d21fde66ffadfb2ebbe7af2",
+    "wallSeconds": 41.404348342,
+    "maxProcessRSSBytes": 299294720,
+    "cgroupPeakBytes": 1882705920,
+    "phaseSeconds": {
+      "ARG": 0.000105485,
+      "COPY": 0.257625889,
+      "ENTRYPOINT": 0.00000563,
+      "EXPOSE": 0.000022541,
+      "FROM": 10.445745715,
+      "HEALTHCHECK": 0.000005129,
+      "LABEL": 0.000070911,
+      "RUN": 32.599671502,
+      "WORKDIR": 0.000068747,
+      "bundle": 0.0076121,
+      "catalog": 0.001507713,
+      "fingerprint": 0.016403786,
+      "provenance": 0.000165296
+    },
+    "subject": "sha256:1db60055b4e5134e058b5f22e941f11d7d90e5ad2e2fceb848a4e3059e775374",
+    "sbomSHA256": "b08b9da41ba2cca1e59bf51d68d0757e97b9e585d7b3b695ce49eae4d0fbe6f0",
     "components": 71
   },
   "fetch": {
     "exitCode": 0,
-    "wallSeconds": 2.590647955,
-    "maxProcessRSSBytes": 100556800,
-    "cgroupPeakBytes": 130453504,
+    "wallSeconds": 2.477480407,
+    "maxProcessRSSBytes": 28336128,
+    "cgroupPeakBytes": 65085440,
     "subject": "sha256:5040a9c533087d25dcb8f2ac748f45c9be5f7bc1d9fe5b860afb9597a2471d57",
-    "sbomSHA256": "a76f86ad72701c0cd9d442dafdaf288e1b74fce546c08b161733f819d088c4d7",
+    "sbomSHA256": "67567c289db162cca730fa42b662ca0856112d4af49dfc9264588bb48f2b5c2b",
     "components": 71
   },
   "totals": {
     "buildPackages": 71,
     "fetchPackages": 71,
-    "shared": 71,
+    "shared": 56,
     "missing": 0,
     "extra": 0,
-    "versionMismatched": 0
+    "versionMismatched": 15
   },
   "ecosystems": {
     "apk": {
       "buildPackages": 17,
       "fetchPackages": 17,
-      "shared": 17,
+      "shared": 4,
       "missing": 0,
       "extra": 0,
-      "versionMismatched": 0,
+      "versionMismatched": 13,
       "missingPackages": [],
       "extraPackages": [],
-      "versionMismatchedPackages": []
+      "versionMismatchedPackages": [
+        {
+          "package": "alpine/alpine-baselayout",
+          "build": ["3.8.0-r0"],
+          "fetch": ["3.7.2-r1"]
+        },
+        {
+          "package": "alpine/alpine-baselayout-data",
+          "build": ["3.8.0-r0"],
+          "fetch": ["3.7.2-r1"]
+        },
+        {
+          "package": "alpine/alpine-release",
+          "build": ["3.25.1-r0"],
+          "fetch": ["3.24.4-r0"]
+        },
+        {
+          "package": "alpine/apk-tools",
+          "build": ["3.0.13-r0"],
+          "fetch": ["3.0.9-r0"]
+        },
+        {
+          "package": "alpine/busybox",
+          "build": ["1.38.0-r13"],
+          "fetch": ["1.37.0-r31"]
+        },
+        {
+          "package": "alpine/busybox-binsh",
+          "build": ["1.38.0-r13"],
+          "fetch": ["1.37.0-r31"]
+        },
+        {
+          "package": "alpine/libapk",
+          "build": ["3.0.13-r0"],
+          "fetch": ["3.0.9-r0"]
+        },
+        {
+          "package": "alpine/libcrypto3",
+          "build": ["3.5.10-r0"],
+          "fetch": ["3.5.9-r0"]
+        },
+        {
+          "package": "alpine/libssl3",
+          "build": ["3.5.10-r0"],
+          "fetch": ["3.5.9-r0"]
+        },
+        {
+          "package": "alpine/musl",
+          "build": ["1.2.6-r7"],
+          "fetch": ["1.2.6-r3"]
+        },
+        {
+          "package": "alpine/musl-utils",
+          "build": ["1.2.6-r7"],
+          "fetch": ["1.2.6-r3"]
+        },
+        {
+          "package": "alpine/scanelf",
+          "build": ["1.3.11-r0"],
+          "fetch": ["1.3.9-r1"]
+        },
+        {
+          "package": "alpine/ssl_client",
+          "build": ["1.38.0-r13"],
+          "fetch": ["1.37.0-r31"]
+        }
+      ]
     },
     "golang": {
       "buildPackages": 53,
       "fetchPackages": 53,
-      "shared": 53,
+      "shared": 52,
       "missing": 0,
       "extra": 0,
-      "versionMismatched": 0,
+      "versionMismatched": 1,
       "missingPackages": [],
       "extraPackages": [],
-      "versionMismatchedPackages": []
+      "versionMismatchedPackages": [
+        {
+          "package": "stdlib",
+          "build": ["1.27.5"],
+          "fetch": ["1.27.4"]
+        }
+      ]
     },
     "no-purl": {
       "buildPackages": 1,
       "fetchPackages": 1,
-      "shared": 1,
+      "shared": 0,
       "missing": 0,
       "extra": 0,
-      "versionMismatched": 0,
+      "versionMismatched": 1,
       "missingPackages": [],
       "extraPackages": [],
-      "versionMismatchedPackages": []
+      "versionMismatchedPackages": [
+        {
+          "package": "operating-system/alpine",
+          "build": ["3.25.1"],
+          "fetch": ["3.24.4"]
+        }
+      ]
     }
   }
 }

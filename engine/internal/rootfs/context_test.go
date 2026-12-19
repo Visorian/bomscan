@@ -39,10 +39,10 @@ func TestLiveContextMatchesFilteredSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	if err := Copy(ctx, source, snapshot, []string{"."}, "/", os.Getuid(), os.Getgid(), matcher); err != nil {
+	if err := Copy(ctx, source, snapshot, []string{"."}, "/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
 		t.Fatal(err)
 	}
-	if err := Copy(ctx, snapshot, expected, []string{"."}, "/app/", os.Getuid(), os.Getgid(), nil); err != nil {
+	if err := Copy(ctx, snapshot, expected, []string{"."}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	inputs, err := OpenContext(source, matcher)
@@ -57,7 +57,7 @@ func TestLiveContextMatchesFilteredSnapshot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "src/ignored/dead"), []byte("ignored edit"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Copy(ctx, actual, "/app/", os.Getuid(), os.Getgid()); err != nil {
+	if err := plan.Copy(ctx, actual, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
 		t.Fatal(err)
 	}
 	want, err := Digest(ctx, expected)
@@ -114,7 +114,7 @@ func TestLiveContextRejectsChangedInputs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := plan.Copy(t.Context(), t.TempDir(), "/", os.Getuid(), os.Getgid()); err == nil {
+			if err := plan.Copy(t.Context(), t.TempDir(), "/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}); err == nil {
 				t.Fatal("COPY accepted inputs different from its key")
 			}
 			// A previous instruction can be a cache hit without calling Copy.
@@ -158,7 +158,7 @@ func TestLiveContextRejectsModificationDuringCopy(t *testing.T) {
 		}
 		changed = true
 	}}
-	err = plan.Copy(ctx, dest, "/", os.Getuid(), os.Getgid())
+	err = plan.Copy(ctx, dest, "/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()})
 	if !changed || err == nil || !strings.Contains(err.Error(), "context changed") {
 		t.Fatalf("mid-copy modification was not rejected: changed=%v, err=%v", changed, err)
 	}
@@ -247,7 +247,7 @@ func TestLiveContextConcurrentPlanAndCopy(t *testing.T) {
 				return
 			}
 			digests[i] = plan.Digest
-			errs[i] = plan.Copy(t.Context(), dest, "/app/", os.Getuid(), os.Getgid())
+			errs[i] = plan.Copy(t.Context(), dest, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()})
 		})
 	}
 	wg.Wait()
@@ -329,10 +329,10 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 
 	// Copy using the reused plan still copies verified bytes accurately.
 	dest1, dest2 := t.TempDir(), t.TempDir()
-	if err := p1.Copy(t.Context(), dest1, "/app/", os.Getuid(), os.Getgid()); err != nil {
+	if err := p1.Copy(t.Context(), dest1, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := p2.Copy(t.Context(), dest2, "/app/", os.Getuid(), os.Getgid()); err != nil {
+	if err := p2.Copy(t.Context(), dest2, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
 		t.Fatal(err)
 	}
 	d1, err := Digest(t.Context(), dest1)
@@ -423,7 +423,7 @@ func TestPrivateCopyRejectsReplacedParent(t *testing.T) {
 	if err := os.Symlink("moved", parent); err != nil {
 		t.Fatal(err)
 	}
-	if err := plan.Copy(t.Context(), t.TempDir(), "/app/", -1, -1); err == nil {
+	if err := plan.Copy(t.Context(), t.TempDir(), "/app/", CopyOptions{UID: -1, GID: -1}); err == nil {
 		t.Fatal("COPY followed a symlink introduced after planning")
 	}
 }

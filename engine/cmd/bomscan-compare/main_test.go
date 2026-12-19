@@ -89,3 +89,36 @@ func TestResolvePhaseSecondsFallsBackToLargeLog(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareFixturesRejectsBaseOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fixtures.json")
+	data := `{"schemaVersion":"bomscan.public-fixtures/v1","fixtures":[
+		{"name":"example","baseOverrides":{"alpine":"alpine:3.22"}}
+	]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := compareFixtures(t.Context(), []string{"-fixtures", path, "-only", "other", "-engine", path, "-syft", path})
+	if err == nil || !strings.Contains(err.Error(), "baseOverrides") {
+		t.Fatalf("expected rejection of baseOverrides, got %v", err)
+	}
+}
+
+func TestVerifyDockerfileRequiresReceiptForExactCheckoutBytes(t *testing.T) {
+	const digest = "f04bea490d45e7ae69d542846511e7c90eb683deaa1e0df19e9fca4d227265c2"
+	dockerfile := []byte("FROM alpine\n")
+	receipt := map[string]any{"build": map[string]any{"dockerfileSha256": digest}}
+	input, err := verifyDockerfile(dockerfile, receipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input["originalDockerfileSHA256"] != digest || input["validatedDockerfileSHA256"] != digest {
+		t.Fatalf("unexpected summary input %v", input)
+	}
+	if _, err := verifyDockerfile([]byte("FROM alpine:3.22\n"), receipt); err == nil {
+		t.Fatal("accepted a different Dockerfile")
+	}
+	if _, err := verifyDockerfile(dockerfile, map[string]any{}); err == nil {
+		t.Fatal("accepted a receipt without a Dockerfile digest")
+	}
+}

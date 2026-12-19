@@ -1,0 +1,256 @@
+@font-face {
+  font-family: Atkinson;
+  src: url('atkinson-hyperlegible-next.woff2');
+  font-weight: 200 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: Mono;
+  src: url('atkinson-hyperlegible-mono.woff2');
+  font-weight: 200 800;
+  font-display: swap;
+}
+:root {
+  color-scheme: dark;
+  color: #f3f5ff;
+  background: #0e1016;
+  --line: #2b303e;
+  --subtle: #acb3c5;
+  --accent: #a7aeff;
+  --mono: Mono, ui-monospace, monospace;
+  font:
+    17px/1.5 Atkinson,
+    system-ui,
+    sans-serif;
+}
+body {
+  width: min(840px, 91%);
+  margin: 0 auto 4rem;
+}
+header,
+strong,
+.source,
+.log div,
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+header {
+  padding: 1.05rem 0;
+  color: var(--subtle);
+  border-bottom: 1px solid var(--line);
+}
+strong {
+  color: #fff;
+  gap: 0.4rem;
+  font-size: 1.4rem;
+  letter-spacing: -0.035em;
+}
+h1 {
+  margin: 2rem 0 0.55rem;
+  font-size: clamp(2.4rem, 6vw, 3.2rem);
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+}
+p {
+  margin: 0;
+  color: var(--subtle);
+  max-width: 72ch;
+}
+main > p {
+  margin-bottom: 1.65rem;
+}
+form {
+  margin-bottom: 1.6rem;
+}
+label {
+  display: grid;
+  gap: 0.35rem;
+  font-weight: 550;
+}
+input,
+select {
+  font: 0.91rem var(--mono);
+  flex: 1;
+  min-width: 0;
+  color: inherit;
+  background: #141721;
+  border: 1px solid #444c63;
+  border-radius: 0.42rem;
+  padding: 0.78rem;
+}
+.mode {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+select {
+  flex: initial;
+  font: inherit;
+  padding: 0.45rem;
+  max-width: 100%;
+}
+.hint {
+  margin: 0.5rem 0 0.9rem;
+  font-size: 0.92rem;
+}
+input::placeholder {
+  color: var(--subtle);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.source {
+  margin: 0.4rem 0 0.85rem;
+  align-items: stretch;
+}
+.options {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.7rem;
+  margin-top: 0.7rem;
+}
+code {
+  color: #d3d8ff;
+  font: 0.87rem var(--mono);
+}
+details,
+footer {
+  font-size: 0.93rem;
+}
+h2 {
+  font-size: 1.26rem;
+  margin: 0;
+}
+time {
+  font: 0.8rem var(--mono);
+  color: var(--subtle);
+}
+time {
+  white-space: nowrap;
+}
+
+button {
+  background: var(--accent);
+  border: none;
+  border-radius: 0.42rem;
+  color: #101222;
+  font:
+    650 1rem Atkinson,
+    sans-serif;
+  padding: 0.6rem 1rem;
+  min-width: 6rem;
+}
+button:enabled,
+summary {
+  cursor: pointer;
+}
+button:hover:enabled {
+  background: #cdd1ff;
+}
+footer[hidden] {
+  display: none;
+}
+button[data-busy='true'] {
+  background: #fbbcaf;
+}
+footer {
+  color: #70ebba;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-bottom: 1.3rem;
+  overflow-wrap: anywhere;
+  gap: 0.4rem 1rem;
+}
+footer p {
+  flex-basis: 100%;
+  max-width: none;
+}
+a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+.log {
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  margin: 0.45rem 0 1.3rem;
+  overflow: hidden;
+  background: #090b11;
+}
+.log div {
+  padding: 0.68rem 1rem;
+  background: #181c27;
+}
+.log h2 {
+  font-size: 1rem;
+  font-weight: 550;
+}
+.log[data-state='error'] h2 {
+  color: #fbbcaf;
+}
+.log[data-state='done'] h2 {
+  color: #70ebba;
+}
+pre {
+  margin: 0;
+  padding: 1rem;
+  font: 0.82rem/1.55 var(--mono);
+  color: #ccd1e4;
+  min-height: 3rem;
+  max-height: 11rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+}
+details p {
+  margin: 0.7rem 0;
+}
+@media (width < 700px) {
+  .source {
+    flex-direction: column;
+  }
+  .options {
+    grid-template-columns: 1fr;
+  }
+}
+dialog {
+  width: min(30rem, 80%);
+  padding: 1.3rem;
+  color: inherit;
+  background: #141721;
+  border: 1px solid #444c63;
+  border-radius: 0.6rem;
+}
+dialog::backdrop {
+  background: #06070bc9;
+}
+dialog p {
+  margin: 0.6rem 0 1rem;
+}
+dialog code {
+  display: block;
+  background: #090b11;
+  padding: 0.8rem;
+  border-radius: 0.4rem;
+  overflow-wrap: anywhere;
+  max-height: 28vh;
+  overflow-y: auto;
+}
+dialog form {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  margin: 1.25rem 0 0;
+}
+dialog button[value='deny'] {
+  background: #32394d;
+  color: #fff;
+}
+dialog button[value='deny']:hover {
+  background: #444c63;
+}

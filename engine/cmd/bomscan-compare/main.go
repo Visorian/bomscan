@@ -39,7 +39,6 @@ type fixture struct {
 	Target              string            `json:"target,omitempty"`
 	Platform            string            `json:"platform"`
 	BuildArgs           map[string]string `json:"buildArgs,omitempty"`
-	BaseOverrides       map[string]string `json:"baseOverrides,omitempty"`
 	Image               string            `json:"image"`
 	ProvenanceMaterials []string          `json:"provenanceMaterials"`
 }
@@ -104,10 +103,16 @@ func compareFixtures(ctx context.Context, args []string) error {
 		return err
 	}
 	var list struct {
-		Fixtures []fixture `json:"fixtures"`
+		SchemaVersion string    `json:"schemaVersion"`
+		Fixtures      []fixture `json:"fixtures"`
 	}
-	if err := json.Unmarshal(data, &list); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&list); err != nil {
 		return fmt.Errorf("%s: %w", *fixtures, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("%s: unexpected data after fixture list", *fixtures)
 	}
 	tools := make(map[string]string)
 	for name, path := range map[string]*string{"engine": engine, "syft": syft} {
@@ -178,22 +183,10 @@ func compareFixture(ctx context.Context, f fixture, engine, syft string, cgroup,
 	if err != nil {
 		return nil, err
 	}
-	original := fmt.Sprintf("%x", sha256.Sum256(dockerfile))
-	if len(f.BaseOverrides) > 0 {
-		dockerfile, err = overrideBases(dockerfile, f.BaseOverrides)
-		if err != nil {
-			return nil, err
-		}
-		if err := root.WriteFile(f.Dockerfile, dockerfile, 0644); err != nil {
-			return nil, err
-		}
-	}
-	validated := fmt.Sprintf("%x", sha256.Sum256(dockerfile))
 	result := &summary{
 		SchemaVersion: "bomscan.public-comparison/v1",
 		GeneratedAt:   time.Now().UTC().Format(time.RFC3339),
 		Fixture:       f,
-		Input:         map[string]string{"originalDockerfileSHA256": original, "validatedDockerfileSHA256": validated},
 		Provenance:    provenance,
 	}
 	buildArgs := []string{"build", "--syft", syft, "--cache", filepath.Join(work, "build-cache"), "--output", filepath.Join(work, "build"),
@@ -236,6 +229,12 @@ func compareFixture(ctx context.Context, f fixture, engine, syft string, cgroup,
 		var fields map[string]any
 		if err := json.Unmarshal(receipt, &fields); err != nil {
 			return nil, err
+		}
+		if step.name == "build" {
+			result.Input, err = verifyDockerfile(dockerfile, fields)
+			if err != nil {
+				return nil, err
+			}
 		}
 		step.target.Subject, _ = fields[step.subject].(string)
 		step.target.PhaseSeconds = resolvePhaseSeconds(fields, filepath.Join(work, step.name+".log"))
@@ -289,37 +288,20 @@ func checkout(ctx context.Context, f fixture, directory string) error {
 	return nil
 }
 
-// overrideBases replaces FROM image references in a disposable checkout, so the
-// build resolves the base digests recorded in the published image's provenance.
-func overrideBases(data []byte, overrides map[string]string) ([]byte, error) {
-	used := make(map[string]bool)
-	var result bytes.Buffer
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	for scanner.Scan() {
-		line := scanner.Text()
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && strings.EqualFold(fields[0], "FROM") {
-			for i, field := range fields[1:] {
-				if replacement, ok := overrides[field]; ok && !strings.HasPrefix(field, "--") {
-					fields[i+1] = replacement
-					used[field] = true
-					line = strings.Join(fields, " ")
-					break
-				}
-			}
-		}
-		result.WriteString(line)
-		result.WriteByte('\n')
+func verifyDockerfile(dockerfile []byte, receipt map[string]any) (map[string]string, error) {
+	original := fmt.Sprintf("%x", sha256.Sum256(dockerfile))
+	build, _ := receipt["build"].(map[string]any)
+	validated, _ := build["dockerfileSha256"].(string)
+	if validated == "" {
+		return nil, errors.New("build receipt is missing build.dockerfileSha256")
 	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
+	if validated != original {
+		return nil, fmt.Errorf("build receipt Dockerfile SHA-256 %q does not match checkout %q", validated, original)
 	}
-	for reference := range overrides {
-		if !used[reference] {
-			return nil, fmt.Errorf("base override %q matches no FROM instruction", reference)
-		}
-	}
-	return result.Bytes(), nil
+	return map[string]string{
+		"originalDockerfileSHA256":  original,
+		"validatedDockerfileSHA256": validated,
+	}, nil
 }
 
 // measured runs the engine through the __measure helper, optionally in a new

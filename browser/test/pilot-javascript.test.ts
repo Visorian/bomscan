@@ -1,0 +1,315 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { lockedPackages, resolvePackage } from '../pilot/javascript-npm.ts'
+import { buildJS, javascriptPlan, missingPackages, unresolvedAliases } from '../pilot/javascript.ts'
+import { sourceInventory } from '../pilot/source-inventory.ts'
+
+function files(contents: Record<string, string>) {
+  const encoder = new TextEncoder()
+  return new Map(Object.entries(contents).map(([name, text]) => [name, encoder.encode(text)]))
+}
+
+test('selects real package exports ahead of conventional names, skipping declarations', () => {
+  const project = files({
+    'package.json': '{"exports":{".":{"types":"./index.d.ts","import":"./lib/tool.mts"}}}',
+    'index.d.ts': '',
+    'index.js': '',
+    'lib/tool.mts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, '').entries, ['lib/tool.mts'])
+})
+
+test('selects Next routes alongside workspace entries and leaves supporting files for import resolution', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"next":"16"}}',
+    'src/app/[id]/page.tsx': 'export default () => <div/>',
+    'src/lib/data.ts': 'export const ok = true',
+    'src/lib/data.test.ts': '',
+    'src/app/route.d.ts': '',
+    'src/app/folder/helpers.ts': '',
+    'src/app/__tests__/page.tsx': '',
+    'src/__tests__/routes.tsx': '',
+    'scripts/dev.js': '',
+    'packages/client/package.json': '{"name":"@app/client"}',
+    'packages/client/src/index.ts': '',
+  })
+  const plan = javascriptPlan(project, '')
+  assert.deepEqual(plan.entries, ['packages/client/src/index.ts'])
+  assert.deepEqual(plan.routes, ['src/app/[id]/page.tsx'])
+  assert.deepEqual(javascriptPlan(project, 'src/lib/data.ts').routes, [])
+})
+
+const missingEntry = /No JavaScript entry/u
+test('compiles a Next pages project with no conventional entry, leaving unrelated projects alone', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"next":"16"}}',
+    'pages/index.jsx': 'export default () => <div/>',
+    'components/nav.tsx': '',
+    'tests/index.ts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, '').routes, ['pages/index.jsx'])
+  project.delete('package.json')
+  assert.throws(() => javascriptPlan(project, ''), missingEntry)
+})
+
+test('returns the original lock and its declared scopes as separate downloads', async () => {
+  const lock = JSON.stringify({
+    packages: {
+      'node_modules/prod': { version: '1.0.0' },
+      'node_modules/dev': { version: '2.0.0', dev: true },
+    },
+  })
+  const result = sourceInventory(files({ 'package-lock.json': lock }), 'demo', 'abcd')
+  assert.ok(result?.sbom)
+  assert.equal(await result.artifact.text(), lock)
+  assert.equal(result.sbom.name, 'demo.lock.cdx.json')
+  const text = await result.sbom.text()
+  assert.ok(text.includes('"value":"runtime"'))
+  assert.ok(text.includes('"value":"dev"'))
+  assert.equal(result.components, 2)
+  assert.equal(sourceInventory(files({}), 'demo', 'abcd'), null)
+})
+
+test('only externalizes exact local aliases still unresolved after tracing routes', () => {
+  const imports = [
+    { path: '@/resolved', external: false },
+    { path: '@/generated/client', external: true },
+    { path: '~/src/runtime', external: true },
+    { path: '@/generated/*', external: true },
+    { path: '@/../outside', external: true },
+    { path: '@scope/package', external: true },
+    { path: 'react', external: true },
+  ]
+  const meta = { outputs: { 'one.js': { imports }, 'two.js': { imports } } }
+  assert.deepEqual(unresolvedAliases(meta), ['@/generated/client', '~/src/runtime'])
+})
+
+test('links workspace imports to source when package manifests point at missing dist files', () => {
+  const project = files({
+    'packages/client/package.json': '{"name":"@app/client","main":"dist/index.js"}',
+    'packages/client/src/index.ts': 'export const ok = true',
+    'packages/server/package.json': '{"name":"server"}',
+    'packages/server/main.cjs': 'require("@app/client")',
+  })
+  const plan = javascriptPlan(project, '')
+  assert.ok(plan.aliases.includes('--alias:@app/client=./packages/client/src/index.ts'))
+  assert.deepEqual(plan.groups.get('esm'), ['./packages/client/src/index.ts'])
+  assert.deepEqual(plan.groups.get('cjs'), ['./packages/server/main.cjs'])
+})
+
+test('passes explicitly selected files as paths even when a name resembles a compiler flag', () => {
+  const project = files({ '--watch.ts': '', 'src/my tool.ts': '', 'index.ts': '' })
+  const plan = javascriptPlan(project, './src/my tool.ts, --watch.ts')
+  assert.deepEqual(plan.groups.get('esm'), ['./src/my tool.ts', './--watch.ts'])
+})
+
+const log = () => assert.fail('Unexpected attempt to compile.')
+const invalidPath = /invalid JavaScript entry|Invalid JavaScript source path/u
+test('refuses traversal, compiler switches and output remapping before any download', async () => {
+  await assert.rejects(buildJS(files({ '../bad.ts': '' }), '', log), invalidPath)
+  await assert.rejects(buildJS(files({ 'main.ts': '' }), '/main.ts', log), invalidPath)
+  const flag = '--outfile=bad.js'
+  await assert.rejects(buildJS(files({ [flag]: '' }), flag, log), invalidPath)
+})
+
+const hash = `${'a'.repeat(86)}==`
+const incompatible = /Cannot resolve/u
+test('uses matching pnpm versions and their own digest for scoped dependencies', async () => {
+  const lock = lockedPackages(
+    files({
+      'pnpm-lock.yaml': `lockfileVersion: '9.0'
+packages:
+  '@demo/lib@2.9.0':
+    resolution: {integrity: sha512-${hash}}
+  '@demo/lib@3.0.0':
+    resolution: {integrity: sha512-other}
+snapshots:
+  '@demo/lib@2.9.0': {}
+`,
+    }),
+  )
+  const pin = await resolvePackage(lock, '@demo/lib', '^1.0.0 || 2.x')
+  assert.equal(pin.sha512, hash)
+  assert.equal(pin.url, 'https://registry.npmjs.org/@demo/lib/-/lib-2.9.0.tgz')
+  await assert.rejects(resolvePackage(lock, '@demo/lib', '^4.0.0'), incompatible)
+})
+
+test('reads project packages from the second document of a multi-document pnpm lockfile', async () => {
+  const lock = lockedPackages(
+    files({
+      'pnpm-lock.yaml': `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.30.1
+        version: 12.30.1
+packages:
+  '@pnpm/exe.linux-x64@12.30.1':
+    resolution: {integrity: sha512-other}
+---
+lockfileVersion: '9.0'
+packages:
+  'vue@3.5.47':
+    resolution: {integrity: sha512-${hash}}
+snapshots:
+  'vue@3.5.47': {}
+`,
+    }),
+  )
+  assert.equal(lock.has('@pnpm/exe.linux-x64'), false)
+  const pin = await resolvePackage(lock, 'vue', '^3.5.0')
+  assert.equal(pin.version, '3.5.47')
+  assert.equal(pin.sha512, hash)
+})
+
+const missingDigest = /Missing SHA-512/u
+test('ignores arbitrary npm resolved URLs and rejects an unverifiable pinned package', async () => {
+  const lock = lockedPackages(
+    files({
+      'package-lock.json': JSON.stringify({
+        packages: {
+          'node_modules/foo': {
+            version: '2.1.0',
+            integrity: `sha512-${hash}`,
+            resolved: 'https://example.test/other.tgz',
+          },
+          'node_modules/bar': { version: '1.0.0' },
+        },
+      }),
+    }),
+  )
+  const pin = await resolvePackage(lock, 'foo', '^2.0.0')
+  assert.equal(pin.url, 'https://registry.npmjs.org/foo/-/foo-2.1.0.tgz')
+  await assert.rejects(resolvePackage(lock, 'bar', '1'), missingDigest)
+})
+
+test('discovers Rollup browser entries with literal replacement defaults and no script execution', () => {
+  const project = files({
+    'package.json': '{"scripts":{"build:web":"rollup -c config/web.mjs"}}',
+    'config/web.mjs': `
+      import replace from '@rollup/plugin-replace'
+      throw new Error('must never run')
+      export default {
+        // input: 'ignored.ts',
+        input: './web/entry.ts',
+        output: { file: 'public/app.js', format: 'iife', name: 'Client' },
+        plugins: [replace({
+          __HOST__: process.env.SOME_HOST || '',
+          __PATH__: process.env.SOME_PATH ?? '/submit',
+          delimiters: ['', ''], preventAssignment: true,
+        })],
+      };
+    `,
+    'unused.mjs': "export default {input:'ignored.ts',output:{file:'ignored.js',format:'iife'}}",
+    'ignored.ts': '',
+    'web/entry.ts': '',
+  })
+  const plan = javascriptPlan(project, '')
+  assert.deepEqual(plan.entries, ['web/entry.ts'])
+  assert.deepEqual(plan.browser.get('web/entry.ts'), {
+    output: 'public/app.js',
+    name: 'Client',
+    replacements: new Map([
+      ['__HOST__', ''],
+      ['__PATH__', '/submit'],
+    ]),
+  })
+  assert.equal(plan.groups.size, 0)
+  assert.equal(javascriptPlan(project, 'web/entry.ts').browser.size, 0)
+})
+
+test('finds a tsup workspace CLI once alongside its conventional library entry', () => {
+  const project = files({
+    'packages/app/package.json': '{"name":"@app/tool","scripts":{"build":"tsup"}}',
+    'packages/app/tsup.config.ts': `
+      export default defineConfig({
+        entry: { index: 'src/index.ts', cli: 'src/bin.ts' },
+        dts: { entry: { index: 'missing.ts' } },
+        banner: ({ format }) => (format === 'esm' ? {} : {}),
+      })
+    `,
+    'packages/app/src/index.ts': '',
+    'packages/app/src/bin.ts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, '').entries, [
+    'packages/app/src/bin.ts',
+    'packages/app/src/index.ts',
+  ])
+})
+
+test('skips dynamic configs and output traversal with a reason, preserving conventional entries', () => {
+  const messages: string[] = []
+  const project = files({
+    'package.json': '{"scripts":{"a":"rollup --config","b":"tsup"}}',
+    'rollup.config.js': "export default {input:'other.ts',output:{file:'../bad.js',format:'iife'}}",
+    'tsup.config.ts': "export default defineConfig({entry: ['other.ts' + suffix]})",
+    'index.js': '',
+    'other.ts': '',
+  })
+  const plan = javascriptPlan(project, '', (message) => {
+    messages.push(message)
+  })
+  assert.deepEqual(plan.entries, ['index.js'])
+  assert.equal(plan.browser.size, 0)
+  assert.equal(messages.length, 2)
+  assert.ok(messages.some((message) => message.includes('tsup.config.ts')))
+})
+
+test('discovers a nonstandard source from a simple build script without evaluating shell expressions', () => {
+  const project = files({
+    'package.json': JSON.stringify({
+      scripts: {
+        build: 'esbuild lib/tool.ts --bundle --outfile=out.js',
+        dev: 'tsup lib/other.ts && echo hello',
+      },
+    }),
+    'lib/tool.ts': 'export const value = 42',
+    'lib/other.ts': 'export const value = 12',
+  })
+  assert.deepEqual(javascriptPlan(project, '').entries, ['lib/tool.ts'])
+})
+
+test('allows prereleases only for their exact base version in the matching comparator set', async () => {
+  const versions = ['1.0.0-rc.2', '1.1.0', '1.2.0-beta.0'].map((version) => ({
+    version,
+    integrity: `sha512-${hash}`,
+  }))
+  const lock = new Map([['lib', versions]])
+  assert.equal((await resolvePackage(lock, 'lib', '^1.0.0-rc.1')).version, '1.1.0')
+  assert.equal((await resolvePackage(lock, 'lib', '^1 || >=1.2.0-rc.1')).version, '1.1.0')
+  assert.equal((await resolvePackage(lock, 'lib', '>=1.0.0-rc.1 <1.0.0')).version, '1.0.0-rc.2')
+})
+
+function missing(issuer: string) {
+  return `✘ [ERROR] Could not resolve "dep"\n\n    ${issuer}:1:2:\n`
+}
+
+test('isolates workspace dependencies across simultaneous and subsequent bundle requests', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"dep":"^3"}}',
+    'index.js': '',
+    'packages/one/package.json': '{"name":"one","dependencies":{"dep":"^1"}}',
+    'packages/one/index.ts': '',
+    'packages/two/package.json': '{"name":"two","dependencies":{"dep":"^2"}}',
+    'packages/two/index.cjs': '',
+  })
+  const { manifests } = javascriptPlan(project, '')
+  const packages = missingPackages(
+    missing('packages/one/index.ts') + missing('packages/two/index.cjs'),
+    manifests,
+    new Set(),
+  )
+  assert.equal(packages.get('packages/one/node_modules/dep')?.spec, '^1')
+  assert.equal(packages.get('packages/two/node_modules/dep')?.spec, '^2')
+  const root = missingPackages(
+    missing('index.js'),
+    manifests,
+    new Set(['packages/one/node_modules/dep']),
+  )
+  assert.equal(root.size, 2)
+  assert.equal(root.get('node_modules/dep')?.spec, '^3')
+  assert.equal(root.get('packages/two/node_modules/dep')?.spec, '^2')
+})

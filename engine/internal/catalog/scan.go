@@ -242,8 +242,29 @@ func isPotentialELFPath(clean, base string, mode fs.FileMode) bool {
 // ScanLayerTar catalogs an uncompressed filesystem layer through EOF. The
 // caller owns decoding and closing the stream, and verifying any digests.
 func ScanLayerTar(ctx context.Context, rc io.Reader) (*LayerSummary, error) {
+	summary, err := ScanLayerEntries(ctx, tar.NewReader(rc))
+	if err != nil {
+		return nil, err
+	}
+	// Drain any trailing tar padding / compression trailer so verifying readers
+	// reach EOF and validate the full layer digest before caching.
+	if _, err := io.Copy(io.Discard, rc); err != nil {
+		return nil, fmt.Errorf("verify layer stream: %w", err)
+	}
+	return summary, nil
+}
+
+// LayerEntries reads one file at a time. Next skips any unread content.
+// If it implements io.ReaderAt, offsets are relative to the current file.
+type LayerEntries interface {
+	io.Reader
+	Next() (*tar.Header, error)
+}
+
+// ScanLayerEntries catalogs a layer in walk order, including indexed files
+// that the browser can read directly without spooling them to disk.
+func ScanLayerEntries(ctx context.Context, tr LayerEntries) (*LayerSummary, error) {
 	summary := &LayerSummary{SchemaVersion: LayerCacheSchemaVersion, DpkgFiles: make(dpkgFiles)}
-	tr := tar.NewReader(rc)
 	// Bun can install the same package at several paths as hard links. Keep
 	// each observation independent so an upper layer can replace just one.
 	packages := make(map[string]int)
@@ -439,6 +460,10 @@ func ScanLayerTar(ctx context.Context, rc io.Reader) (*LayerSummary, error) {
 				continue
 			}
 			isExec := mode&0o111 != 0
+			if file, ok := tr.(io.ReaderAt); ok {
+				summary.Findings = append(summary.Findings, inspectELF(leadingPath, file, h.Size, isExec)...)
+				continue
+			}
 			// A browser worker has no temporary filesystem. Bound the allocation
 			// before trusting a size from the tar header.
 			if runtime.GOOS == "js" && h.Size > 160<<20 {
@@ -470,11 +495,6 @@ func ScanLayerTar(ctx context.Context, rc io.Reader) (*LayerSummary, error) {
 		}
 	}
 
-	// Drain any trailing tar padding / compression trailer so verifying readers
-	// reach EOF and validate the full layer digest before caching.
-	if _, err := io.Copy(io.Discard, rc); err != nil {
-		return nil, fmt.Errorf("verify layer stream: %w", err)
-	}
 	slices.Sort(summary.ShadowPaths)
 	slices.Sort(summary.Directories)
 	slices.Sort(summary.Whiteouts)

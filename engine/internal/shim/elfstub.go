@@ -8,7 +8,6 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
-	"os"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -23,14 +22,14 @@ const (
 	stubPageSize   = uint64(0x1000)
 )
 
-// EmitGoBuildInfoELF writes a minimal executable ELF64 binary for goarch
+// encodeGoBuildInfoELF returns a minimal executable ELF64 binary for goarch
 // ("amd64" or "arm64") containing:
 //  1. A genuine Go 1.18+ inline .go.buildinfo section readable by Go stdlib
 //     debug/buildinfo.Read, Syft, and Bomscan's native cataloger.
 //  2. A tiny Linux execve trampoline at _start that invokes
 //     execPath __shim realize metaPath <orig_argv...> if the stub is ever
 //     executed during the build.
-func EmitGoBuildInfoELF(outPath string, info *debug.BuildInfo, execPath, metaPath, goarch string) error {
+func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch string) ([]byte, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
@@ -41,7 +40,7 @@ func EmitGoBuildInfoELF(outPath string, info *debug.BuildInfo, execPath, metaPat
 	case "arm64":
 		machine = elf.EM_AARCH64
 	default:
-		return fmt.Errorf("unsupported ELF stub arch %q", goarch)
+		return nil, fmt.Errorf("unsupported ELF stub arch %q", goarch)
 	}
 
 	buildInfoBytes := encodeGoBuildInfoSection(info)
@@ -86,7 +85,7 @@ func EmitGoBuildInfoELF(outPath string, info *debug.BuildInfo, execPath, metaPat
 		code = buildARM64Trampoline(stubBaseVAddr+codeOff, vaddrExec, vaddrShim, vaddrRealize, vaddrMeta)
 	}
 	if len(code) > maxCodeSize {
-		return fmt.Errorf("trampoline code size %d exceeds reserve %d", len(code), maxCodeSize)
+		return nil, fmt.Errorf("trampoline code size %d exceeds reserve %d", len(code), maxCodeSize)
 	}
 
 	seg0End := strBaseOff + uint64(strBuf.Len())
@@ -173,7 +172,7 @@ func EmitGoBuildInfoELF(outPath string, info *debug.BuildInfo, execPath, metaPat
 	// [3] .shstrtab (nameOff = 21)
 	writeShdr(3, 21, elf.SHT_STRTAB, 0, 0, shstrOff, uint64(len(shstrtab)), 1)
 
-	return os.WriteFile(outPath, buf, 0o755)
+	return buf, nil
 }
 
 func encodeGoBuildInfoSection(info *debug.BuildInfo) []byte {

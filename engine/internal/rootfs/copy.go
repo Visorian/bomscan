@@ -42,7 +42,31 @@ type selection struct {
 	entries []entry
 }
 
-func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, destination string, uid, gid int, matcher *patternmatcher.PatternMatcher) error {
+type CopyOptions struct {
+	UID, GID int          // Negative values preserve source ownership.
+	Mode     *fs.FileMode // nil preserves source permissions, including executable bits.
+	Link     bool         // Copy to a fresh layer, independent of the lower filesystem.
+}
+
+func (o CopyOptions) owner(info fs.FileInfo) (int, int) {
+	uid, gid := ownership(info)
+	if o.UID >= 0 {
+		uid = o.UID
+	}
+	if o.GID >= 0 {
+		gid = o.GID
+	}
+	return uid, gid
+}
+
+func (o CopyOptions) mode(info fs.FileInfo) fs.FileMode {
+	if o.Mode != nil {
+		return *o.Mode
+	}
+	return info.Mode()
+}
+
+func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, destination string, opts CopyOptions, matcher *patternmatcher.PatternMatcher) error {
 	source, err := Open(sourceRoot)
 	if err != nil {
 		return err
@@ -57,7 +81,7 @@ func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, de
 	if err != nil {
 		return err
 	}
-	return copySelected(ctx, source, dest, selected, destination, uid, gid, false)
+	return copySelected(ctx, source, dest, selected, destination, opts, false)
 }
 
 type regCopyJob struct {
@@ -65,8 +89,7 @@ type regCopyJob struct {
 	name          string
 	info          fs.FileInfo
 	check         *inputStamp
-	uid           int
-	gid           int
+	opts          CopyOptions
 	verifyContent bool
 }
 
@@ -75,7 +98,7 @@ type hardlinkJob struct {
 	dest   string
 }
 
-func copySelected(ctx context.Context, source, dest *FS, selected []selection, destination string, uid, gid int, verifyContent bool) error {
+func copySelected(ctx context.Context, source, dest *FS, selected []selection, destination string, opts CopyOptions, verifyContent bool) error {
 	directory := strings.HasSuffix(destination, "/") || len(selected) > 1
 	resolved, err := dest.Resolve(destination, true)
 	if err != nil {
@@ -88,6 +111,28 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 	}
 	if len(selected) > 1 && !strings.HasSuffix(destination, "/") {
 		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
+	}
+	// BuildKit creates destination directories separately from the source
+	// tree. Apply ownership and modes only to new parents, after copying so
+	// even a restrictive --chmod leaves them traversable during the copy.
+	var parents []string
+	if opts.Mode != nil || opts.Link {
+		destination = resolved
+		parent := path.Dir(resolved)
+		if directory || selected[0].info.IsDir() {
+			parent = resolved
+		}
+		for ; parent != "."; parent = path.Dir(parent) {
+			if info, err := dest.Root.Lstat(parent); err == nil {
+				if !info.IsDir() {
+					return fmt.Errorf("COPY destination %q is not a directory", parent)
+				}
+				break
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			parents = append(parents, parent)
+		}
 	}
 	dstRC := newResolveCache(dest)
 	links := make(map[fileIdentity]string)
@@ -175,6 +220,9 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				}
 				// Children can reuse the directory we just created or verified.
 				dstRC.remember(cleanTarget, name)
+				if (opts.Mode != nil || opts.Link) && e.name == sel.root {
+					continue
+				}
 				directories = append(directories, struct {
 					name string
 					info fs.FileInfo
@@ -195,13 +243,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				if err := dest.Root.Symlink(link, name); err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
-				owner, group := ownership(e.info)
-				if uid >= 0 {
-					owner = uid
-				}
-				if gid >= 0 {
-					group = gid
-				}
+				owner, group := opts.owner(e.info)
 				if err := dest.Root.Lchown(name, owner, group); err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
@@ -224,8 +266,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					name:          name,
 					info:          e.info,
 					check:         e.check,
-					uid:           uid,
-					gid:           gid,
+					opts:          opts,
 					verifyContent: verifyContent,
 				})
 				pendingTargets[name] = struct{}{}
@@ -242,7 +283,19 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 			if err != nil {
 				return err
 			}
-			if err := copyMetadata(dest, name, d.info, uid, gid); err != nil {
+			if err := copyMetadata(dest, name, d.info, opts); err != nil {
+				return err
+			}
+		}
+	}
+	for _, parent := range parents {
+		if opts.UID >= 0 || opts.GID >= 0 {
+			if err := dest.Root.Chown(parent, opts.UID, opts.GID); err != nil {
+				return err
+			}
+		}
+		if opts.Mode != nil {
+			if err := dest.Root.Chmod(parent, opts.Mode.Perm()); err != nil {
 				return err
 			}
 		}
@@ -364,14 +417,8 @@ func executeRegCopyJob(ctx context.Context, source, dest *os.File, job regCopyJo
 	}
 	var metaErr error
 	if copyErr == nil {
-		owner, group := ownership(job.info)
-		if job.uid >= 0 {
-			owner = job.uid
-		}
-		if job.gid >= 0 {
-			group = job.gid
-		}
-		metaErr = applyFDMetadata(out, owner, group, job.info.Mode(), job.info.ModTime(), nil)
+		owner, group := job.opts.owner(job.info)
+		metaErr = applyFDMetadata(out, owner, group, job.opts.mode(job.info), job.info.ModTime(), nil)
 	}
 	if err := errors.Join(copyErr, metaErr, in.Close(), out.Close()); err != nil {
 		return fmt.Errorf("copy %q to %q: %w", job.from, job.name, err)
@@ -661,7 +708,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 					links = append(links, linkOp{srcPath: filepath.Join(upperDir, prev), dstRel: target})
 				} else {
 					from := path.Join(srcClean, relUnderSrc)
-					return enqueue(regCopyJob{from: from, name: target, info: info, uid: -1, gid: -1})
+					return enqueue(regCopyJob{from: from, name: target, info: info, opts: CopyOptions{UID: -1, GID: -1}})
 				}
 			default:
 				return ErrFallbackCopy
@@ -1294,18 +1341,12 @@ func firstLink(seen map[fileIdentity]string, info fs.FileInfo, dest string) (str
 	return first, found
 }
 
-func copyMetadata(dest *FS, name string, info fs.FileInfo, uid, gid int) error {
-	owner, group := ownership(info)
-	if uid >= 0 {
-		owner = uid
-	}
-	if gid >= 0 {
-		group = gid
-	}
+func copyMetadata(dest *FS, name string, info fs.FileInfo, opts CopyOptions) error {
+	owner, group := opts.owner(info)
 	if err := dest.Root.Chown(name, owner, group); err != nil {
 		return err
 	}
-	if err := dest.Root.Chmod(name, info.Mode()); err != nil {
+	if err := dest.Root.Chmod(name, opts.mode(info)); err != nil {
 		return err
 	}
 	return dest.Root.Chtimes(name, info.ModTime(), info.ModTime())

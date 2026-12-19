@@ -63,6 +63,124 @@ Start the Linux engine before configuring builds.
 
 Only enable builds for trusted repositories. Their `RUN` instructions execute with access to the guest's network. In Bomscan relay mode, builds that need a host outside the proxy's allowlist fail. The browser omits Syft, so a scan that needs Syft reports an error.
 
+## Try the source compilation pilot
+
+The standalone pilot compiles public GitHub projects in a desktop browser without a relay, browser extension or registry login. It runs separately from the dashboard. Use Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first build. Large projects can download more than a gigabyte of dependencies and take several minutes.
+
+To serve the pilot locally, run these commands from the repository root on Linux with Bun, GNU tar and at least the Go version in `engine/go.mod`. The chosen Go SDK determines the standard library version in the resulting executables. The site build packages the Go tools and SDK and extracts three shared libraries from verified Alpine packages. It needs no list of projects, base images, releases or compiler commands for the applications.
+
+```nu
+bun install --frozen-lockfile
+bun install --cwd browser --frozen-lockfile
+bun run --cwd browser build:pilot
+bun run --cwd browser serve
+```
+
+The build includes the current Go SDK. To include more SDKs, set `BOMSCAN_GO_TOOLCHAINS` to a comma-separated list of Go patch versions when running `build:pilot`. The browser loads only the selected version. It reads a Go builder tag from the Dockerfile or a local prebuild’s `.go-version`. It logs the actual version and warns if the requested SDK is missing. A different standard library can change the inventory.
+
+Open `http://localhost:8790/pilot/index.html`, paste a GitHub URL or `owner/repository`, and choose **Build and scan**. Leave the tab open. The browser resolves the default branch to one commit and verifies each source file against its Git blob ID. **Build options** accepts a branch, tag or commit, a project directory and an entry point. Set the directory to the module root for a nested Go module. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
+
+The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
+
+**Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker and keeps verified inputs for another attempt. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
+
+### Static sites on Alpine
+
+When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, **Automatic** skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
+
+For a supported Alpine stage that installs a web server and copies the built site to a document root such as `/www`, **Automatic** reconstructs the Alpine filesystem and applies the package changes. The `.rootfs.cdx.json` report covers the operating system and installed packages. The pilot skips the frontend build and excludes site assets.
+
+### Yarn production installs
+
+When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, **Automatic** uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
+
+### Next.js route bundles
+
+If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Automatic** prioritizes those runtime dependencies. The pilot reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
+
+For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
+
+When the final stage copies Next.js standalone output, the guest can install a subset of the locked workspace for Linux x64. For Turbopack, it uses the matching ARM64 compiler to build the framework alone with standalone output enabled. For supported Webpack builds, it follows server imports and uses Next.js file tracing for executable assets. This also works when the final stage has no separate package install. The scan covers traced manifests and supported assets. It skips the project's Next.js configuration, rendered pages and generated application code. Dynamic imports and custom build rules can change which packages ship.
+
+If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
+
+For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+
+With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip project scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
+
+The archive’s CycloneDX lists what Bomscan detected in the files. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run project scripts** for the project’s own build when supported.
+
+### Project scripts
+
+The browser verifies npm tarballs against their SHA-512 digests. The project runs in a Linux arm64 guest without a network interface. Installation skips dependency lifecycle hooks. Missing integrity records, native extensions and unsupported network operations can stop a build.
+
+- For npm lockfiles v2 and v3, the guest runs the script with Bun. Projects without declared dependencies can run without a lockfile. Bun and the runtime libraries cost about 40 MiB on the first run.
+- For pnpm lockfiles v9, the pilot can read a separate first YAML document for the package manager. Declare an exact pnpm version in `packageManager` or `engines.pnpm`. The browser loads the workspace installer and verified Linux arm64 musl pnpm executable only for that build. The release must publish that executable. For example, pnpm 12.3.4 adds about 18 MB. The installer uses browser memory for up to 1.5 GiB of expanded dependencies. It supports registry packages and local workspace links. The guest runs pnpm offline. With a workspace manifest, pnpm builds can use up to 3.5 GiB of guest memory. Other project scripts keep the 1 GiB limit. For Prisma client generation it can use the schema Wasm binary that ships with the CLI.
+
+### Files requested by scripts and Dockerfiles
+
+When a script requests a file with a plain HTTPS GET through `fetch` or `https.get`, the tab shows the full URL. Check the hostname and path before choosing **Download file**. The project controls the URL and the server sees it. **Deny** or Escape returns an error to the script without contacting the server. An optional step can handle that error and continue.
+
+The tab asks once per distinct URL in each build. It shares the same read-only file across repeat requests and remembers denials until the build ends. It logs the SHA-256 digest of each download. These files can change between builds. Source files, locked dependencies and compiler tools still follow their usual verification steps.
+
+The tab requires Chrome's public address check and a cross-origin server that allows browser reads. It sends no cookies, credentials, referrer or script headers. It rejects IP literals, custom ports, fragments and redirects. It accepts query strings only for the `family` and `display` parameters of the Google Fonts CSS2 endpoint. A build can request up to 32 distinct URLs and download up to 192 MiB this way.
+
+For a supported Alpine runtime, the pilot can also read a public file that a Dockerfile downloads with `curl` or `wget` to an absolute path. It asks for approval before each new URL and logs the SHA-256 digest. The runtime can include up to 16 downloads totaling 192 MiB. The tab rejects queries and redirects. If you decline, the standalone Go inventory remains available. Check the runtime report to include any downloaded executables.
+
+For `next build`, the guest uses the project's Next.js package to resolve static `next/font/google` calls. The tab asks separately for each stylesheet and each WOFF2 file. The guest embeds the approved fonts in the CSS and passes it to Turbopack through `NEXT_FONT_GOOGLE_MOCKED_RESPONSES`. This changes how the app packages and preloads fonts. It relies on internal Next.js modules and can fail with other versions, dynamically generated declarations or incompatible stylesheet formats.
+
+### Build outputs
+
+- **Go** uses `go list` for Linux amd64 to find a root command or a single command under `cmd/`. A frontend script can generate assets before Go resolves `//go:embed`. For a project with several commands, specify a directory such as `cmd/server`. The tab runs `go build -n` in WebAssembly and dispatches the resulting assembler, compiler, packer and linker jobs to workers. The output is a Linux amd64 executable with cgo and optimizations disabled. The driver uses vendored modules or reads the public Go module mirror in read-only module mode. When a ZIP redirects to storage the browser cannot read, the tab can reconstruct it from the upstream commit. It verifies GitHub and GitLab files against the Git tree. The browser caches GitLab tree pages and file sizes by commit so a retry can reuse that metadata even after a download fails. Go still verifies module checksums. Missing generated files, private dependencies, rate limits and toolchain mismatches can stop a build.
+- **TypeScript and JavaScript** build scripts export new and changed regular files as a tar archive. The archive keeps the build paths. When the final Dockerfile stage copies a new output directory from the script stage, the archive includes hidden files and bundled dependencies under that directory. For example, `COPY --from=build /app/.next/standalone ./` selects `.next/standalone/` when the script runs in `/app` after `COPY . .`. This leaves out sibling caches and the workspace’s `node_modules`. The archive preserves relative symlinks that point directly to exported files or directories inside the same new output directory. It skips other symlinks. The pilot limits each script archive to 50,000 entries including links and 512 MiB including tar headers. Assets passed to the Go compiler still have a 10,000-file and 192 MiB limit. For explicit entries and projects without a runnable project script, the pilot discovers source files from manifests, workspace sources, conventional entry points and literal Rollup or tsup configurations. You can specify comma-separated files such as `src/index.ts,src/cli.ts`. This path fetches imported packages from npm and checks SHA-512 digests. It selects compatible versions from supported npm, pnpm or Yarn v1 lockfile records or registry metadata. esbuild emits bundles and source maps in the isolated guest. It skips dynamic configuration, type checking and framework packaging.
+
+### Runtime filesystems
+
+For a supported Go build with cgo disabled, **Automatic** runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets the pilot checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. It skips frontend scripts for direct scans. If Go requires generated files, select **Run project scripts**. A `.buildinfo.elf` download contains scan metadata and cannot run independently.
+
+For supported staged builds the pilot reads the Go version from the builder’s Linux amd64 image history and can derive an untagged checkout version from the commit time and hash. For an Alpine runtime it can select the upstream minirootfs release from the Docker Library report. It checks the archive checksum and requires every installed package and version to match the report before it applies the runtime package instructions.
+
+When the builder copies the checkout, the pilot applies Docker ignore patterns before resolving Go dependencies. For an explicit release tag it verifies that the tag resolves to the selected commit. It uses that tag for a declared `VERSION` build argument and for Go version stamping when the builder has Git metadata. For a branch or commit scan with Git metadata, the pilot checks the first 100 GitHub tags for a release at that commit. When Go chooses the output name, the tag must also match the module path’s major version. If several releases match, select one in **Build options**. Ignored tracked files and module downloads inside the checkout can mark the build as modified. Arbitrary build arguments, untracked files and changes made by skipped commands can affect the result.
+
+For `scratch` and supported static Distroless bases, the pilot scans a temporary filesystem and discards it. You get the Go artifact and one CycloneDX document covering the runtime. Bomscan uses the executable’s destination in the Dockerfile, which can differ from its download name.
+
+A single-stage Dockerfile can copy a prebuilt command directly from the project. If the file is absent, the pilot can supply the compiled command when its destination matches the absolute executable path in a JSON `ENTRYPOINT`. The pilot reads declared argument defaults and Linux amd64 target values. For a copy to `/` that uses a declared argument as the filename, it can infer that name from the entry point. Other simple file copies use the checked-in contents and executable bits. Missing files stop the runtime scan.
+
+A Go Dockerfile that copies one executable from a previous stage into a supported Docker Official Image can produce a second download, `<name>.rootfs.tar`. The pilot supports single-layer images with a Git-published OCI layout or a simple `FROM scratch` and `ADD` of the upstream root filesystem. This includes Debian slim tags when the final stage copies the executable without installing additional packages. The pilot resolves the tag and architecture at build time. For OCI imports it checks the published manifest digest, config and layer digests. A root filesystem built from an upstream archive can differ from the registry layer.
+
+On Alpine the guest can apply simple `apk upgrade` and `apk add` steps before or after the copy. It can also create symbolic links to the executable. The browser reads Alpine indexes and packages from a public mirror. The build log records each index URL and SHA-256 digest. Mirrors can briefly serve different package versions after an update. The guest uses apk from the same image tag to select and verify x86-64 packages with networking and package scripts disabled. The tar omits container configuration, file capabilities and build-stage commands such as license generation. Unsupported steps, inaccessible images and package errors leave the standalone output available. A failed runtime scan is labeled separately.
+
+### Static Distroless runtimes
+
+The pilot supports `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag. For the unversioned `gcr.io/distroless/static` alias, the upstream recipe must identify a single Debian release and the versioned amd64 image must have the same digest.
+
+The tab resolves the image index and Linux amd64 tag in Google Artifact Registry. Both must identify a common upstream source revision. The pilot reads that revision's package selection, Debian lockfile, user and group definitions, home directories and OS configuration. The offline guest unpacks the verified Debian files and uses the original package control records, checksums and copyright files. It builds the certificate bundle and preserves numeric owners and file modes. It never runs Debian maintainer scripts.
+
+If the build stage sets a single Linux file capability on the executable with a literal `setcap` command, Bomscan includes the corresponding extended attribute in its filesystem fingerprint. The downloaded executable receives no privileges.
+
+The tab downloads Debian packages from `mirrors.sdu.edu.cn` and checks each SHA-256 against the upstream lock. Live mirrors remove superseded certificate updates. When you build the pilot, it also collects Debian's archived `ca-certificates` updates with versions of the form `YYYYMMDD~debNuN` and their sources from Debian Snapshot. The tab reads only the archive named by the selected package digest. It never installs these certificates as browser or system trust roots.
+
+This path supports the static Debian rules above. An unsupported rule or missing archive stops the runtime scan. You can set an entry point to inspect the executable alone. The pilot has no copy of the registry layers. Upstream changes to the build rules can change the filesystem digest.
+
+### Download the results
+
+Download the artifact and its CycloneDX JSON below the log. A bundle with no embedded dependencies may produce an empty inventory. Open the JSON in **Settings → Images and SBOMs** in the dashboard to check it against OSV. The browser rechecks cached Git blobs and npm tarballs before use. The regular site build clears `browser/dist/pilot`, so run `build:pilot` last when testing both.
+
+### Compare the scan with local Bomscan
+
+Use the same Bomscan version, platform and project commit. Run native Bomscan on the full checkout with the project's original Dockerfile and ignore files. Keep the original base references and record the resolved digests and any release build arguments. Check the Dockerfile SHA-256 in the browser log and `build.dockerfileSha256` in the native receipt against the file at that commit.
+
+If the Dockerfile copies a prebuilt executable, build it first with the project's own instructions. For example, run `make coredns` in the CoreDNS checkout. Compiler versions, build flags and Git metadata can change the executable and the resulting filesystem digest.
+
+Compare the final-stage inventories by group, package name and version, counting each occurrence. Check both directions for missing or additional software. Keep build artifacts and lockfile inventories separate. Identical software lists can still have different dependency edges, paths, metadata or filesystem digests. Compare those fields separately if you need them.
+
+The following Linux check compares the Wasm scanner with the native directory cataloger on an executable, a JavaScript archive and a filesystem with links and installed packages. It uses a user namespace for ownership and never creates a Dockerfile. It also checks that a later copy takes precedence over an earlier install when Bomscan assigns component IDs. These scanner checks cannot establish parity for a project build.
+
+```nu
+bun run build:engine
+bun run --cwd browser check:pilot
+```
+
 ## Build and run the static site locally
 
 Install both packages from the repository root. The build uses Bun for the dashboard and Go for the Linux binaries and WebAssembly cataloger:

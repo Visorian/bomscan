@@ -329,7 +329,7 @@ func BenchmarkCopyPlanCopy(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		dest := b.TempDir()
-		if err := plan.Copy(context.Background(), dest, "/", -1, -1); err != nil {
+		if err := plan.Copy(context.Background(), dest, "/", CopyOptions{UID: -1, GID: -1}); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -340,7 +340,7 @@ func BenchmarkCopyDirect(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		dest := b.TempDir()
-		if err := Copy(context.Background(), root, dest, []string{"."}, "/", -1, -1, nil); err != nil {
+		if err := Copy(context.Background(), root, dest, []string{"."}, "/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -358,7 +358,7 @@ func BenchmarkCopyFromSharedBase(b *testing.B) {
 				dst := b.TempDir()
 				var err error
 				if mode == "Copy" {
-					err = Copy(b.Context(), top, dst, []string{"/deps"}, "/deps", -1, -1, nil)
+					err = Copy(b.Context(), top, dst, []string{"/deps"}, "/deps", CopyOptions{UID: -1, GID: -1}, nil)
 				} else {
 					err = CopyFromLayers(b.Context(), []string{top, base}, []string{base}, dst, []string{"/deps"}, "/deps", -1, -1, false)
 				}

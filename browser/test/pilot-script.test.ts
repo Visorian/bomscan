@@ -1,0 +1,189 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { MemoryFs } from 'unkernel/web'
+
+import { generatedFiles, hasProjectBuild, stageFiles } from '../pilot/project-script.ts'
+import { targetFor } from '../pilot/target.ts'
+
+const encoder = new TextEncoder()
+test('selects a project script only for an installable build', () => {
+  const manifest = { dependencies: {}, scripts: { build: 'node compile.mjs' } }
+  const project = new Map([['package.json', encoder.encode(JSON.stringify(manifest))]])
+  assert.ok(hasProjectBuild(project))
+  project.set(
+    'package.json',
+    encoder.encode(JSON.stringify({ ...manifest, devDependencies: { compiler: '^1' } })),
+  )
+  assert.equal(hasProjectBuild(project), false)
+  project.set('package-lock.json', encoder.encode('{}'))
+  assert.ok(hasProjectBuild(project))
+  project.set('package.json', encoder.encode('{"scripts":{"test":"node test.js"}}'))
+  assert.equal(hasProjectBuild(project), false)
+})
+
+const empty = /did not create/u
+test('exports regular output files and keeps the original Go module and sources', () => {
+  const src = new MemoryFs()
+  const inputs = new Map([
+    ['main.go', encoder.encode('package main')],
+    ['static/index.html', encoder.encode('old')],
+    ['readme.md', encoder.encode('unchanged')],
+  ])
+  src.writeFile('main.go', 'rewritten input')
+  src.writeFile('readme.md', 'unchanged')
+  src.writeLink('dist/guest', '/bin/bun')
+  src.writeFile('node_modules/.cache/dep.js', 'dependency')
+  src.writeFile('.cache/trace', 'log')
+  src.writeFile('public/go.mod', 'module example.test/other')
+  src.writeFile('vendor/example.test/injected.js', 'vendor')
+  src.writeFile('added.go', 'source')
+  assert.throws(() => generatedFiles(src, inputs, true), empty)
+  src.writeFile('static/index.html', 'new')
+  src.writeFile('static/assets/styles.css', 'body{}')
+  src.writeFile('static/main.js', 'console.log(42)')
+  const go = generatedFiles(src, inputs, true)
+  assert.deepEqual([...go.files].toSorted(), [
+    'static/assets/styles.css',
+    'static/index.html',
+    'static/main.js',
+  ])
+  assert.equal(go.size, encoder.encode('newbody{}console.log(42)').length)
+  const js = generatedFiles(src, inputs, false).files
+  assert.ok(js.has('added.go'))
+  assert.equal(js.has('dist/guest'), false)
+  assert.equal(js.has('readme.md'), false)
+  assert.ok(js.has('static/index.html'))
+})
+
+test('runs a declared Dockerfile script even when there is no default build', () => {
+  const files = new Map([
+    ['package.json', encoder.encode('{"scripts":{"assemble:web":"node compile.mjs"}}')],
+  ])
+  assert.equal(hasProjectBuild(files), false)
+  assert.ok(hasProjectBuild(files, 'assemble:web'))
+  assert.equal(hasProjectBuild(files, 'missing'), false)
+})
+
+test('activates pnpm only for locked builds that declare an exact pnpm version', () => {
+  const pkg = {
+    scripts: { build: 'pnpm -r run compile' },
+    dependencies: { dependency: '1.0.0' },
+    packageManager: 'pnpm@12.3.4',
+  }
+  const files = new Map([['package.json', encoder.encode(JSON.stringify(pkg))]])
+  assert.equal(hasProjectBuild(files), false)
+  files.set('pnpm-lock.yaml', encoder.encode("lockfileVersion: '9.0'"))
+  assert.ok(hasProjectBuild(files))
+  files.set(
+    'package.json',
+    encoder.encode(JSON.stringify({ ...pkg, packageManager: 'npm@11.0.0' })),
+  )
+  assert.equal(hasProjectBuild(files), false)
+})
+
+test('applies local Dockerfile copies and defaults only when the project script runs', () => {
+  const files = new Map([
+    ['src/main.ts', encoder.encode('import "./config.ts"')],
+    ['docker/config.ts', encoder.encode('export const port = 8000')],
+  ])
+  const bytes = encoder.encode(
+    JSON.stringify({
+      script: 'build:docker',
+      scriptEnv: { PORT: '8000' },
+      scriptCopies: [{ source: 'docker/config.ts', path: 'src' }],
+    }),
+  )
+  const auto = targetFor(files, '', bytes)
+  assert.deepEqual(auto.environment, { PORT: '8000' })
+  assert.equal(targetFor(files, 'src/main.ts', bytes).environment, undefined)
+  const { source: staged, baseline } = stageFiles(files, new Set(), auto.copies)
+  assert.equal(staged.readText('src/config.ts'), 'export const port = 8000')
+  assert.equal(files.has('src/config.ts'), false)
+  assert.throws(() => generatedFiles(staged, baseline, false), empty)
+  staged.writeFile('src/config.ts', 'generated')
+  assert.deepEqual([...generatedFiles(staged, baseline, false).files.keys()], ['src/config.ts'])
+})
+
+test('exports generated deployment trees only below paths copied from the build stage', () => {
+  const files = new Map([['src/index.ts', encoder.encode('source')]])
+  const recipe = encoder.encode(
+    JSON.stringify({
+      script: 'build',
+      scriptOutputs: ['.site/server', '.site/static', 'dist', 'src'],
+    }),
+  )
+  const target = targetFor(files, '', recipe)
+  const { source } = stageFiles(files, new Set(), [])
+  source.writeFile('.site/server/.output/app.js', 'bundle')
+  source.writeFile('.site/server/node_modules/.pnpm/lib/package.json', 'dependency')
+  source.writeFile('.site/static/index.css', 'css')
+  source.writeFile('.site/server-old/log', 'unrelated')
+  source.writeFile('.site/.cache/trace', 'unrelated')
+  source.writeFile('dist/.hidden/app.js', 'bundle')
+  source.writeFile('dist/main.js', 'bundle')
+  source.writeFile('src/node_modules/tool/package.json', 'workspace install')
+  source.writeFile('node_modules/.cache/tool.js', 'cache')
+  source.writeLink('.site/server/link', '/bin/bun')
+  const output = generatedFiles(source, files, false, target.outputs).files
+  assert.deepEqual([...output.keys()].toSorted(), [
+    '.site/server/.output/app.js',
+    '.site/server/node_modules/.pnpm/lib/package.json',
+    '.site/static/index.css',
+    'dist/.hidden/app.js',
+    'dist/main.js',
+  ])
+  assert.deepEqual(
+    [...generatedFiles(source, files, true, target.outputs).files.keys()],
+    ['dist/main.js'],
+  )
+  assert.deepEqual(
+    [
+      ...generatedFiles(
+        source,
+        files,
+        false,
+        targetFor(files, 'src/index.ts', recipe).outputs,
+      ).files.keys(),
+    ],
+    ['dist/main.js'],
+  )
+})
+
+test('keeps relative links to exported files and directories within a new deployment tree', () => {
+  const src = new MemoryFs()
+  src.writeFile('.out/server/store/example/package.json', '{"name":"example","version":"1.0.0"}')
+  src.writeFile('.out/assets/index.css', 'css')
+  src.writeLink('.out/server/node_modules/example', '../store/example')
+  src.writeLink('.out/server/manifest', './store/example/package.json')
+  src.writeLink('.out/server/absolute', '/tmp/project/.out/server/store/example')
+  src.writeLink('.out/server/escape', '../../.out/server/store/example')
+  src.writeLink('.out/server/missing', 'store/absent')
+  src.writeLink('.out/server/other', '../assets/index.css')
+  src.writeLink('.out/server/through', 'node_modules/example/package.json')
+  src.writeLink('.out/server/indirect', 'absolute/../example')
+  src.writeLink('.out/server/loop', '.')
+  src.writeLink('.out/server/store/self', '../store')
+  src.writeLink('.out/server/chain', 'manifest')
+  const result = generatedFiles(src, new Map(), false, ['.out/server', '.out/assets'])
+  assert.deepEqual(result.links.toSorted(), [
+    '.out/server/manifest',
+    '.out/server/node_modules/example',
+  ])
+})
+
+const goFileLimit = /10,000 files/u
+const archiveFileLimit = /50,000 files/u
+test('allows large script exports while keeping the Go input count bounded', () => {
+  const src = new MemoryFs()
+  for (let index = 0; index <= 10000; index++) {
+    src.writeFile(`dist/${String(index)}`, 'x')
+  }
+  const files = new Map<string, Uint8Array>()
+  assert.equal(generatedFiles(src, files, false).files.size, 10001)
+  assert.throws(() => generatedFiles(src, files, true), goFileLimit)
+  for (let index = 10001; index <= 50000; index++) {
+    src.writeFile(`dist/${String(index)}`, '')
+  }
+  assert.throws(() => generatedFiles(src, files, false), archiveFileLimit)
+})
