@@ -238,7 +238,14 @@ async function run(request: BuildRequest): Promise<void> {
     log('Scanning the Dockerfile runner dependencies. Skipping the full application build.')
     const { runnerFiles } = await import('./runner.js')
     const result = await runnerFiles(runner, files, log)
-    const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
+    const scan = await inventory(
+      result.bytes,
+      `${name}.runner.tar`,
+      result.scope,
+      'runtime',
+      result.bytes,
+      result.copied,
+    )
     postMessage({ outputs: [scan], sha })
     return
   }
@@ -327,9 +334,10 @@ async function run(request: BuildRequest): Promise<void> {
     description: string,
     operation: 'executable' | 'tar' | 'runtime',
     artifact = bytes,
+    copied?: string[],
   ) {
     log(`Scanning ${path} with Bomscan`)
-    const input = operation === 'runtime' ? JSON.stringify(target.runtime ?? {}) : path
+    const input = operation === 'runtime' ? JSON.stringify({ ...target.runtime, copied }) : path
     const json = await helper(module, operation, bytes, input)
     return {
       artifact: new File([artifact], path, {

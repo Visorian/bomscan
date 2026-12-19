@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"fmt"
@@ -18,10 +19,14 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 )
 
-// A pilot artifact represents the files copied to / in a FROM scratch build.
-// The native build attaches bundled JavaScript as an inline document. Sending
-// it as OCI layer evidence instead changes the component references.
-func scanArtifact(data []byte, runtime *recipe.SourceRuntime) ([]byte, error) {
+type runtimeInput struct {
+	recipe.SourceRuntime
+	Copied []string `json:"copied"`
+}
+
+// Scan the assembled tree with native ownership and package precedence.
+// Native builds attach bundled JavaScript as an inline document.
+func scanArtifact(data []byte, runtime *runtimeInput) ([]byte, error) {
 	files, err := readArtifact(data, runtime != nil)
 	if err != nil {
 		return nil, err
@@ -40,6 +45,20 @@ func scanArtifact(data []byte, runtime *recipe.SourceRuntime) ([]byte, error) {
 	digest := sha256.New()
 	if err := files.writeTar(digest, false); err != nil {
 		return nil, err
+	}
+
+	// Compose takes the first occurrence of a package in top-to-bottom
+	// layer order for its component ID. Later copies have priority over
+	// the install, but the filesystem digest above uses plain walk order.
+	if runtime != nil && len(runtime.Copied) > 0 {
+		priority := make(map[string]int, len(runtime.Copied))
+		for _, name := range runtime.Copied {
+			if file := files.files[name]; file == nil || file.kind != tar.TypeReg {
+				return nil, fmt.Errorf("missing copied file %q", name)
+			}
+			priority[name] = 1
+		}
+		slices.SortStableFunc(files.names, func(a, b string) int { return cmp.Compare(priority[b], priority[a]) })
 	}
 
 	// ScanLayerDir reads each hardlink as a regular file. Its path may be

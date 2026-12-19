@@ -42,18 +42,19 @@ export async function runnerFiles(
   plan: RunnerPlan,
   files: ReadonlyMap<string, Uint8Array>,
   log: (message: string) => void,
-): Promise<{ bytes: Uint8Array<ArrayBuffer>; scope: string }> {
-  const manifests = await runnerPnpm(plan, files, log)
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; scope: string; copied: string[] }> {
+  const { bytes: manifests, copied } = await runnerPnpm(plan, files, log)
   const scope =
     'Partial runner scan of installed dependency manifests. Package lifecycle scripts and full application output are excluded.'
   try {
     const base = await runnerAlpine(plan.base, plan.apk, log, plan.removeNpm)
     return {
+      copied,
       bytes: joinRunner(manifests, base),
       scope: `${scope} Includes Node and Alpine files reconstructed from ${plan.base}.`,
     }
   } catch (error) {
     log(`Runner base unavailable. ${error instanceof Error ? error.message : String(error)}`)
-    return { bytes: manifests, scope: `${scope} The runner base is missing.` }
+    return { copied, bytes: manifests, scope: `${scope} The runner base is missing.` }
   }
 }

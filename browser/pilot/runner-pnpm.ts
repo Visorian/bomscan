@@ -112,7 +112,7 @@ export async function runnerPnpm(
   plan: RunnerPnpm,
   files: ReadonlyMap<string, Uint8Array>,
   log: (message: string) => void,
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; copied: string[] }> {
   if (
     !versionPattern.test(plan.version) ||
     !workdirPattern.test(plan.workdir) ||
@@ -141,7 +141,8 @@ export async function runnerPnpm(
   }
   inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
   inputs.writeFile('pnpm', tool)
-  let traced = false
+  const dir = plan.workdir === '/' ? '' : plan.workdir
+  const copied: string[] = []
   if (plan.standalone === true) {
     try {
       // Leave room for the original runner install, base and scanner within
@@ -153,8 +154,8 @@ export async function runnerPnpm(
       const output = await runnerNext(files, tool, log, AbortSignal.timeout(remaining))
       for (const [path, content] of output) {
         inputs.writeFile(`trace/${path}`, content)
+        copied.push(`${dir}/${path}`.slice(1))
       }
-      traced = true
       log(`Collected ${String(output.size)} manifests from Next.js traces`)
     } catch (error) {
       log(`Standalone trace unavailable. ${error instanceof Error ? error.message : String(error)}`)
@@ -168,7 +169,6 @@ export async function runnerPnpm(
   })
   try {
     const root = '/tmp/root'
-    const dir = plan.workdir === '/' ? '' : plan.workdir
     const cwd = `${root}${dir}`
     const prepared = await vm.exec('sh', ['-ec', setup, 'runner', cwd])
     if (prepared.exitCode !== 0) {
@@ -203,10 +203,10 @@ export async function runnerPnpm(
     if (result.exitCode !== 0) {
       throw new Error(`Runner install failed. ${(result.stdout + result.stderr).slice(-600)}`)
     }
-    if (traced) {
-      const copied = await vm.exec('cp', ['-R', '/archives/trace/.', '.'], { cwd })
-      if (copied.exitCode !== 0) {
-        throw new Error(copied.stderr || 'Could not copy standalone manifests.')
+    if (copied.length > 0) {
+      const copy = await vm.exec('cp', ['-R', '/archives/trace/.', '.'], { cwd })
+      if (copy.exitCode !== 0) {
+        throw new Error(copy.stderr || 'Could not copy standalone manifests.')
       }
     }
     const found = await vm.exec('find', ['.', '-type', 'f', '-name', 'package.json', '-print0'], {
@@ -217,7 +217,7 @@ export async function runnerPnpm(
     // project manifest copied by a later Dockerfile stage.
     const paths = found.stdout
       .split('\0')
-      .filter((path) => path !== '' && (traced || path !== `.${dir}/package.json`))
+      .filter((path) => path !== '' && (copied.length > 0 || path !== `.${dir}/package.json`))
       .toSorted()
     if (
       found.exitCode !== 0 ||
@@ -241,7 +241,10 @@ export async function runnerPnpm(
     ) {
       throw new Error('Could not archive runner manifests.')
     }
-    return new Uint8Array(tar.stdout.buffer, tar.stdout.byteOffset, tar.stdout.byteLength)
+    return {
+      bytes: new Uint8Array(tar.stdout.buffer, tar.stdout.byteOffset, tar.stdout.byteLength),
+      copied,
+    }
   } finally {
     await vm.stop()
   }
