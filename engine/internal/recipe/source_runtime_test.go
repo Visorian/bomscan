@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,7 +49,10 @@ COPY --from=build /server /server
 USER 65532:65532
 WORKDIR /
 ENTRYPOINT ["/server"]`)
-	want := &SourceRuntime{Base: "registry.example/static:nonroot", Prebuilt: "server", Binary: "/server", Packages: []string{}, Links: []SourceLink{}}
+	want := &SourceRuntime{
+		Base: "registry.example/static:nonroot", Prebuilt: "server", Binary: "/server",
+		Capability: "cap_net_bind_service=+p", Packages: []string{}, Links: []SourceLink{},
+	}
 	if !reflect.DeepEqual(hints.Runtime, want) {
 		t.Fatalf("got runtime %+v", hints.Runtime)
 	}
@@ -114,5 +118,30 @@ func TestInspectBuildScript(t *testing.T) {
 		if got := inspectHints(t, "FROM node\n"+commands).Script; got != want {
 			t.Errorf("script for %q = %q, want %q", commands, got, want)
 		}
+	}
+}
+
+func TestStagedFileCapabilities(t *testing.T) {
+	hints := inspectHints(t, `FROM debian AS build
+COPY server /server
+RUN setcap cap_net_bind_service=+p /server
+RUN setcap cap_bpf=eip /server
+FROM scratch
+COPY --from=build /server /bin/renamed
+ENTRYPOINT ["/bin/renamed"]`)
+	if hints.Runtime == nil || hints.Runtime.Binary != "/bin/renamed" {
+		t.Fatalf("unexpected runtime %+v", hints.Runtime)
+	}
+	for spec, want := range map[string]string{
+		hints.Runtime.Capability:  "0100000200000000000000008000000080000000",
+		"cap_net_bind_service=+p": "0000000200040000000000000000000000000000",
+	} {
+		got, err := (&SourceRuntime{Capability: spec}).FileCapability()
+		if err != nil || fmt.Sprintf("%x", got) != want {
+			t.Errorf("%s = %x, %v, want %s", spec, got, err, want)
+		}
+	}
+	if _, err := (&SourceRuntime{Capability: "cap_unknown=ep"}).FileCapability(); err == nil {
+		t.Fatal("accepted unknown capability")
 	}
 }

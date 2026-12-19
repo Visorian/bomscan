@@ -32,6 +32,7 @@ func main() {
 }
 
 func process(operation, name string, data []byte) ([]byte, error) {
+	var runtime *recipe.SourceRuntime
 	switch operation {
 	case "recipe":
 		hints, err := recipe.InspectSource(bytes.NewReader(data))
@@ -55,10 +56,15 @@ func process(operation, name string, data []byte) ([]byte, error) {
 			return nil, err
 		}
 		data = buf.Bytes()
-	case "tar", "runtime":
-		// Runtime archives also carry the base filesystem's numeric owners.
+	case "tar":
+	case "runtime":
+		// The guest tar retains owners, but cannot transport file capabilities.
+		runtime = new(recipe.SourceRuntime)
+		if err := json.Unmarshal([]byte(name), runtime); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("unknown pilot operation %q", operation)
 	}
-	return scanArtifact(data, operation == "runtime")
+	return scanArtifact(data, runtime)
 }

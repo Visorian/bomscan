@@ -15,15 +15,27 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/catalog"
+	"github.com/Visorian/bomscan/engine/internal/recipe"
 )
 
 // A pilot artifact represents the files copied to / in a FROM scratch build.
 // The native build attaches bundled JavaScript as an inline document. Sending
 // it as OCI layer evidence instead changes the component references.
-func scanArtifact(data []byte, keepOwners bool) ([]byte, error) {
-	files, err := readArtifact(data, keepOwners)
+func scanArtifact(data []byte, runtime *recipe.SourceRuntime) ([]byte, error) {
+	files, err := readArtifact(data, runtime != nil)
 	if err != nil {
 		return nil, err
+	}
+	if runtime != nil && runtime.Capability != "" {
+		binary := files.files[strings.TrimPrefix(runtime.Binary, "/")]
+		if binary == nil || binary.kind != tar.TypeReg {
+			return nil, fmt.Errorf("missing capability target %q", runtime.Binary)
+		}
+		value, err := runtime.FileCapability()
+		if err != nil {
+			return nil, err
+		}
+		binary.xattrs = map[string]string{"security.capability": value}
 	}
 	digest := sha256.New()
 	if err := files.writeTar(digest, false); err != nil {
@@ -68,6 +80,7 @@ type artifactFile struct {
 	uid     int
 	gid     int
 	link    string
+	xattrs  map[string]string
 	content []byte
 }
 
@@ -162,7 +175,7 @@ func (a *artifact) writeTar(out io.Writer, expandLinks bool) error {
 		file := a.files[name]
 		h := tar.Header{
 			Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode,
-			Uid: file.uid, Gid: file.gid, ModTime: time.Unix(0, 0).UTC(),
+			Uid: file.uid, Gid: file.gid, Xattrs: file.xattrs, ModTime: time.Unix(0, 0).UTC(),
 		}
 		content := file.content
 		if file.kind == tar.TypeReg && !expandLinks {

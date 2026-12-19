@@ -83,6 +83,7 @@ function runtime(root: string) {
   )
 }
 
+const missingCapability = /missing capability target/u
 const throughSymlink = /build output "bin\/sh" is not a directory/u
 const temp = mkdtempSync('/tmp/bomscan-parity-test.')
 async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' | 'runtime') {
@@ -141,9 +142,15 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
     ])
     const normalized = await scan(module, 'tar', 'outputs.tar', owned)
     assert.equal(normalized, expected)
-    const retained = await scan(module, 'runtime', 'runtime.tar', owned)
+    const retained = await scan(module, 'runtime', '{}', owned)
     assert.notEqual(retained, normalized)
-    assert.equal(await scan(module, 'runtime', 'runtime.tar', input), expected)
+    assert.equal(await scan(module, 'runtime', '{}', input), expected)
+    const plan = JSON.stringify({ binary: '/bin/busybox', capability: 'cap_net_raw=ep' })
+    assert.notEqual(await scan(module, 'runtime', plan, input), expected)
+    await assert.rejects(
+      scan(module, 'runtime', plan.replace('busybox', 'sh'), input),
+      missingCapability,
+    )
     // Rename only the archive entry. The fixture never writes through the link.
     const unsafe = execFileSync(
       'tar',
