@@ -131,7 +131,9 @@ export function jobsFor(trace: string, inputs: Inputs): Job[] {
       if (argv[0] === 'link') {
         pkg = 'link'
       }
-      args.push([cwd, argv])
+      // -trimpath clears the linker's GOROOT. Embedding the virtual SDK
+      // directory changes the executable and the final filesystem digest.
+      args.push(line.startsWith("GOROOT='' ") ? [cwd, argv, { GOROOT: '' }] : [cwd, argv])
     }
   }
   if (jobs.at(-1)?.pkg !== 'link') {

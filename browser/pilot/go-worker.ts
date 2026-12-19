@@ -28,7 +28,7 @@ async function run({ job, modules, source }: Work): Promise<Uint8Array<ArrayBuff
     output += decoder.decode(bytes)
   })
   Object.assign(process, { cwd: () => cwd })
-  for (const [directory, [tool = '', ...args]] of job.args) {
+  for (const [directory, [tool = '', ...args], env] of job.args) {
     const module = modules.get(tool)
     if (!module) {
       throw new Error('Missing Go compiler tool.')
@@ -36,7 +36,7 @@ async function run({ job, modules, source }: Work): Promise<Uint8Array<ArrayBuff
     cwd = directory
     files.set('/args', file(encoder.encode(args.map((arg) => JSON.stringify(arg)).join('\n'))))
     // oxlint-disable-next-line no-await-in-loop -- asm, compile and pack share output files in that order.
-    const status = await runTool(module, [tool, '@/args'], {})
+    const status = await runTool(module, [tool, '@/args'], env ?? {})
     if (status !== 0) {
       throw new Error(`${tool} exited ${String(status)}. ${output}`)
     }
