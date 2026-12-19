@@ -170,3 +170,19 @@ test('Webpack traces keep optional runtime peers and skip unused Next.js compile
   assert.ok(snapshots.has('peer@1.2.0'))
   assert.ok(!snapshots.has(`${swc}@16.1.0`))
 })
+
+test('keeps bounded executable bytes only for a package present in the trace', () => {
+  const dir = 'node_modules/.pnpm/client@1.2.0/node_modules/client'
+  const asset = `${dir}/util/helper.exe`
+  const files = { 'package.json': btoa('{}'), [`${dir}/package.json`]: btoa('{"name":"client"}') }
+  const bytes = 'MZ\u0000\u0001'
+  const accepted = tracedManifests(JSON.stringify({ ...files, [asset]: btoa(bytes) }))
+  assert.deepEqual(accepted.get(asset), new TextEncoder().encode(bytes))
+  assert.throws(() => tracedManifests(JSON.stringify({ ...files, [asset]: btoa('text') })))
+  assert.throws(() =>
+    tracedManifests(JSON.stringify({ ...files, [asset]: btoa(bytes + 'x'.repeat(1024 ** 2)) })),
+  )
+  assert.throws(() =>
+    tracedManifests(JSON.stringify({ 'package.json': btoa('{}'), [asset]: btoa(bytes) })),
+  )
+})
