@@ -8,7 +8,7 @@ import { alpineInventory, alpinePackages } from '../pilot/nginx.ts'
 
 const raw = 'https://raw.githubusercontent.com/docker-library/repo-info'
 const history =
-  'https://api.github.com/repos/docker-library/repo-info/commits?path=repos/nginx/remote/stable-alpine.md&per_page=10&page=1'
+  'https://api.github.com/repos/docker-library/repo-info/commits?path=repos/nginx/remote/stable-alpine.md&per_page=3&page=1'
 const manifest = `sha256:${'a'.repeat(64)}`
 const index = `sha256:${'b'.repeat(64)}`
 const id = `sha256:${'c'.repeat(64)}`
@@ -106,10 +106,15 @@ test('retired tags use the latest archived amd64 image and preserve the original
 })
 
 test('old index pins require the corresponding platform config across asynchronous report updates', async () => {
+  const first = 'c'.repeat(40)
+  const second = 'd'.repeat(40)
   const updated = `${raw}/${newer}/repos/nginx/local/stable-alpine.md`
   const responses = new Map([
     [remotePath, remote.replace(index, arm64)],
-    [history, JSON.stringify([{ sha: newer }, { sha: older }])],
+    [history, JSON.stringify([{ sha: first }, { sha: second }, { sha: newer }])],
+    [history.replace('&page=1', '&page=2'), JSON.stringify([{ sha: older }])],
+    [`${raw}/${first}/repos/nginx/remote/stable-alpine.md`, remote.replace(index, arm64)],
+    [`${raw}/${second}/repos/nginx/remote/stable-alpine.md`, remote.replace(index, arm64)],
     [`${raw}/${newer}/repos/nginx/remote/stable-alpine.md`, remote.replace(index, arm64)],
     [`${raw}/${older}/repos/nginx/remote/stable-alpine.md`, remote],
     [`${raw}/${older}/repos/nginx/local/stable-alpine.md`, local.replace(id, arm64)],
