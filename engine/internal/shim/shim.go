@@ -1,19 +1,16 @@
+//go:build linux
+
 package shim
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,12 +21,6 @@ import (
 const (
 	// MountDir is the read-only mountpoint inside RUN where compiler shims live.
 	MountDir = "/.bomscan-shim"
-	// StateMountDir is a read-write mountpoint for lazy-realize build recipes;
-	// it is unmounted after RUN so zero metadata leaks into image snapshots.
-	StateMountDir = "/.bomscan-shim-state"
-	// EngineMountPath is the static bomscan-engine executable mounted inside RUN.
-	// Mounted at root (outside read-only MountDir) to avoid nested bind mounts.
-	EngineMountPath = "/.bomscan-engine"
 
 	EnvGoStub = "BOMSCAN_SHIM_GO_STUB"
 	EnvRunID  = "BOMSCAN_SHIM_RUN_ID"
@@ -171,124 +162,17 @@ func execGoShim(args []string) error {
 	return unix.Exec(realGo, append([]string{realGo}, finalArgs...), os.Environ())
 }
 
-type parsedGoBuild struct {
-	outPath    string
-	chdir      string
-	tags       string
-	ldflags    string
-	buildVCS   string
-	trimpath   bool
-	listFlags  []string
-	pkgArgs    []string
-	cgoEnabled string
-}
-
-func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
-	res := parsedGoBuild{cgoEnabled: os.Getenv("CGO_ENABLED")}
-	// Flags taking a separate value argument in `go build`.
-	valueFlags := map[string]bool{
-		"o": true, "C": true, "asmflags": true, "buildmode": true, "buildvcs": true,
-		"compiler": true, "covermode": true, "coverpkg": true, "gccgoflags": true,
-		"gcflags": true, "installsuffix": true, "ldflags": true, "mod": true,
-		"modfile": true, "overlay": true, "p": true, "pgo": true, "pkgdir": true,
-		"tags": true, "toolexec": true,
-	}
-	// Flags that affect package resolution and must be forwarded to `go list`.
-	forwardListFlags := map[string]bool{
-		"tags": true, "mod": true, "modfile": true, "overlay": true, "C": true,
-	}
-	var allArgs []string
-	if goflags := strings.TrimSpace(os.Getenv("GOFLAGS")); goflags != "" {
-		allArgs = append(allArgs, strings.Fields(goflags)...)
-	}
-	if len(args) > 1 {
-		allArgs = append(allArgs, args[1:]...)
-	}
-	i := 0
-	for i < len(allArgs) {
-		a := allArgs[i]
-		if a == "--" {
-			res.pkgArgs = append(res.pkgArgs, allArgs[i+1:]...)
-			break
-		}
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			res.pkgArgs = append(res.pkgArgs, a)
-			i++
-			continue
-		}
-		trimmed := strings.TrimLeft(a, "-")
-		name, val, hasEq := strings.Cut(trimmed, "=")
-		if valueFlags[name] {
-			if !hasEq {
-				if i+1 >= len(allArgs) {
-					return res, false
-				}
-				val = allArgs[i+1]
-				i += 2
-			} else {
-				i++
-			}
-			switch name {
-			case "o":
-				res.outPath = val
-			case "C":
-				res.chdir = val
-			case "tags":
-				res.tags = val
-			case "ldflags":
-				res.ldflags = val
-			case "buildvcs":
-				res.buildVCS = val
-			case "buildmode":
-				if val != "" && val != "default" && val != "exe" {
-					return res, false
-				}
-			}
-			if forwardListFlags[name] {
-				res.listFlags = append(res.listFlags, "-"+name+"="+val)
-			}
-			continue
-		}
-		// Boolean flag.
-		if name == "race" || name == "msan" || name == "asan" {
-			// Sanitizers imply cgo.
-			return res, false
-		}
-		if name == "trimpath" {
-			res.trimpath = !hasEq || (val != "false" && val != "0")
-		}
-		i++
-	}
-	return res, true
-}
-
-type goListModule struct {
-	Path    string        `json:"Path"`
-	Version string        `json:"Version"`
-	Sum     string        `json:"Sum"`
-	Main    bool          `json:"Main"`
-	Dir     string        `json:"Dir"`
-	Replace *goListModule `json:"Replace"`
-}
-
-type goListPkg struct {
-	ImportPath string        `json:"ImportPath"`
-	Name       string        `json:"Name"`
-	Module     *goListModule `json:"Module"`
-	Error      *struct {
-		Err string `json:"Err"`
-	} `json:"Error"`
-}
-
 func tryGoBuildStub(realGo string, args []string) (bool, error) {
-	parsed, ok := parseGoBuildArgs(args)
+	if os.Getenv("CGO_ENABLED") != "0" {
+		return false, nil
+	}
+	effective := args
+	if flags := strings.Fields(os.Getenv("GOFLAGS")); len(flags) > 0 && len(args) > 0 {
+		effective = append([]string{args[0]}, flags...)
+		effective = append(effective, args[1:]...)
+	}
+	parsed, ok := parseGoBuildArgs(effective)
 	if !ok {
-		return false, nil
-	}
-	if parsed.cgoEnabled != "0" {
-		return false, nil
-	}
-	if parsed.outPath == "" || strings.HasSuffix(parsed.outPath, "/") {
 		return false, nil
 	}
 	if info, err := os.Stat(parsed.outPath); err == nil && info.IsDir() {
@@ -307,154 +191,50 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		GOARCH     string `json:"GOARCH"`
 		CGOEnabled string `json:"CGO_ENABLED"`
 	}
-	if json.Unmarshal(envOut, &goEnv) != nil || goEnv.GoVersion == "" {
+	if json.Unmarshal(envOut, &goEnv) != nil {
 		return false, nil
 	}
-	if goEnv.CGOEnabled != "0" || goEnv.GOOS != "linux" {
-		return false, nil
+	in := GoBuild{
+		Args:       effective,
+		GoVersion:  goEnv.GoVersion,
+		GOOS:       goEnv.GOOS,
+		GOARCH:     goEnv.GOARCH,
+		CGOEnabled: goEnv.CGOEnabled,
+		RunID:      os.Getenv(EnvRunID),
 	}
-	if goEnv.GOARCH != "amd64" && goEnv.GOARCH != "arm64" {
+	if !in.supported() {
 		return false, nil
 	}
 
-	// Run `go list -deps -json` to resolve the exact transitive module dependency graph
-	// without invoking the Go compiler or linker.
-	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
-	listArgs = append(listArgs, "list", "-deps", "-json=ImportPath,Name,Module,Error")
-	listArgs = append(listArgs, parsed.listFlags...)
-	if len(parsed.pkgArgs) == 0 {
-		listArgs = append(listArgs, ".")
-	} else {
-		listArgs = append(listArgs, parsed.pkgArgs...)
-	}
-	listCmd := exec.Command(realGo, listArgs...)
+	listCmd := exec.Command(realGo, parsed.listArgs()...)
 	listCmd.Stderr = os.Stderr
 	listOut, err := listCmd.Output()
 	if err != nil {
 		return false, nil
 	}
 
-	var mainPkg *goListPkg
-	depsByPath := make(map[string]*debug.Module)
-
-	dec := json.NewDecoder(bytes.NewReader(listOut))
-	for {
-		var pkg goListPkg
-		if err := dec.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return false, nil
-		}
-		if pkg.Error != nil {
-			return false, nil
-		}
-		if pkg.Name == "main" {
-			if mainPkg != nil {
-				return false, nil
-			}
-			mainPkg = &pkg
-		}
-		if pkg.Module == nil {
-			continue
-		}
-		if _, exists := depsByPath[pkg.Module.Path]; !exists {
-			dm := &debug.Module{
-				Path:    pkg.Module.Path,
-				Version: pkg.Module.Version,
-				Sum:     pkg.Module.Sum,
-			}
-			// go list marks every workspace module as Main. Only the
-			// module containing the command is the executable's main module.
-			if pkg.Module.Main {
-				dm.Version = "(devel)"
-			}
-			if pkg.Module.Replace != nil {
-				dm.Replace = &debug.Module{
-					Path:    pkg.Module.Replace.Path,
-					Version: pkg.Module.Replace.Version,
-					Sum:     pkg.Module.Replace.Sum,
-				}
-			}
-			depsByPath[pkg.Module.Path] = dm
-		}
-	}
-
-	if mainPkg == nil || mainPkg.Module == nil || !mainPkg.Module.Main {
-		return false, nil
-	}
-	mainMod := mainPkg.Module
-	delete(depsByPath, mainMod.Path)
-
-	// Build debug.BuildInfo matching `go build` (including -trimpath omitting -ldflags).
-	mainVersion := "(devel)"
-	var settings []debug.BuildSetting
-	settings = append(settings,
-		debug.BuildSetting{Key: "-buildmode", Value: "exe"},
-		debug.BuildSetting{Key: "-compiler", Value: "gc"},
-	)
-	if parsed.ldflags != "" && !parsed.trimpath {
-		settings = append(settings, debug.BuildSetting{Key: "-ldflags", Value: parsed.ldflags})
-	}
-	if parsed.tags != "" {
-		settings = append(settings, debug.BuildSetting{Key: "-tags", Value: parsed.tags})
-	}
-	if parsed.trimpath {
-		settings = append(settings, debug.BuildSetting{Key: "-trimpath", Value: "true"})
-	}
-	settings = append(settings,
-		debug.BuildSetting{Key: "CGO_ENABLED", Value: goEnv.CGOEnabled},
-		debug.BuildSetting{Key: "GOARCH", Value: goEnv.GOARCH},
-		debug.BuildSetting{Key: "GOOS", Value: goEnv.GOOS},
-	)
-	if parsed.buildVCS != "false" {
-		var vcsSettings []debug.BuildSetting
-		mainVersion, vcsSettings = detectMainVCS(mainMod.Dir)
-		settings = append(settings, vcsSettings...)
-	}
-	deps := make([]*debug.Module, 0, len(depsByPath))
-	for _, m := range depsByPath {
-		deps = append(deps, m)
-	}
-	slices.SortFunc(deps, func(a, b *debug.Module) int {
-		return strings.Compare(a.Path, b.Path)
-	})
-
-	bi := &debug.BuildInfo{
-		GoVersion: goEnv.GoVersion,
-		Path:      mainPkg.ImportPath,
-		Main: debug.Module{
-			Path:    mainMod.Path,
-			Version: mainVersion,
-		},
-		Deps:     deps,
-		Settings: settings,
-	}
-
-	wd, err := os.Getwd()
+	mainPkg, deps, err := readGoList(listOut)
 	if err != nil {
 		return false, nil
 	}
-	absOut := parsed.outPath
-	if !filepath.IsAbs(absOut) {
-		baseDir := wd
-		if parsed.chdir != "" {
-			if filepath.IsAbs(parsed.chdir) {
-				baseDir = parsed.chdir
-			} else {
-				baseDir = filepath.Join(wd, parsed.chdir)
-			}
-		}
-		absOut = filepath.Join(baseDir, absOut)
+	if parsed.buildVCS != "false" {
+		in.MainVersion, in.VCS = detectMainVCS(mainPkg.Module.Dir)
+	}
+	in.WorkDir, err = os.Getwd()
+	if err != nil {
+		return false, nil
+	}
+	absOut, metaPath := parsed.paths(in)
+	elf, err := parsed.elf(in, mainPkg, deps, metaPath)
+	if err != nil {
+		return false, nil
 	}
 
-	// Persist lazy-realize recipe inside StateMountDir (outside snapshot rootfs),
-	// scoped by per-RUN ID so concurrent stages writing the same path never collide.
-	sum := sha256.Sum256([]byte(os.Getenv(EnvRunID) + "\x00" + absOut))
-	metaPath := filepath.Join(StateMountDir, hex.EncodeToString(sum[:16])+".json")
+	// Persist the lazy-realize recipe outside the snapshot rootfs.
 	if _, statErr := os.Stat(StateMountDir); statErr == nil {
 		recipeBytes, err := json.Marshal(realizeRecipe{
 			RealGo:     realGo,
-			WorkDir:    wd,
+			WorkDir:    in.WorkDir,
 			Args:       args,
 			Env:        os.Environ(),
 			OutputPath: absOut,
@@ -467,7 +247,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
 		return false, nil
 	}
-	if err := EmitGoBuildInfoELF(absOut, bi, EngineMountPath, metaPath, goEnv.GOARCH); err != nil {
+	if err := os.WriteFile(absOut, elf, 0o755); err != nil {
 		return false, nil
 	}
 	return true, nil
