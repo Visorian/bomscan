@@ -97,3 +97,41 @@ RUN pnpm add tool
 		})
 	}
 }
+
+func TestInspectStandaloneRunner(t *testing.T) {
+	const input = `FROM node:24-slim AS build
+WORKDIR /workspace
+COPY . .
+RUN if [ "$CI" != "true" ]; then corepack enable && corepack prepare pnpm@latest --activate && pnpm install --frozen-lockfile && pnpm run build; fi
+FROM node:24-alpine
+WORKDIR /srv
+COPY --link --chown=1000:1000 /public ./public/
+COPY --link --chmod=755 start.sh /usr/local/bin/
+COPY --link --from=build --chown=1000:1000 /workspace/.next/standalone/ ./
+COPY --link --from=build /workspace/.next/static/ ./.next/static
+RUN apk add --no-cache curl
+`
+	want := &RunnerPnpm{
+		Base: "node:24-alpine", Version: "latest", Packages: []string{}, WorkDir: "/srv",
+		APK: []string{"curl"}, Standalone: true,
+	}
+	if got := inspectHints(t, input).Runner; !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"missing copy", ".next/standalone/", ".next/cache/"},
+		{"other origin", "--from=build", "--from=other"},
+		{"wrong path", "/workspace/.next/standalone/", "/other/.next/standalone/"},
+		{"other destination", "standalone/ ./", "standalone/ /elsewhere"},
+		{"tool substitution", "pnpm@latest", "pnpm@$TOOL"},
+		{"other package manager", "pnpm install", "npm install"},
+		{"manifest overwrite", "/public ./public/", "package.json ./"},
+		{"unrelated setup", "apk add", "pnpm add other && apk add"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := inspectHints(t, strings.Replace(input, tc.from, tc.to, 1)).Runner; got != nil {
+				t.Fatalf("unexpected runner %+v", got)
+			}
+		})
+	}
+}

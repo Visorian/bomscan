@@ -4,6 +4,7 @@ import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { registryPin, packageAt, requirement } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
+import { nextRoutes } from './javascript.ts'
 import { archives, readPnpmLock, setup } from './project-script.ts'
 import { runnerImports } from './runner-imports.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
@@ -37,6 +38,7 @@ export function traceWorkspace(
   lock: unknown,
   spec: string,
   external = new Map<string, { specifier: string; version: string }>(),
+  webpack = false,
 ): {
   lock: string
   manifest: string
@@ -92,7 +94,19 @@ export function traceWorkspace(
     for (const section of ['dependencies', 'optionalDependencies']) {
       const edges = new Map(optional(snapshot.get(section), fields))
       for (const [name, value] of edges) {
+        // Static Webpack tracing does not execute Next's native compiler.
+        // Keep optional runtime peers of the imported page packages.
         if (
+          webpack &&
+          id === `next@${release}` &&
+          section === 'optionalDependencies' &&
+          name.startsWith('@next/swc-')
+        ) {
+          edges.delete(name)
+          continue
+        }
+        if (
+          (!webpack || id === `next@${release}`) &&
           section === 'optionalDependencies' &&
           optional(peerMeta?.get(name), fields)?.get('optional') === true &&
           !dependencies.has(name)
@@ -160,6 +174,68 @@ process.argv = [process.execPath, require.resolve('next/dist/bin/next'), 'build'
 require('next/dist/bin/next')
 `
 
+// Use Next's production server entrypoints and its own optimized import
+// list. Bun scans real installed files without running application modules.
+const traceWebpack = String.raw`
+const fs = require('node:fs')
+const path = require('node:path')
+const next = require('next/dist/server/config')
+const cwd = process.cwd()
+const store = cwd + '/node_modules/.pnpm/'
+const config = await next.default(require('next/constants').PHASE_PRODUCTION_BUILD, cwd, {
+  customConfig: { output: 'standalone' }
+})
+const compiled = [...require('next/dist/lib/default-transpiled-packages.json'), ...config.experimental.optimizePackageImports]
+const external = await Bun.file('/archives/external').json()
+const entries = external.filter(name => !compiled.some(pkg => name === pkg || name.startsWith(pkg + '/')))
+const paths = new Set()
+function resolve(spec, from) {
+  try {
+    let file = Bun.resolveSync(spec, from)
+    // Bun also provides some npm packages as builtins. The target uses
+    // Node, so locate their real registry installations in the pnpm tree.
+    if (file === spec && !file.startsWith('node:') && !file.startsWith('/')) {
+      const parent = from === cwd ? cwd : from.slice(0, from.lastIndexOf('/node_modules/'))
+      file = fs.realpathSync(path.join(parent, 'node_modules', spec, 'package.json'))
+    }
+    if (file.startsWith(store) && !file.includes('/next/dist/compiled/webpack/') &&
+        !file.endsWith('.development.js') && !file.includes('/next/dist/lib/upgrade/') &&
+        !file.includes('/next/dist/pages/') && !file.includes('/next/dist/server/lib/route-resolver')) {
+      paths.add(file)
+    }
+  } catch {} // Optional imports can be missing on the selected platform.
+}
+for (const spec of [...entries, 'next/dist/server/lib/start-server', 'next/dist/server/next',
+  'next/dist/server/require-hook', 'next/dist/server/next-server',
+  'next/dist/compiled/jest-worker/processChild', 'next/dist/compiled/jest-worker/threadChild']) {
+  resolve(spec, cwd)
+}
+const results = { 'package.json': fs.readFileSync('package.json', 'base64') }
+const parser = new Bun.Transpiler({ loader: 'js', target: 'node' })
+for (const file of paths) {
+  if (paths.size > 20000) throw new Error('Too many files in the Webpack trace.')
+  let dir = path.dirname(file)
+  while (dir.startsWith(store)) {
+    const manifest = path.relative(cwd, dir + '/package.json')
+    if (manifest in results) break
+    if (fs.lstatSync(manifest, { throwIfNoEntry: false })?.isFile()) {
+      results[manifest] = fs.readFileSync(manifest, 'base64')
+    }
+    dir = path.dirname(dir)
+  }
+  if (!/\.[cm]?js$/.test(file)) continue
+  try {
+    const text = fs.readFileSync(file, 'utf8')
+    for (const { path: spec } of parser.scanImports(text)) resolve(spec, path.dirname(file))
+    // Webpack resolves loaders and polyfills by literal path.
+    for (const match of text.matchAll(/\brequire\.resolve\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      resolve(match[1], path.dirname(file))
+    }
+  } catch {} // Unparseable files have no statically traceable imports.
+}
+console.log(JSON.stringify(results))
+`
+
 const traceImports = `
 const dir = process.cwd()
 const fs = require('node:fs')
@@ -195,6 +271,7 @@ gather('')
 console.log(JSON.stringify(results))
 `
 
+const webpackScript = /^next\s+build\s+--webpack\s*$/u
 const invalidPath = /[\\\p{Cc}]/u
 const mib = 1024 ** 2
 
@@ -265,7 +342,13 @@ export async function runnerNext(
 ): Promise<Map<string, Uint8Array>> {
   const manifest = files.get('package.json')
   const lock = files.get('pnpm-lock.yaml')
-  const spec = requirement(packageAt(files, 'package.json'), 'next')
+  const root = packageAt(files, 'package.json')
+  const spec = requirement(root, 'next')
+  const script = optional(root.get('scripts'), fields)?.get('build')
+  const webpack =
+    typeof script === 'string' &&
+    webpackScript.test(script) &&
+    nextRoutes(files).every((path) => path.startsWith('pages/') || path.startsWith('src/pages/'))
   if (!manifest || !lock || spec === null) {
     throw new Error('Missing locked Next.js dependency.')
   }
@@ -344,7 +427,7 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       '/tmp',
     )
     const original = await readPnpmLock(vm, '/archives', signal)
-    const external = await runnerImports(files, original, signal)
+    const external = await runnerImports(files, original, signal, webpack)
     log(
       `Tracing ${String(external.size)} external imports from the route graph: ${Array.from(external.keys()).join(', ')}`,
     )
@@ -352,11 +435,13 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       'external',
       JSON.stringify([...external.values()].flatMap((entry) => entry.paths)),
     )
-    const project = traceWorkspace(original, spec, external)
-    if (!project.compiler) {
-      throw new Error('No matching locked Turbopack guest tool.')
+    const project = traceWorkspace(original, spec, external, webpack)
+    if (!webpack) {
+      if (!project.compiler) {
+        throw new Error('No matching locked Turbopack guest tool.')
+      }
+      inputs.writeFile('swc', await download(project.compiler, undefined, signal))
     }
-    inputs.writeFile('swc', await download(project.compiler, undefined, signal))
     inputs.writeFile('package.json', project.manifest)
     inputs.writeFile('pnpm-workspace.yaml', project.workspace)
     inputs.writeFile('staged', project.lock)
@@ -378,8 +463,12 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       '--config.fetch-timeout=120000',
     ])
     registry = undefined
-    await run('tar', ['-xzf', '/archives/swc', '-C', '/tmp/compiler', '--strip-components=1'])
     await run('cp', ['/archives/project', 'package.json'])
+    if (webpack) {
+      log('Tracing Webpack server and page imports without compiling the application.')
+      return tracedManifests(await run('/bin/bun', ['-e', traceWebpack]))
+    }
+    await run('tar', ['-xzf', '/archives/swc', '-C', '/tmp/compiler', '--strip-components=1'])
     log('Running the framework-only Turbopack build without project routes or configuration.')
     await run('/bin/bun', ['-e', traceServer])
     const manifests = await run('/bin/bun', ['-e', readManifests], `${cwd}/.next/standalone`)
