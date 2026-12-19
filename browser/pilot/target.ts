@@ -105,6 +105,7 @@ export function targetFor(
   images: string[]
   runtime?: RuntimePlan
   runner?: RunnerPlan
+  staticBase?: string
 } {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
@@ -117,6 +118,7 @@ export function targetFor(
       language: 'JavaScript',
       entry: requested,
       ...settings,
+      ...(!entry && hints.has('staticBase') ? { staticBase: string(hints.get('staticBase')) } : {}),
       ...(!entry && hints.has('runner') ? { runner: runnerPlan(hints.get('runner')) } : {}),
     }
   }

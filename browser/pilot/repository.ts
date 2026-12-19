@@ -142,6 +142,7 @@ export async function checkout(
   executables: Set<string>
   name: string
   sha: string
+  time: string
 }> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
@@ -157,7 +158,10 @@ export async function checkout(
     HASH.test(ref),
   )
   const sha = hash(commit.get('sha'))
-  const tree = hash(fields(fields(commit.get('commit')).get('tree')).get('sha'))
+  const details = fields(commit.get('commit'))
+  const tree = hash(fields(details.get('tree')).get('sha'))
+  const date = string(fields(details.get('committer')).get('date'))
+  const time = new Date(date).toISOString().replace('.000Z', 'Z')
   const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`, true), prefix)
   log(`Reading ${String(list.length)} files at ${sha}`)
   const files = new Map<string, Uint8Array>()
@@ -187,7 +191,7 @@ export async function checkout(
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
   resolveLinks(files, links, executables)
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
-  return { files, executables, name, sha }
+  return { files, executables, name, sha, time }
 }
 
 const releaseTag = /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/u

@@ -2,12 +2,27 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { staticTarget } from '../pilot/distroless.ts'
-import { packageFlags, requestedSDK, selectSDK, responseFile } from '../pilot/go-sdk.ts'
+import {
+  checkoutVersion,
+  packageFlags,
+  requestedSDK,
+  selectSDK,
+  responseFile,
+} from '../pilot/go-sdk.ts'
 import { verifiedRelease } from '../pilot/repository.ts'
 import { targetFor } from '../pilot/target.ts'
 
 const encode = (text: string) => new TextEncoder().encode(text)
 const files = new Map([['go.mod', encode('module example.org/app\n')]])
+test('shallow builds use the module major only for implicit Go output', () => {
+  const sha = 'abcd'.repeat(10)
+  const date = '2026-03-09T14:07:01Z'
+  const mod = encode('module example.org/app/v4\n')
+  assert.equal(checkoutVersion(sha, date, mod, true), 'v4.0.0-20260309140701-abcdabcdabcd')
+  assert.equal(checkoutVersion(sha, date, mod, false), 'v0.0.0-20260309140701-abcdabcdabcd')
+  assert.throws(() => checkoutVersion(sha, '', mod, true))
+})
+
 test('maps an amd64 Distroless tag to its index and rejects other architectures', () => {
   const plan = {
     base: 'gcr.io/distroless/static:latest-amd64',

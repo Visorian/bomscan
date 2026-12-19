@@ -37,7 +37,10 @@ function upstream(metadata: string, files: Map<string, Uint8Array<ArrayBuffer>>,
     }
     const api = 'https://api.github.com/repos/example/base'
     if (url === `${api}/commits/${commit}?per_page=1`) {
-      return Response.json({ sha: commit, commit: { tree: { sha: tree } } })
+      return Response.json({
+        sha: commit,
+        commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
+      })
     }
     if (url === `${api}/git/trees/${tree}?recursive=1`) {
       return Response.json({ truncated: false, tree: entries })
