@@ -9,6 +9,7 @@ import { mainPackage, targetFor } from '../pilot/target.ts'
 const badDigest = /Integrity check failed/u
 const badPath = /Invalid repository path/u
 const choice = /cmd\/one, cmd\/two/u
+const ambiguousRoot = /Choose a Go entry from \., cmd\/one/u
 const badEntry = /single Go package/u
 const sha = 'a'.repeat(40)
 const tree = 'b'.repeat(40)
@@ -91,6 +92,8 @@ test('selects a single Go command and lets a Dockerfile or explicit entry resolv
   assert.equal(targetFor(files, '').entry, '')
   assert.equal(mainPackage('/s/cmd/one\n'), './cmd/one')
   assert.equal(mainPackage('/s\n/s/cmd/one\n'), '.')
+  assert.equal(mainPackage('/s\n', true), '.')
+  assert.throws(() => mainPackage('/s\n/s/cmd/one\n', true), ambiguousRoot)
   files.set('cmd/two/start.go', text.encode(source))
   assert.throws(() => mainPackage('/s/cmd/two\n/s/cmd/one\n'), choice)
   const recipe = text.encode(JSON.stringify({ images: ['example/base:dev'], goEntry: './cmd/two' }))

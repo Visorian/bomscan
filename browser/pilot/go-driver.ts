@@ -28,6 +28,7 @@ async function sdk(files: Map<string, Uint8Array>) {
 export async function goTrace(
   files: Map<string, Uint8Array>,
   entry: string,
+  requireSingle: boolean,
   log: (message: string) => void,
 ): Promise<string> {
   log('Loading Go and the standard library')
@@ -109,7 +110,7 @@ export async function goTrace(
       if (status !== 0) {
         throw new Error(trace.trim() || 'Could not list Go packages.')
       }
-      target = mainPackage(trace)
+      target = mainPackage(trace, requireSingle)
       trace = ''
     }
     log(`Planning go build ${target} for Linux amd64`)

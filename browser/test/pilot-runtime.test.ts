@@ -46,6 +46,9 @@ test('keeps the original runtime paths for an absent command and checked-in file
   assert.deepEqual(targetFor(files, '', recipe).runtime, runtime)
   files.set(prebuilt, new Uint8Array())
   assert.equal(targetFor(files, '', recipe).runtime, undefined)
+  files.delete(prebuilt)
+  files.set('bin/tool/config', new Uint8Array())
+  assert.equal(targetFor(files, '', recipe).runtime, undefined)
 })
 
 test('rejects unsupported Distroless targets before compilation unless the user selects an entry', () => {
