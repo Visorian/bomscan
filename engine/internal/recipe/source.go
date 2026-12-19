@@ -135,6 +135,9 @@ func InspectSourceWithVersion(input io.Reader, version string) (*SourceHints, er
 			}
 		}
 	}
+	if hints.Runtime == nil && len(stages) > 1 && goBuilds <= 1 {
+		hints.inventoryRuntime(lex, args, stages, version)
+	}
 	return hints, nil
 }
 

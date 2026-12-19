@@ -24,6 +24,8 @@ func scanGoFlag(flag, value string, inline bool) bool {
 		return value == "false"
 	case "-mod":
 		return value == "readonly"
+	case "-installsuffix":
+		return value == "cgo"
 	case "-tags":
 		return goTags.MatchString(value)
 	case "-ldflags":
@@ -100,7 +102,7 @@ func scanGoArgs(lex *shell.Lex, globals []instructions.ArgCommand, stage instruc
 		return nil
 	}
 	cmd, ok := goBuild(argv)
-	if !ok || cmd.unsupported || cmd.entry == "" || cmd.output == "" {
+	if !ok || cmd.unsupported || cmd.entry == "" {
 		return nil
 	}
 	return argv[1:]

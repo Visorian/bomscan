@@ -1,0 +1,273 @@
+package recipe
+
+import (
+	"io/fs"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+
+	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/moby/buildkit/frontend/dockerfile/shell"
+)
+
+// The package-only path still needs evidence for one executable: an explicit
+// entrypoint, its exact COPY, and a matching build in that COPY's source stage.
+// It cannot reconstruct a complete filesystem or run post-build scripts.
+func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.ArgCommand, stages []instructions.Stage, version string) {
+	last := len(stages) - 1
+	final := stages[last]
+	recipe := Recipe{Stages: stages}
+	if _, inherited := recipe.BaseStage(last); inherited || final.Platform != "" || len(final.Reset) != 0 ||
+		(final.BaseName != "scratch" && !alpineRuntime.MatchString(final.BaseName)) {
+		return
+	}
+	var entry string
+	for _, cmd := range final.Commands {
+		if c, ok := cmd.(*instructions.EntrypointCommand); ok {
+			if entry != "" || c.PrependShell || len(c.CmdLine) != 1 {
+				return
+			}
+			entry = c.CmdLine[0]
+		}
+	}
+	if !runtimePath(entry) && !plainName.MatchString(entry) {
+		return
+	}
+	rt := &SourceRuntime{InventoryOnly: true, Base: final.BaseName, Packages: []string{}, Links: []SourceLink{}}
+	dir := "/"
+	var source string
+	var extra []ScriptCopy
+	builder := -1
+	for _, cmd := range final.Commands {
+		switch c := cmd.(type) {
+		case *instructions.CopyCommand:
+			index, ok := recipe.StageIndex(c.From)
+			if !ok || index >= last || (builder != -1 && builder != index) || !singleCopy(c) || !runtimePath(c.SourcePaths[0]) {
+				return
+			}
+			builder = index
+			src := c.SourcePaths[0]
+			dest, directory := copyDestination(dir, c.DestPath)
+			if dest == "" {
+				return
+			}
+			target := dest
+			if directory {
+				target = path.Join(dest, path.Base(src))
+			}
+			if target == entry || (path.Base(target) == entry && slices.Contains([]string{"/bin", "/usr/bin", "/usr/local/bin"}, path.Dir(target))) {
+				if source != "" {
+					return
+				}
+				source, rt.Binary = src, target
+			} else {
+				extra = append(extra, ScriptCopy{Source: src, Path: dest})
+			}
+		case *instructions.WorkdirCommand:
+			dir = strings.TrimSuffix(c.Path, "/")
+			if !runtimePath(dir) {
+				return
+			}
+		case *instructions.RunCommand:
+			if rt.Base == "scratch" || !rt.inventoryStep(c, dir) {
+				return
+			}
+		case *instructions.EnvCommand:
+			for _, kv := range c.Env {
+				if kv.Key == "PATH" && plainName.MatchString(entry) {
+					return
+				}
+			}
+		case *instructions.EntrypointCommand, *instructions.CmdCommand, *instructions.UserCommand, *instructions.ExposeCommand,
+			*instructions.HealthCheckCommand, *instructions.LabelCommand, *instructions.ArgCommand, *instructions.StopSignalCommand:
+		default:
+			return
+		}
+	}
+	if source == "" {
+		return
+	}
+	if _, inherited := recipe.BaseStage(builder); inherited {
+		return
+	}
+	stage := stages[builder]
+	rt.Builder, rt.BuilderStage = stage.BaseName, builder
+	goEntry, ok := rt.inventoryBuild(lex, globals, stage, source, version)
+	if !ok || (h.GoEntry != "" && h.GoEntry != goEntry) {
+		return
+	}
+	for i, copy := range extra {
+		if !runtimePath(copy.Path) || conflictingPaths(rt.Binary, copy.Path) {
+			return
+		}
+		for _, other := range extra[:i] {
+			if conflictingPaths(copy.Path, other.Path) {
+				return
+			}
+		}
+		switch {
+		case copy.Source == rt.WorkDir && rt.Context && rt.CopyContext == "" && strings.HasPrefix(source, rt.WorkDir+"/"):
+			rt.CopyContext = copy.Path
+			rt.CopyBinary = path.Join(copy.Path, strings.TrimPrefix(source, rt.WorkDir+"/"))
+		case copy.Source == copy.Path && copy.Source == "/etc/ssl/certs/ca-certificates.crt":
+		case copy.Source == copy.Path && rt.Base == "scratch" && (copy.Source == "/tmp" || createdDirectory(stage, copy.Source)):
+		case strings.HasPrefix(copy.Source, rt.WorkDir+"/") && rt.Context && strings.HasSuffix(copy.Source, ".yaml") && path.Base(copy.Path) == path.Base(copy.Source):
+			rt.Files = append(rt.Files, ScriptCopy{Source: strings.TrimPrefix(copy.Source, rt.WorkDir+"/"), Path: copy.Path})
+		default:
+			return
+		}
+	}
+	h.Runtime, h.GoEntry = rt, goEntry
+}
+
+func copyDestination(dir, dest string) (string, bool) {
+	if dest == "/" {
+		return "/", true
+	}
+	if dest == "." || dest == "./" {
+		return dir, true
+	}
+	p := strings.TrimSuffix(dest, "/")
+	if !path.IsAbs(p) {
+		p = strings.TrimPrefix(p, "./")
+		if !fs.ValidPath(p) {
+			return "", false
+		}
+		p = path.Join(dir, p)
+	}
+	if !runtimePath(p) {
+		return "", false
+	}
+	return p, strings.HasSuffix(dest, "/")
+}
+
+var (
+	alpineRuntime = regexp.MustCompile(`^alpine(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$`)
+	accountStep   = regexp.MustCompile(`^(?:set -[eux]+|(?:adduser|addgroup) [-\w ./]+|chown -R [\w-]+:[\w-]+ /[\w./-]+)$`)
+	profileStep   = regexp.MustCompile(`^echo "alias [\w-]+=[\w-]+" >> ~/\.profile$`)
+	localCheck    = regexp.MustCompile(`^\./(?:[\w-]+/)*(?:acceptance|check|test)(?:[-_][\w-]+)?\.sh$`)
+	crossBuild    = regexp.MustCompile(`^cd +([\w./-]+) +&& +(xx-go +build(?: +[^&]+)?) +&& +xx-verify +([\w.-]+)$`)
+)
+
+func (rt *SourceRuntime) inventoryStep(c *instructions.RunCommand, dir string) bool {
+	if !c.PrependShell || len(c.FlagsUsed) != 0 || len(c.Files) != 0 || len(c.CmdLine) != 1 {
+		return false
+	}
+	for step := range strings.SplitSeq(c.CmdLine[0], "&&") {
+		for part := range strings.SplitSeq(step, ";") {
+			line := strings.TrimSpace(part)
+			if accountStep.MatchString(line) {
+				if strings.HasPrefix(line, "chown ") && !strings.HasSuffix(line, " "+dir) {
+					return false
+				}
+				continue
+			}
+			if profileStep.MatchString(line) || line == "apk update" {
+				continue
+			}
+			args := strings.Fields(line)
+			if len(args) > 4 && slices.Equal(args[:4], []string{"apk", "add", "--no-cache", "-U"}) {
+				args = slices.Delete(args, 3, 4)
+			}
+			if !rt.step(args) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func createdDirectory(stage instructions.Stage, name string) bool {
+	for _, cmd := range stage.Commands {
+		steps := buildCommands(cmd)
+		if len(steps) == 1 && slices.Equal(steps[0], []string{"mkdir", name}) {
+			return true
+		}
+	}
+	return false
+}
+
+func inventoryMounts(run *instructions.RunCommand) bool {
+	if len(run.FlagsUsed) == 0 {
+		return true
+	}
+	if run.Expand(func(s string) (string, error) { return s, nil }) != nil || ValidateMounts(run) != nil {
+		return false
+	}
+	for _, flag := range run.FlagsUsed {
+		if flag != "mount" {
+			return false
+		}
+	}
+	for _, mount := range instructions.GetMounts(run) {
+		if mount.Type != instructions.MountTypeCache || (mount.Target != "/go/pkg/mod" && mount.Target != "/root/.cache/go-build") {
+			return false
+		}
+	}
+	return true
+}
+
+func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.ArgCommand, stage instructions.Stage, source, version string) (string, bool) {
+	for i := len(stage.Commands) - 1; i >= 0; i-- {
+		run, ok := stage.Commands[i].(*instructions.RunCommand)
+		if !ok || !run.PrependShell || len(run.CmdLine) != 1 || len(run.Files) != 0 || !inventoryMounts(run) {
+			return "", false
+		}
+		line := strings.TrimSpace(run.CmdLine[0])
+		words := strings.Fields(line)
+		if len(words) == 2 && words[0] == "mkdir" && runtimePath(words[1]) && !conflictingPaths(source, words[1]) {
+			continue
+		}
+		if localCheck.MatchString(line) && rt.CheckScript == "" {
+			rt.CheckScript = strings.TrimPrefix(line, "./")
+			continue
+		}
+		dir, context, _ := buildInputs(stage.Commands[:i])
+		if dir == "" || dir == "/" {
+			return "", false
+		}
+		rt.BuilderCommand, rt.WorkDir, rt.Context = i, path.Clean(dir), context
+		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && context && strings.HasPrefix(source, dir) {
+			rt.MakeTarget, rt.MakeOutput = words[1], strings.TrimPrefix(source, dir)
+			return "", path.Base(rt.Binary) == path.Base(source)
+		}
+		var subdir string
+		if m := crossBuild.FindStringSubmatch(line); m != nil {
+			subdir = strings.TrimPrefix(m[1], "./")
+			if !context || !fs.ValidPath(subdir) || path.Base(source) != m[3] {
+				return "", false
+			}
+			// Only the middle step selects packages. The two outer steps
+			// constrain its working directory and resulting executable.
+			step := *run
+			step.CmdLine = []string{strings.TrimSpace(m[2])}
+			stage.Commands = slices.Clone(stage.Commands)
+			stage.Commands[i] = &step
+		}
+		args := scanGoArgs(lex, globals, stage, i, version)
+		build, ok := goBuild(append([]string{"go"}, args...))
+		if !ok || build.entry == "" || build.unsupported {
+			return "", false
+		}
+		rt.Context = context && !build.skipVCS && !strings.HasSuffix(build.entry, ".go")
+		if build.output == "" {
+			if !context || build.entry != "." || path.Dir(source) != path.Join(dir, subdir) || path.Base(source) != path.Base(path.Dir(source)) {
+				return "", false
+			}
+			if args[len(args)-1] == "." {
+				args = args[:len(args)-1]
+			}
+			if subdir != "" {
+				build.entry = "./" + subdir
+			}
+			rt.ImplicitOutput = true
+			args = append(args, "-o", source, build.entry)
+		} else if subdir != "" || (build.output != source && dir+strings.TrimPrefix(build.output, "./") != source) {
+			return "", false
+		}
+		rt.BuildArgs = args
+		return build.entry, true
+	}
+	return "", false
+}
