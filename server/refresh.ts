@@ -793,11 +793,4 @@ function refreshInterval(value?: string): number | null {
 }
 
 export { Refresher, refresh, refreshInterval, refreshRepositories }
-export type {
-  CollectReport,
-  RefreshActivity,
-  RefreshReport,
-  RefreshSources,
-  RefreshStatus,
-  Trigger,
-}
+export type { RefreshActivity, RefreshReport, RefreshStatus }

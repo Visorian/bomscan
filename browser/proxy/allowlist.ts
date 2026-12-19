@@ -39,4 +39,4 @@ function allows(host: string, port: number): boolean {
   return port === PORT && (HOSTS.has(host) || ARTIFACT_STORAGE.test(host))
 }
 
-export { ARTIFACT_STORAGE, HOSTS, PORT, allows }
+export { allows }

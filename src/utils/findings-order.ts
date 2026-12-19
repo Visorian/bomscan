@@ -5,7 +5,7 @@
  * image" unknown, and even a read one can't prove absence: bundles can lose package identities.
  */
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
-import { compareVersions, firstFix, fixedIn } from '../../shared/fixed-versions.ts'
+import { compareVersions, firstFix } from '../../shared/fixed-versions.ts'
 import type { FixedIn, FixFields, RangeFields } from '../../shared/fixed-versions.ts'
 import type { Severity } from '../../shared/osv-findings.ts'
 import { isRelease } from './releases.ts'
@@ -42,12 +42,6 @@ function releasedFix(finding: FixFields & RangeFields): ReleasedFix {
   return fix.state === 'available' && !isRelease(fix.version, finding.ecosystem)
     ? { state: 'unreleased', version: fix.version }
     : fix
-}
-
-/** The fixed version, when one is known to follow the affected one. */
-function fixVersion(finding: FixFields): string | null {
-  const fix = fixedIn(finding)
-  return fix.state === 'available' ? fix.version : null
 }
 
 function plural(count: number, one: string, many = `${one}s`): string {
@@ -138,16 +132,6 @@ function orderFindings(
   )
 }
 
-export {
-  computedServices,
-  exposure,
-  fixVersion,
-  orderFindings,
-  plural,
-  releasedFix,
-  services,
-  severityRank,
-  tierRank,
-}
+export { computedServices, exposure, orderFindings, plural, releasedFix, severityRank, tierRank }
 export { severities } from '../../shared/findings-model.ts'
-export type { Exposure, Observation, ReleasedFix, Tier }
+export type { Exposure, ReleasedFix, Tier }

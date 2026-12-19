@@ -432,7 +432,6 @@ function consistencyReasons(
 
 export {
   consistencyReasons,
-  hasControl,
   plainText,
   ContractError,
   noEvidence,
@@ -441,17 +440,6 @@ export {
   parseScannerResults,
   parseScope,
   parseServices,
-  repositoryPath,
   versionKey,
 }
-export type {
-  Bundle,
-  BundleImage,
-  Evidence,
-  EvidenceEntry,
-  Reason,
-  ReasonCode,
-  ScannerImage,
-  ScannerResults,
-  SourceLocation,
-}
+export type { Bundle, Evidence, EvidenceEntry, Reason, ScannerResults, SourceLocation }

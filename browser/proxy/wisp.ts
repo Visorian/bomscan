@@ -319,4 +319,3 @@ function serveWisp(options: WispOptions): WispServer {
 }
 
 export { BUFFER_PACKETS, serveWisp }
-export type { WispOptions, WispServer }

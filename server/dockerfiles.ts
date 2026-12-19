@@ -93,5 +93,5 @@ async function repositoryDockerfiles(
   )
 }
 
-export { dockerfileServices, isDockerfile, repositoryDockerfiles, saveDockerfiles }
+export { dockerfileServices, repositoryDockerfiles, saveDockerfiles }
 export type { Dockerfile }

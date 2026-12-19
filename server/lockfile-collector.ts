@@ -8,7 +8,6 @@ import { posix } from 'node:path'
 import type { Database } from '@tursodatabase/database'
 
 import { array, boolean, fields, number, string } from '../shared/json.ts'
-import type { RepositorySelection } from '../shared/settings-model.ts'
 import { isWorkflow } from './audit-ignores.ts'
 import { workspaceScopes, lockLayout } from './bun-lock.ts'
 import type { Scope } from './bun-lock.ts'
@@ -44,7 +43,6 @@ import type { Inventory, LockfilePackage, LockfileSnapshot } from './lockfile-st
 import { OSV_SCANNER, ScanError, scanLockfile } from './osv-scanner.ts'
 import type { OsvScanner, ScannedPackage } from './osv-scanner.ts'
 import { pnpmScopes, pnpmWorkspaces } from './pnpm-lock.ts'
-import { selectedRepositories } from './repository-selection.ts'
 
 // A lockfile or context file larger than this is reported instead of downloaded.
 const MAX_FILE_BYTES = 64 * 1024 * 1024
@@ -595,26 +593,6 @@ function githubFor(connection: GitHubConnection, request: typeof fetch): GitHub 
   return new GitHub({ auth: 'token', personalAccessToken: connection.personalAccessToken }, request)
 }
 
-/** Refreshes the lockfiles of every selected repository the connection can read now. */
-async function refreshSelectedLockfiles(
-  database: Database,
-  scanner: OsvScanner,
-  connection: GitHubConnection,
-  selection: RepositorySelection,
-  request: typeof fetch = fetch,
-): Promise<{ readonly reports: RepositoryReport[]; readonly unavailable: readonly string[] }> {
-  const resolved = await selectedRepositories(connection, selection, request)
-  const github = githubFor(connection, request)
-  try {
-    return {
-      reports: await refreshLockfiles({ database, github, scanner }, resolved.repositories),
-      unavailable: resolved.unavailable,
-    }
-  } finally {
-    github.close()
-  }
-}
-
 /** Use the tree this refresh just checked. A retained blob from an older commit is never proof. */
 async function branchInventory(
   database: Database,
@@ -783,8 +761,7 @@ export {
   recordBuiltCommit,
   refreshAt,
   refreshLockfiles,
-  refreshSelectedLockfiles,
   storedLockfiles,
 }
 export { branchHead, commitHead, downloadBlob, githubFor, treeFiles }
-export type { BuiltLockfile, BuiltReport, Collector, LockfileReport, RepositoryReport }
+export type { BuiltReport, Collector, RepositoryReport }

@@ -388,5 +388,5 @@ function select(input: SelectInput): Selection {
   }
 }
 
-export { canonicalAdvisory, RESULT_LIMIT, select }
-export type { AlertsRead, Counts, Group, Outcome, Selection, SelectInput, VerifiedEntry }
+export { select }
+export type { AlertsRead, Group, Outcome, Selection, VerifiedEntry }

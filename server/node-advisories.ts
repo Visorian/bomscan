@@ -1227,4 +1227,4 @@ export {
   parseSecurityWgIndex,
   SECURITY_WG_URL,
 }
-export type { NodeAdvisory, NodeAdvisoryCacheOptions, NodeAdvisorySource, NodeRuntime }
+export type { NodeAdvisory, NodeAdvisorySource, NodeRuntime }

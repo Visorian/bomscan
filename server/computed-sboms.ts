@@ -600,20 +600,10 @@ export {
   computedImage,
   computeImages,
   covers,
-  enabledDockerfiles,
   executePendingComputed,
   prepareComputed,
   prepareImages,
   refreshImages,
   saveComputedChoice,
 }
-export type {
-  BuildTarget,
-  ComputedChoice,
-  ComputedReport,
-  ComputeRequest,
-  ImagesTarget,
-  PendingComputedBuild,
-  PreparedComputed,
-  PreparedImages,
-}
+export type { ComputedReport, ImagesTarget }

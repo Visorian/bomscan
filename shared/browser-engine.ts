@@ -2,7 +2,7 @@ export const retryKey = 'bomscan-start-network'
 
 export type GuestNetwork = { kind: 'relay'; endpoint: string } | { kind: 'tailscale' }
 
-export interface ExitNode {
+interface ExitNode {
   readonly address: string
   readonly name: string
   readonly offline: boolean

@@ -335,4 +335,4 @@ async function matchFiles(
 }
 
 export { OSV_SCANNER, ScanError, matchFiles, osvScannerRelease, provideOsvScanner, scanLockfile }
-export type { MatchFile, OsvScanner, OsvScannerRelease, ScannedPackage }
+export type { MatchFile, OsvScanner, ScannedPackage }

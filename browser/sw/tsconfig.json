@@ -4,6 +4,7 @@
     "target": "ES2024",
     "lib": ["ES2024", "WebWorker"],
     "module": "ESNext",
+    "moduleDetection": "force",
     "moduleResolution": "Bundler",
     "types": [],
     "exactOptionalPropertyTypes": true,

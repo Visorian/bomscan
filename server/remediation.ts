@@ -686,4 +686,3 @@ async function remediationContext(
 }
 
 export { remediationContext, remediationOf }
-export type { RemediationContext, RemediationFinding }

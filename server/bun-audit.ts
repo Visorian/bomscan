@@ -338,14 +338,5 @@ async function auditLockfile(
   }
 }
 
-export { auditLockfile, BUN_MIN_VERSION, parseAdvisories, parsePlan, provideBun, supportsPlan }
-export type {
-  AuditOutput,
-  BunBlocked,
-  BunBlocker,
-  BunFix,
-  BunIncomplete,
-  BunPlan,
-  BunTool,
-  BunUnfixable,
-}
+export { auditLockfile, parseAdvisories, parsePlan, provideBun }
+export type { BunBlocked, BunPlan, BunTool }

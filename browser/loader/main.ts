@@ -253,6 +253,7 @@ async function boot(
   }
 }
 
+/** @public Loaded dynamically by src/composables/relay.ts from the built loader.js bundle. */
 export async function startGuest(
   network: GuestNetwork,
   ui: GuestProgress,

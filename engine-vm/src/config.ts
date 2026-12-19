@@ -293,4 +293,4 @@ async function identities(config: Settings): Promise<Identities> {
 }
 
 export { engineVersion, hashedFile, identities, pins, settings }
-export type { Identities, Pins, Settings }
+export type { Settings }

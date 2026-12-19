@@ -204,4 +204,4 @@ export function useSettingsSession(): SettingsSession {
 }
 
 export { settingsSession }
-export type { GitHubDraft, SettingsSession }
+export type { SettingsSession }

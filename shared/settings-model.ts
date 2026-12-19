@@ -164,7 +164,6 @@ function parseRepositoryCatalog(value: unknown): RepositoryCatalog {
 export { githubUrl, parseRepositoryCatalog, parseSelection, parseSettings, publicRepositoryNames }
 export type {
   GitHubAuth,
-  GitHubSettings,
   OwnerOption,
   RepositoryCatalog,
   RepositoryOption,

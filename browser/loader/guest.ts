@@ -298,4 +298,3 @@ export {
   startServer,
   waitForServer,
 }
-export type { GuestPins, Log }

@@ -299,4 +299,4 @@ async function engineJob(args: readonly string[], hasSyft = false): Promise<Job>
 }
 
 export { engineJob, GUEST, UsageError }
-export type { ContextMount, Job, Output, StagedOutput }
+export type { Job, StagedOutput }

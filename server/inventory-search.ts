@@ -119,5 +119,4 @@ async function searchInventories(
 }
 
 export { searchInventories }
-export { parseQuery, RANGE_ECOSYSTEMS, SearchError } from './inventory-query.ts'
-export type { SearchHit, SearchQuery, SearchResult } from './inventory-query.ts'
+export type { SearchResult } from './inventory-query.ts'

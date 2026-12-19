@@ -509,4 +509,4 @@ export {
   storedComponents,
   storedSbom,
 }
-export type { ArtifactOutcome, ImageCounts, ImageInventoryState, ImageTarget }
+export type { ArtifactOutcome, ImageCounts, ImageInventoryState }

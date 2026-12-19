@@ -265,4 +265,4 @@ class GitHub {
 export { CONCURRENT_REQUESTS, GitHub }
 export { githubAppToken } from './github-grants.ts'
 export { GitHubError } from './github-error.ts'
-export type { GitHubAppCredentials, GitHubConfig, Page, PublicToken }
+export type { GitHubAppCredentials, Page, PublicToken }

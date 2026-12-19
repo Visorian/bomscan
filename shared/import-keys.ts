@@ -20,4 +20,4 @@ function importTargetName(repository: string): string {
   return isImportStorageKey(repository) ? repository.slice(IMPORT_KEY_PREFIX.length) : repository
 }
 
-export { IMPORT_KEY_PREFIX, importStorageKey, importTargetName, isImportStorageKey }
+export { importStorageKey, importTargetName, isImportStorageKey }
