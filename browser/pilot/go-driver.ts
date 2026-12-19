@@ -2,6 +2,7 @@ import { fields, parse, string } from '../../shared/json.ts'
 import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
 import { readOrigin } from './go-origin.ts'
+import { packageFlags } from './go-sdk.ts'
 import type { GoBuildSettings } from './go-sdk.ts'
 import { runTool } from './go-tool.ts'
 import { mainPackage } from './target.ts'
@@ -31,8 +32,9 @@ export async function goTrace(
   entry: string,
   requireSingle: boolean,
   log: (message: string) => void,
-  { directory, revision, list: metadata }: GoBuildSettings,
+  { directory, revision, selection, scanOnly }: GoBuildSettings,
 ): Promise<string> {
+  const metadata = scanOnly === true ? selection : undefined
   log('Loading Go and the standard library')
   const [module] = await Promise.all([
     WebAssembly.compileStreaming(fetch(`${directory}go.wasm`)),
@@ -73,7 +75,8 @@ export async function goTrace(
     },
     process: { ...process, cwd: () => '/s' },
   })
-  const vendor = files.has('/s/vendor/modules.txt')
+  const flags = packageFlags(selection ?? [], files.has('/s/vendor/modules.txt'))
+  const vendor = flags.includes('-mod=vendor')
   const env = {
     ...(revision
       ? {
@@ -94,7 +97,6 @@ export async function goTrace(
     GOVCS: '*:off',
     GOTELEMETRY: 'off',
   }
-  const mode = vendor ? '-mod=vendor' : '-mod=readonly'
   const argv = [
     'go',
     'build',
@@ -105,7 +107,7 @@ export async function goTrace(
     '-trimpath',
     '-gcflags=all=-N -l -dwarf=false',
     '-ldflags=-s -w -buildid=',
-    mode,
+    ...flags,
     '--',
   ]
   try {
@@ -126,7 +128,7 @@ export async function goTrace(
         '-e',
         '-find',
         '-buildvcs=false',
-        mode,
+        ...flags,
         '-f',
         '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}',
         '.',
