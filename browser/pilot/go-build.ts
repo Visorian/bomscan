@@ -3,7 +3,7 @@ export interface Job {
   readonly id: string
   readonly pkg: string
   readonly files: string[]
-  readonly args: [cwd: string, argv: string[]][]
+  readonly args: [cwd: string, argv: string[], env?: { GOROOT: '' }][]
   readonly inject: Record<string, string>
 }
 

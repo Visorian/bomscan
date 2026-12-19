@@ -97,6 +97,7 @@ func main() { println(message,lib.Value) }
     const link = jobs.at(-1)
     assert.equal(link?.pkg, 'link')
     assert.ok(link.files.includes(main.id))
+    assert.deepEqual(link.args.at(-1)?.[2], { GOROOT: '' })
     assert.ok(!JSON.stringify(jobs).includes('$WORK'))
   } finally {
     rmSync(temp, { recursive: true, force: true })
