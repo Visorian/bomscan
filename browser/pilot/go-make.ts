@@ -31,9 +31,9 @@ const linkReference = / (?:\$\(LDFLAGS\)|\$\{LDFLAGS\})(?= |$)/u
 const separateTags = / -tags "((?:\$\(\w+\) ?)+)"(?= |$)/u
 const tagGroup = /^\w+(?: +\w+)*$/u
 const inlineLink = / --?ldflags[= ]"([^"]+)"(?= |$)/u
+const reference = /\$\((\w+)\)|\$\{(\w+)\}/u
 const bareVariable = /^\$(?:\((\w+)\)|\{(\w+)\})$/u
 const lineContinuation = /\\\r?\n[ \t]*/gu
-const inlineComment = /\s*#.*$/u
 const rootOutput = / -o [\w./-]+$/u
 const defaultArgs = /(?: -v)?(?: \$\(BUILDTAGS\))?(?: \$\(BUILD_ARGS\))?$/u
 
@@ -91,7 +91,8 @@ function recipe(
     } else if (text === 'endif') {
       depth--
     }
-    const header = text.replace(inlineComment, '')
+    const comment = text.indexOf('#')
+    const header = comment === -1 ? text : text.slice(0, comment).trimEnd()
     const colon = header.indexOf(':')
     active = colon > 0 && header.slice(0, colon).trim().split(words).includes(target)
     if (active) {
@@ -167,8 +168,7 @@ export function makeGoBuild(
   const lines = source.replaceAll(lineContinuation, ' ').split('\n')
   let validatedLink = false
   const values = new Map<string, string>()
-  const pending = new Map<string, string>()
-  const seen = new Set<string>()
+  const references = new Map<string, string>()
   const exported = new Set<string>()
   let depth = 0
   for (const line of lines) {
@@ -190,54 +190,43 @@ export function makeGoBuild(
       const value = linuxValue(trimmed)
       if (key === 'LDFLAGS') {
         validatedLink =
-          !seen.has(key) &&
+          !values.has(key) &&
           depth === 0 &&
           (operator === '=' || operator === ':=') &&
           linkerOnly(linkAssignment.exec(trimmed)?.[1] ?? '')
       }
       const literal = depth === 0 && (operator === '?=' || operator === ':=' || operator === '=')
-      if (literal && !seen.has(key)) {
-        pending.set(key, value)
+      // Only expand a reference to a literal. Recursive expansion and
+      // immediate assignments with references need Make's evaluation rules.
+      if (literal && !values.has(key)) {
+        if (reference.test(value) && operator !== ':=') {
+          references.set(key, value)
+        }
+        values.set(
+          key,
+          value === '' || path.test(value) || tags.test(value) || tagGroup.test(value)
+            ? value
+            : '$',
+        )
       } else {
-        pending.delete(key)
+        references.delete(key)
         values.set(key, '$')
       }
-      seen.add(key)
       if (prefix !== undefined && (key.startsWith('GO') || key.startsWith('CGO_'))) {
         exported.add(key)
       }
     }
   }
-  for (let pass = 0; pass < 4 && pending.size > 0; pass++) {
-    let progress = false
-    for (const [key, rawValue] of pending) {
-      if (rawValue === '') {
-        values.set(key, '')
-        pending.delete(key)
-        progress = true
-        continue
-      }
-      const refs = [...rawValue.matchAll(variable)].map((match) => match[1] ?? match[2] ?? '')
-      if (refs.some((varName) => pending.has(varName))) {
-        continue
-      }
-      const resolved = rawValue.replaceAll(
-        variable,
-        (_, ref: string | undefined, brace: string | undefined) =>
-          values.get(ref ?? brace ?? '') ?? '$',
-      )
-      if (path.test(resolved) || tags.test(resolved) || tagGroup.test(resolved)) {
-        values.set(key, resolved)
-        pending.delete(key)
-        progress = true
-      }
+  for (const [key, raw] of references) {
+    const match = reference.exec(raw)
+    const ref = match?.[1] ?? match?.[2] ?? ''
+    if (!match || references.has(ref)) {
+      continue
     }
-    if (!progress) {
-      break
+    const value = raw.replace(match[0], values.get(ref) ?? '$')
+    if (path.test(value) || tags.test(value) || tagGroup.test(value)) {
+      values.set(key, value)
     }
-  }
-  for (const key of pending.keys()) {
-    values.set(key, '$')
   }
   for (const key of exported) {
     if (!environment.has(key) || environment.get(key) !== values.get(key)) {

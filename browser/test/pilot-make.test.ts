@@ -204,6 +204,8 @@ test('resolves multiline recipes, rule comments, nested literal vars and space-s
     `${multilineMakefile}GO_FLAGS += -tags=enterprise\n`,
     `${multilineMakefile}NAME := other\n`,
     multilineMakefile.replace('GO_FLAGS ?=', 'GO_FLAGS ?= -race'),
+    multilineMakefile.replace('GO_TAGS\t?= netgo', 'GO_TAGS := $(LATER)\nLATER := netgo'),
+    multilineMakefile.replace('GO_TAGS\t?= netgo', 'GO_TAGS = $(A)\nA = $(B)$(B)\nB = netgo'),
     multilineMakefile.replace('-w -s', '-w -race'),
     multilineMakefile.replace('-ldflags "-w -s', '-ldflags "$(UNVERIFIED)'),
   ]) {
