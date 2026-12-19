@@ -45,15 +45,7 @@ func scanExecutable(rawName string, data []byte) ([]byte, error) {
 	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
 		files[parent] = &artifactFile{kind: tar.TypeDir, mode: 0o755}
 	}
-	names := make([]string, 0, len(files))
-	for entry := range files {
-		names = append(names, walkKey(entry))
-	}
-	slices.Sort(names)
-	for i, key := range names {
-		names[i] = strings.ReplaceAll(key, "\x00", "/")
-	}
-	return scanIndexedArtifact(&artifact{names: names, files: files}, nil)
+	return scanIndexedArtifact(indexArtifact(files), nil)
 }
 
 func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error) {
@@ -69,7 +61,7 @@ func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error)
 		binary.xattrs = map[string]string{"security.capability": value}
 	}
 	digest := sha256.New()
-	if err := files.writeTar(digest, false); err != nil {
+	if err := files.writeTar(digest); err != nil {
 		return nil, err
 	}
 
@@ -89,12 +81,7 @@ func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error)
 
 	// ScanLayerDir reads each hardlink as a regular file. Its path may be
 	// the only one that identifies a package database or executable.
-	reader, writer := io.Pipe()
-	defer reader.Close()
-	go func() {
-		writer.CloseWithError(files.writeTar(writer, true))
-	}()
-	layer, err := catalog.ScanLayerTar(context.Background(), reader)
+	layer, err := catalog.ScanLayerEntries(context.Background(), &artifactReader{artifact: files})
 	if err != nil {
 		return nil, err
 	}
@@ -201,6 +188,10 @@ func readArtifact(data []byte, keepOwners bool) (*artifact, error) {
 		files[name] = file
 	}
 
+	return indexArtifact(files), nil
+}
+
+func indexArtifact(files map[string]*artifactFile) *artifact {
 	names := make([]string, 0, len(files))
 	for name := range files {
 		names = append(names, walkKey(name))
@@ -209,22 +200,46 @@ func readArtifact(data []byte, keepOwners bool) (*artifact, error) {
 	for i, key := range names {
 		names[i] = strings.ReplaceAll(key, "\x00", "/")
 	}
-	return &artifact{names, files}, nil
+	return &artifact{names, files}
+}
+
+func (file *artifactFile) header(name string) *tar.Header {
+	return &tar.Header{
+		Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode,
+		Uid: file.uid, Gid: file.gid, Xattrs: file.xattrs, ModTime: time.Unix(0, 0).UTC(),
+		Size: int64(len(file.content)),
+	}
+}
+
+// Each hardlink points to the same indexed file. Expose its bytes again at
+// each path, as the native directory scanner does.
+type artifactReader struct {
+	*artifact
+	bytes.Reader
+	next int
+}
+
+func (r *artifactReader) Next() (*tar.Header, error) {
+	if r.next == len(r.names) {
+		return nil, io.EOF
+	}
+	name := r.names[r.next]
+	r.next++
+	file := r.files[name]
+	r.Reset(file.content)
+	return file.header(name), nil
 }
 
 // Match rootfs.Digest, including numeric ownership, special mode
 // bits and the first path of each hardlink group in directory walk order.
-func (a *artifact) writeTar(out io.Writer, expandLinks bool) error {
+func (a *artifact) writeTar(out io.Writer) error {
 	w := tar.NewWriter(out)
 	first := make(map[*artifactFile]string)
 	for _, name := range a.names {
 		file := a.files[name]
-		h := tar.Header{
-			Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode,
-			Uid: file.uid, Gid: file.gid, Xattrs: file.xattrs, ModTime: time.Unix(0, 0).UTC(),
-		}
+		h := file.header(name)
 		content := file.content
-		if file.kind == tar.TypeReg && !expandLinks {
+		if file.kind == tar.TypeReg {
 			if target := first[file]; target != "" {
 				h.Typeflag, h.Linkname, content = tar.TypeLink, target, nil
 			} else {
@@ -232,7 +247,7 @@ func (a *artifact) writeTar(out io.Writer, expandLinks bool) error {
 			}
 		}
 		h.Size = int64(len(content))
-		if err := w.WriteHeader(&h); err != nil {
+		if err := w.WriteHeader(h); err != nil {
 			return err
 		}
 		if _, err := w.Write(content); err != nil {

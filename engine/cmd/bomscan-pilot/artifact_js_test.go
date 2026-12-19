@@ -3,10 +3,10 @@ package main
 import (
 	"archive/tar"
 	"bytes"
-	"debug/elf"
-	"encoding/binary"
 	"encoding/json"
 	"testing"
+
+	"github.com/Visorian/bomscan/engine/internal/shim"
 )
 
 func TestLaterCopyTakesPriorityWithoutChangingFilesystemDigest(t *testing.T) {
@@ -89,91 +89,29 @@ func TestScanExecutableMatchesTarArtifact(t *testing.T) {
 	}
 }
 
-func makeSyntheticGoELF(goVer, modLine string, totalSize int) []byte {
-	var bi bytes.Buffer
-	bi.WriteString("\xff Go buildinf:")
-	bi.Write([]byte{8, 2})     // ptrSize=8, flags=2 (inline string)
-	bi.Write(make([]byte, 16)) // reserved 16 bytes before inline varints (32-byte header total)
-	writeVarStr := func(s string) {
-		var tmp [binary.MaxVarintLen64]byte
-		n := binary.PutUvarint(tmp[:], uint64(len(s)))
-		bi.Write(tmp[:n])
-		bi.WriteString(s)
+func TestRuntimeScanMultipleExecutables(t *testing.T) {
+	executable := func(name, version, sdk, shared string) []byte {
+		t.Helper()
+		listing := []byte(`{"Name":"lib","Module":{"Path":"example.org/shared","Version":"` + shared + `"}}
+{"Name":"main","ImportPath":"example.org/` + name + `","Module":{"Path":"example.org/` + name + `","Main":true}}`)
+		data, err := shim.GoBuildELF(shim.GoBuild{
+			Args: []string{"build", "-o", name, "."}, RunID: shim.RunID(0, 0), WorkDir: "/src",
+			GoVersion: sdk, GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0", MainVersion: version,
+		}, listing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
 	}
-	writeVarStr(goVer)
-	const (
-		modStart = "\x30\x77\xaf\x0c\x92\x74\x08\x02\x41\xe1\xc1\x07\xe6\xd6\x18\xe6"
-		modEnd   = "\xf9\x32\x43\x31\x86\x18\x20\x72\x00\x82\x42\x10\x41\x16\xd8\xf2"
-	)
-	writeVarStr(modStart + modLine + modEnd)
-
-	shstr := []byte("\x00.go.buildinfo\x00.shstrtab\x00")
-	phOff := uint64(64)
-	biOff := uint64(128) // 16-byte aligned inside PT_LOAD
-	biData := bi.Bytes()
-	shstrOff := uint64(totalSize - len(shstr) - 3*64)
-	shOff := uint64(totalSize - 3*64)
-
-	out := make([]byte, totalSize)
-	copy(out[0:4], elf.ELFMAG)
-	out[elf.EI_CLASS] = byte(elf.ELFCLASS64)
-	out[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
-	out[elf.EI_VERSION] = byte(elf.EV_CURRENT)
-	binary.LittleEndian.PutUint16(out[16:18], uint16(elf.ET_EXEC))
-	binary.LittleEndian.PutUint16(out[18:20], uint16(elf.EM_X86_64))
-	binary.LittleEndian.PutUint32(out[20:24], uint32(elf.EV_CURRENT))
-	binary.LittleEndian.PutUint64(out[32:40], phOff)
-	binary.LittleEndian.PutUint64(out[40:48], shOff)
-	binary.LittleEndian.PutUint16(out[52:54], 64)
-	binary.LittleEndian.PutUint16(out[54:56], 56) // phentsize
-	binary.LittleEndian.PutUint16(out[56:58], 1)  // phnum
-	binary.LittleEndian.PutUint16(out[58:60], 64)
-	binary.LittleEndian.PutUint16(out[60:62], 3)
-	binary.LittleEndian.PutUint16(out[62:64], 2)
-
-	// PT_LOAD covering [0, totalSize) at vaddr 0x400000
-	binary.LittleEndian.PutUint32(out[phOff:phOff+4], uint32(elf.PT_LOAD))
-	binary.LittleEndian.PutUint32(out[phOff+4:phOff+8], uint32(elf.PF_R|elf.PF_W))
-	binary.LittleEndian.PutUint64(out[phOff+8:phOff+16], 0)
-	binary.LittleEndian.PutUint64(out[phOff+16:phOff+24], 0x400000)
-	binary.LittleEndian.PutUint64(out[phOff+24:phOff+32], 0x400000)
-	binary.LittleEndian.PutUint64(out[phOff+32:phOff+40], uint64(totalSize))
-	binary.LittleEndian.PutUint64(out[phOff+40:phOff+48], uint64(totalSize))
-	binary.LittleEndian.PutUint64(out[phOff+48:phOff+56], 0x1000)
-
-	copy(out[biOff:], biData)
-	copy(out[shstrOff:], shstr)
-
-	writeShdr := func(idx int, nameOff uint32, typ elf.SectionType, off, size uint64) {
-		base := int(shOff) + idx*64
-		binary.LittleEndian.PutUint32(out[base:base+4], nameOff)
-		binary.LittleEndian.PutUint32(out[base+4:base+8], uint32(typ))
-		binary.LittleEndian.PutUint64(out[base+16:base+24], 0x400000+off)
-		binary.LittleEndian.PutUint64(out[base+24:base+32], off)
-		binary.LittleEndian.PutUint64(out[base+32:base+40], size)
-	}
-	writeShdr(0, 0, elf.SHT_NULL, 0, 0)
-	writeShdr(1, 1, elf.SHT_PROGBITS, biOff, uint64(len(biData)))
-	writeShdr(2, 15, elf.SHT_STRTAB, shstrOff, uint64(len(shstr)))
-	return out
-}
-
-func TestRuntimeScanMultipleExecutablesAndStreamingLargeELF(t *testing.T) {
-	// 18 MiB exceeds the 16 MiB in-memory ELF threshold on js/wasm, exercising streaming ELF inspection.
-	smallELF := makeSyntheticGoELF(
-		"go1.27.5",
-		"path\texample.org/app\nmod\texample.org/app\tv1.0.0\t\ndep\texample.org/shared\tv1.0.0\th1:abc=\ndep\texample.org/only-app\tv0.1.0\th1:def=\n",
-		4096,
-	)
-	largeELF := makeSyntheticGoELF(
-		"go1.26.6",
-		"path\texample.org/helper\nmod\texample.org/helper\tv2.0.0\t\ndep\texample.org/shared\tv1.0.0\th1:abc=\ndep\texample.org/shared\tv2.0.0\th1:ghi=\ndep\texample.org/only-helper\tv1.2.0\th1:jkl=\n",
-		18<<20,
-	)
+	smallELF := executable("app", "v1.0.0", "go1.27.5", "v1.0.0")
+	// The cataloger used to reject files above 160 MiB in browser builds.
+	largeELF := make([]byte, 161<<20)
+	copy(largeELF, executable("helper", "v2.0.0", "go1.26.6", "v2.0.0"))
 	apkDB := "P:ca-certificates\nV:20261020-r0\nA:x86_64\nL:MPL-2.0\n\n"
 	osRelease := "ID=alpine\nVERSION_ID=3.25.0\nPRETTY_NAME=\"Alpine Linux v3.25\"\n"
 
 	var buf bytes.Buffer
+	buf.Grow(len(largeELF) + 1<<20)
 	w := tar.NewWriter(&buf)
 	add := func(name string, mode int64, body []byte) {
 		t.Helper()
@@ -216,8 +154,6 @@ func TestRuntimeScanMultipleExecutablesAndStreamingLargeELF(t *testing.T) {
 		"stdlib@go1.26.6",
 		"example.org/app@v1.0.0",
 		"example.org/helper@v2.0.0",
-		"example.org/only-app@v0.1.0",
-		"example.org/only-helper@v1.2.0",
 		"example.org/shared@v1.0.0",
 		"example.org/shared@v2.0.0",
 	} {
