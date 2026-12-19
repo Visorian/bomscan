@@ -200,6 +200,9 @@ func replacesGoRoot(commands []instructions.Command, dir string) bool {
 				dest = path.Join(work, dest)
 			}
 			if path.Clean(dest) == root {
+				if c.From != "" {
+					return true
+				}
 				for _, raw := range c.SourcePaths {
 					src := path.Clean(raw)
 					if src != "." && (src != path.Base(src) || path.Ext(src) == "" && src != "Makefile") {

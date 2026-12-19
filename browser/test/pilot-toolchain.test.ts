@@ -19,6 +19,8 @@ test('shallow builds use the module major only for implicit Go output', () => {
   const date = '2026-03-09T14:07:01Z'
   const mod = encode('module example.org/app/v4\n')
   assert.equal(checkoutVersion(sha, date, mod, true), 'v4.0.0-20260309140701-abcdabcdabcd')
+  const commented = encode('// Header\nmodule "example.org/tool/v4" // comment\n')
+  assert.equal(checkoutVersion(sha, date, commented, true), 'v4.0.0-20260309140701-abcdabcdabcd')
   assert.equal(checkoutVersion(sha, date, mod, false), 'v0.0.0-20260309140701-abcdabcdabcd')
   assert.throws(() => checkoutVersion(sha, '', mod, true))
 })

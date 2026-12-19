@@ -11,6 +11,15 @@ WORKDIR /src/service
 COPY . .
 `
 
+func serviceRuntime(t *testing.T, dockerfile string) *SourceRuntime {
+	t.Helper()
+	h, err := InspectSourceFiles(strings.NewReader(dockerfile), "", map[string]string{"go.mod": "module example.org/service\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h.Runtime
+}
+
 func TestInventoryImplicitGoOutput(t *testing.T) {
 	const input = inventoryBuilder + `RUN CGO_ENABLED=0 go build -ldflags "-s -w" .
 RUN ./scripts/check.sh
@@ -20,7 +29,7 @@ WORKDIR /state
 RUN set -eux; addgroup -g 1001 app; adduser -u 1001 -G app -D app
 RUN chown -R app:app /state
 ENTRYPOINT ["/usr/bin/service"]`
-	rt := inspectHints(t, input).Runtime
+	rt := serviceRuntime(t, input)
 	want := []string{"build", "-ldflags", "-s -w", "-o", "/src/service/service", "."}
 	if rt == nil || !rt.InventoryOnly || !rt.ImplicitOutput || rt.CheckScript != "scripts/check.sh" || !rt.Context || !slices.Equal(rt.BuildArgs, want) {
 		t.Fatalf("unexpected runtime %+v", rt)
@@ -35,7 +44,7 @@ ENTRYPOINT ["/usr/bin/service"]`
 		{"ENTRYPOINT", "COPY --from=build /vendor /deps\nENTRYPOINT"},
 		{"ENTRYPOINT", "CMD"},
 	} {
-		if got := inspectHints(t, strings.Replace(input, tc.from, tc.to, 1)).Runtime; got != nil {
+		if got := serviceRuntime(t, strings.Replace(input, tc.from, tc.to, 1)); got != nil {
 			t.Errorf("accepted %q: %+v", tc.to, got)
 		}
 	}
@@ -50,11 +59,24 @@ FROM alpine
 WORKDIR /app
 COPY --from=build /app/widget .
 ENTRYPOINT ["/app/widget", "--config", "/app/config.yml"]`
+	sameDir := strings.ReplaceAll(input, "/app/widget", "/app/app")
+	h, err := InspectSourceFiles(strings.NewReader(sameDir), "", map[string]string{"go.mod": "module example.org/other\n"})
+	if err != nil || h.Runtime != nil {
+		t.Errorf("used the directory name in place of module evidence: %+v %v", h, err)
+	}
 	if h := inspectHints(t, input); h.Runtime != nil {
 		t.Fatal("selected a binary without module evidence")
 	}
-	for _, module := range []string{"example.org/widget", "example.org/widget/v10"} {
-		h, err := InspectSourceFiles(strings.NewReader(input), "", map[string]string{"go.mod": "module " + module + "\n"})
+	for _, src := range []string{"go.mod", "."} {
+		prefix := "FROM scratch AS aux\nCOPY other.mod /go.mod\n"
+		overlay := strings.Replace(input, "COPY . /app", "COPY . /app\nCOPY --from=aux "+src+" .", 1)
+		h, err := InspectSourceFiles(strings.NewReader(prefix+overlay), "", map[string]string{"go.mod": "module example.org/widget\n"})
+		if err != nil || h.Runtime != nil {
+			t.Errorf("used checkout module after stage copy of %q: %+v %v", src, h, err)
+		}
+	}
+	for _, module := range []string{"module example.org/widget", "module example.org/widget/v10", "// Header\nmodule \"example.org/widget/v2\" // module comment"} {
+		h, err := InspectSourceFiles(strings.NewReader(input), "", map[string]string{"go.mod": module + "\n"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,14 +148,14 @@ ENTRYPOINT ["/api"]`
 }
 
 func TestInventoryContextAndMakeOutput(t *testing.T) {
-	rt := inspectHints(t, inventoryBuilder+`RUN CGO_ENABLED=0 GOOS=linux go build
+	rt := serviceRuntime(t, inventoryBuilder+`RUN CGO_ENABLED=0 GOOS=linux go build
 FROM alpine
 RUN apk add --no-cache -U git curl
 WORKDIR /opt/service/
 COPY --from=build /src/service ./
 COPY --from=build /src/service/service /bin/
 RUN echo "alias cli=service" >> ~/.profile
-ENTRYPOINT ["service"]`).Runtime
+ENTRYPOINT ["service"]`)
 	if rt == nil || !rt.InventoryOnly || rt.CopyContext != "/opt/service" || rt.CopyBinary != "/opt/service/service" || rt.Binary != "/bin/service" || !slices.Equal(rt.Packages, []string{"git", "curl"}) {
 		t.Fatalf("unexpected context %+v", rt)
 	}
@@ -164,7 +186,7 @@ ENTRYPOINT ["/bin/service"]`
 		{"FROM golang:alpine AS build\nRUN apk --no-cache --no-progress add make git", true},
 		{"FROM golang:1-alpine AS build\nRUN apk add --no-cache git && apk del git", false},
 	} {
-		rt := inspectHints(t, tc.stage+rest).Runtime
+		rt := serviceRuntime(t, tc.stage+rest)
 		if rt == nil || rt.Context != tc.want {
 			t.Errorf("%s unexpected %+v", tc.stage, rt)
 		}
