@@ -18,10 +18,12 @@ export function runnerRegistry(
   let total = 0
   let verified = 0
 
-  function account(size: number, bytes: number) {
+  function account(size: number, bytes: number, limit = 64) {
     total += bytes
-    if (size > 64 * mib || total > 512 * mib) {
-      throw new Error('Runner registry inputs exceed 64 MiB per file or 512 MiB total.')
+    if (size > limit * mib || total > 512 * mib) {
+      throw new Error(
+        'Runner registry inputs exceed 80 MiB per manifest, 64 MiB per package or 512 MiB total.',
+      )
     }
   }
 
@@ -42,7 +44,7 @@ export function runnerRegistry(
         new TransformStream<Uint8Array, Uint8Array>({
           transform(chunk, controller) {
             size += chunk.length
-            account(size, chunk.length)
+            account(size, chunk.length, accept === '*/*' ? 64 : 80)
             controller.enqueue(chunk)
           },
         }),
