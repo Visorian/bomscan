@@ -24,6 +24,7 @@ export interface RuntimePlan {
   builderCommand?: number
   workDir?: string
   makeTarget?: string
+  buildArgs?: string[]
   context?: boolean
   binary: string
   capability?: string
@@ -42,6 +43,9 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
     ...(hint.has('builderCommand') ? { builderCommand: number(hint.get('builderCommand')) } : {}),
     ...(hint.has('workDir') ? { workDir: string(hint.get('workDir')) } : {}),
     ...(hint.has('makeTarget') ? { makeTarget: string(hint.get('makeTarget')) } : {}),
+    ...(hint.has('buildArgs')
+      ? { buildArgs: array(hint.get('buildArgs')).map((arg) => string(arg)) }
+      : {}),
     ...(hint.has('context') ? { context: boolean(hint.get('context')) } : {}),
     binary: string(hint.get('binary')),
     ...(hint.has('capability') ? { capability: string(hint.get('capability')) } : {}),

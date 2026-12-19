@@ -77,7 +77,7 @@ func process(operation, name string, data []byte) ([]byte, error) {
 		}
 		return json.Marshal(ignored)
 	case "recipe":
-		hints, err := recipe.InspectSource(bytes.NewReader(data))
+		hints, err := recipe.InspectSourceWithVersion(bytes.NewReader(data), name)
 		if err != nil {
 			return nil, err
 		}
