@@ -26,6 +26,22 @@ test('uses the single Go runtime destination only with the detected target', () 
   assert.equal(targetFor(files, '', staged).runtime, undefined)
 })
 
+const entryPoint = /entry point/u
+
+test('rejects unsupported Distroless targets before compilation unless the user selects an entry', () => {
+  const files = new Map([['go.mod', new Uint8Array()]])
+  const runtime = {
+    base: 'gcr.io/distroless/static-debian42:debug',
+    binary: '/server',
+    upgrade: false,
+    packages: [],
+    links: [],
+  }
+  const recipe = new TextEncoder().encode(JSON.stringify({ runtime }))
+  assert.throws(() => targetFor(files, '', recipe), entryPoint)
+  assert.equal(targetFor(files, '.', recipe).runtime, undefined)
+})
+
 test('the base supplies an Alpine release and repository name, never a download host', () => {
   const main = 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main'
   const community = 'https://cdn.alpinelinux.org/v3.24/community'
