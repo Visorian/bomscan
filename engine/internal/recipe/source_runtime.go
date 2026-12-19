@@ -12,12 +12,13 @@ import (
 // SourceRuntime describes only the final filesystem changes the browser can
 // reproduce around a single executable. No RUN text crosses into the guest.
 type SourceRuntime struct {
-	Prebuilt string       `json:"prebuilt,omitempty"`
-	Base     string       `json:"base"`
-	Binary   string       `json:"binary"`
-	Packages []string     `json:"packages"`
-	Upgrade  bool         `json:"upgrade"`
-	Links    []SourceLink `json:"links"`
+	Prebuilt   string       `json:"prebuilt,omitempty"`
+	Base       string       `json:"base"`
+	Binary     string       `json:"binary"`
+	Capability string       `json:"capability,omitempty"`
+	Packages   []string     `json:"packages"`
+	Upgrade    bool         `json:"upgrade"`
+	Links      []SourceLink `json:"links"`
 }
 
 type SourceLink struct {
@@ -53,7 +54,7 @@ func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
 		case *instructions.CopyCommand:
 			index, ok := recipe.StageIndex(c.From)
 			if rt.Binary != "" || !ok || index >= last || !plainCopy(c) || !runtimePath(c.SourcePaths[0]) ||
-				!producesBinary(stages[index], c.SourcePaths[0], prebuilt) {
+				!rt.producesBinary(stages[index], c.SourcePaths[0], prebuilt) {
 				return nil
 			}
 			rt.Binary = c.DestPath
@@ -94,8 +95,9 @@ func sourceRuntime(stages []instructions.Stage, prebuilt bool) *SourceRuntime {
 	return rt
 }
 
-// Inspect the last writer. Setting file capabilities preserves executable bytes.
-func producesBinary(stage instructions.Stage, file string, prebuilt bool) bool {
+// Inspect the last writer. setcap preserves executable bytes but changes the
+// filesystem fingerprint. Only the last assignment survives.
+func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, prebuilt bool) bool {
 	for i := len(stage.Commands) - 1; i >= 0; i-- {
 		switch c := stage.Commands[i].(type) {
 		case *instructions.CopyCommand:
@@ -108,6 +110,9 @@ func producesBinary(stage instructions.Stage, file string, prebuilt bool) bool {
 			}
 			last := commands[len(commands)-1]
 			if len(commands) == 1 && len(last) == 3 && last[0] == "setcap" && capability.MatchString(last[1]) && last[2] == file {
+				if rt.Capability == "" {
+					rt.Capability = last[1]
+				}
 				continue
 			}
 			_, output, ok := goBuild(last)
