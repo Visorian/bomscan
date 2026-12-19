@@ -116,3 +116,27 @@ ENTRYPOINT ["/usr/bin/app"]`).Runtime
 		t.Fatalf("unexpected make runtime %+v", rt)
 	}
 }
+
+func TestInventoryGitStamping(t *testing.T) {
+	const rest = `
+WORKDIR /src/service
+COPY . .
+RUN CGO_ENABLED=0 go build
+FROM alpine
+COPY --from=build /src/service/service /bin/service
+ENTRYPOINT ["/bin/service"]`
+	for _, tc := range []struct {
+		stage string
+		want  bool
+	}{
+		{"FROM golang:1.26 AS build", true},
+		{"FROM golang:1.26-alpine3.23 AS build", false},
+		{"FROM golang:alpine AS build\nRUN apk --no-cache --no-progress add make git", true},
+		{"FROM golang:1-alpine AS build\nRUN apk add --no-cache git && apk del git", false},
+	} {
+		rt := inspectHints(t, tc.stage+rest).Runtime
+		if rt == nil || rt.Context != tc.want {
+			t.Errorf("%s unexpected %+v", tc.stage, rt)
+		}
+	}
+}
