@@ -341,6 +341,8 @@ export async function buildJS(
         ...aliases,
         '--bundle',
         '--target=es2022',
+        '--loader:.ttf=file',
+        '--loader:.woff2=file',
         '--log-limit=0',
         '--color=false',
         '--sourcemap',
