@@ -1,5 +1,7 @@
 import { fields, optional, parse, string } from '../../shared/json.ts'
 import { compareVersions, parseRange } from '../../shared/version-range.ts'
+import { pnpmLockMainText } from './pnpm-lock.ts'
+import { parseYarnLock } from './yarn-lock.ts'
 
 export type Manifest = ReadonlyMap<string, unknown>
 type Files = ReadonlyMap<string, Uint8Array>
@@ -13,6 +15,7 @@ const decoder = new TextDecoder()
 const VERSION = /^\d+\.\d+\.\d+(?:-[\da-z.-]+)?(?:\+[\da-z.-]+)?$/iu
 const PARTIAL = /^(?<parts>\d+(?:\.\d+)?)(?:\.[*x]){0,2}$/iu
 const HASH = /^sha512-(?<hash>[a-zA-Z0-9+/]{86}==)$/u
+const YARN_V1 = /#\s*yarn lockfile v1\b/u
 export const PACKAGE = /^(?:@[a-z\d][a-z\d._-]*\/)?[a-z\d][a-z\d._-]*$/iu
 
 export function packageAt(files: Files, path: string): Manifest {
@@ -62,11 +65,23 @@ export function lockedPackages(files: Files): Registry {
   }
   const yaml = files.get('pnpm-lock.yaml')
   if (yaml) {
-    const text = PNPM_PACKAGES.exec(decoder.decode(yaml))?.groups?.['body'] ?? ''
+    const main = pnpmLockMainText(decoder.decode(yaml))
+    const text = PNPM_PACKAGES.exec(main)?.groups?.['body'] ?? ''
     for (const entry of text.matchAll(PNPM_ENTRY)) {
       const { name, version, sri } = entry.groups ?? {}
       if (name !== undefined && version !== undefined && sri !== undefined) {
         record(name, version, sri)
+      }
+    }
+  }
+  const yarn = files.get('yarn.lock')
+  if (yarn) {
+    const text = decoder.decode(yarn)
+    if (YARN_V1.test(text)) {
+      for (const entry of parseYarnLock(text).entries) {
+        if (entry.version && entry.integrity) {
+          record(entry.name, entry.version, entry.integrity)
+        }
       }
     }
   }

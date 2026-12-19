@@ -14,6 +14,7 @@ import {
 } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import { archives, installBundlePackages, setup } from './project-script.ts'
+import { compileVueSfc } from './vue-sfc.ts'
 
 export const compiler = {
   url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
@@ -31,6 +32,8 @@ const ROUTE =
   /^(?:src\/)?(?:pages\/.+|app\/(?:.*\/)?(?:page|route|layout|default|error|loading|not-found|global-error|template|sitemap|robots|manifest|icon|opengraph-image|twitter-image))\.[cm]?[jt]sx?$/u
 const TEST = /(?:^|\/)(?:__tests__|tests?|fixtures)\/|\.(?:spec|test)\.[^.]+$/u
 const CJS = /\.c[jt]s$/u
+const ESM_SYNTAX =
+  /(?:^|\n)[ \t]*(?:import\s+(?:[\w*{'"(]|\n)|export\s+(?:default|const|let|var|function|async|class|\*|\{))|\bimport\.meta\b/u
 const WORKSPACE = /^(?<dir>(?:apps|packages)\/[^/]+\/)package\.json$/u
 const ENTRY_NAMES = [
   'src/index',
@@ -196,7 +199,10 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
       throw new Error(`Missing or invalid JavaScript entry: ${file}`)
     }
     const { manifest } = manifestAt(file, manifests)
-    const cjs = CJS.test(file) || (file.endsWith('.js') && manifest.get('type') !== 'module')
+    const raw = files.get(file)
+    const esm = raw !== undefined && ESM_SYNTAX.test(new TextDecoder().decode(raw))
+    const cjs =
+      CJS.test(file) || (file.endsWith('.js') && manifest.get('type') !== 'module' && !esm)
     const format = cjs ? 'cjs' : 'esm'
     const list = groups.get(format) ?? []
     list.push(`./${file}`)
@@ -206,7 +212,10 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
   return { entries, routes, aliases, groups, manifests, browser }
 }
 
-function sourceBytes(data: Uint8Array, bundle?: BrowserBundle) {
+function sourceBytes(path: string, data: Uint8Array, bundle?: BrowserBundle) {
+  if (path.endsWith('.vue')) {
+    return new TextEncoder().encode(compileVueSfc(new TextDecoder().decode(data)))
+  }
   if (!bundle || bundle.replacements.size === 0) {
     return data
   }
@@ -317,7 +326,7 @@ export async function buildJS(
   }
   const src = new MemoryFs()
   for (const [path, data] of files) {
-    src.writeFile(path, sourceBytes(data, browser.get(path)))
+    src.writeFile(path, sourceBytes(path, data, browser.get(path)))
   }
   const inputs = includeLocked ? await archives(files, log) : undefined
   const binary = await download(compiler)
@@ -341,8 +350,25 @@ export async function buildJS(
         ...aliases,
         '--bundle',
         '--target=es2022',
+        '--external:virtual:*',
+        '--loader:.vue=ts',
         '--loader:.ttf=file',
+        '--loader:.woff=file',
         '--loader:.woff2=file',
+        '--loader:.otf=file',
+        '--loader:.eot=file',
+        '--loader:.svg=file',
+        '--loader:.png=file',
+        '--loader:.jpg=file',
+        '--loader:.jpeg=file',
+        '--loader:.gif=file',
+        '--loader:.webp=file',
+        '--loader:.ico=file',
+        '--loader:.scss=empty',
+        '--loader:.sass=empty',
+        '--loader:.less=empty',
+        '--loader:.yml=text',
+        '--loader:.yaml=text',
         '--log-limit=0',
         '--color=false',
         '--sourcemap',

@@ -135,6 +135,36 @@ snapshots:
   await assert.rejects(resolvePackage(lock, '@demo/lib', '^4.0.0'), incompatible)
 })
 
+test('reads project packages from the second document of a multi-document pnpm lockfile', async () => {
+  const lock = lockedPackages(
+    files({
+      'pnpm-lock.yaml': `---
+lockfileVersion: '9.0'
+importers:
+  .:
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.30.1
+        version: 12.30.1
+packages:
+  '@pnpm/exe.linux-x64@12.30.1':
+    resolution: {integrity: sha512-other}
+---
+lockfileVersion: '9.0'
+packages:
+  'vue@3.5.47':
+    resolution: {integrity: sha512-${hash}}
+snapshots:
+  'vue@3.5.47': {}
+`,
+    }),
+  )
+  assert.equal(lock.has('@pnpm/exe.linux-x64'), false)
+  const pin = await resolvePackage(lock, 'vue', '^3.5.0')
+  assert.equal(pin.version, '3.5.47')
+  assert.equal(pin.sha512, hash)
+})
+
 const missingDigest = /Missing SHA-512/u
 test('ignores arbitrary npm resolved URLs and rejects an unverifiable pinned package', async () => {
   const lock = lockedPackages(
