@@ -44,8 +44,8 @@
         </label>
         <p class="hint">
           Automatic prioritizes the runtime SBOM. It can skip compilation when Go build information
-          or a separate pnpm install is available. Check the coverage below each result. Running the
-          project's own scripts can take over an hour.
+          or a separate production install is available. Check the coverage below each result.
+          Running the project's own scripts can take over an hour.
         </p>
         <details>
           <summary>Build options</summary>
@@ -91,12 +91,13 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
         </p>
         <p>
           The offline guest runs project scripts with Bun. For pnpm workspaces it fetches the
-          declared pnpm version on demand. If a script requests a public file, this tab asks you
-          before downloading each new URL. Set an entry point to skip scripts. Go builds target
-          Linux amd64 with cgo disabled. A buildinfo ELF contains dependency metadata and cannot run
-          on its own. JavaScript and TypeScript builds return a tar of generated files. The archive
-          includes hidden paths and bundled dependencies only in new outputs the final Dockerfile
-          stage copies from the build. It preserves relative links within those outputs.
+          declared pnpm version on demand. If a script or Dockerfile requests a public file, this
+          tab asks you before downloading each new URL. Set an entry point to skip scripts. Go
+          builds target Linux amd64 with cgo disabled. A buildinfo ELF contains dependency metadata
+          and cannot run on its own. JavaScript and TypeScript builds return a tar of generated
+          files. The archive includes hidden paths and bundled dependencies only in new outputs the
+          final Dockerfile stage copies from the build. It preserves relative links within those
+          outputs.
         </p>
         <p>
           For supported Node Alpine runners, Automatic scans installed package manifests and
@@ -121,8 +122,8 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
     <dialog aria-labelledby="file-title" aria-describedby="file-detail file-url">
       <h2 id="file-title">Download this build file?</h2>
       <p id="file-detail">
-        A project script requested this URL. Check the full address before sharing it with the
-        server. This tab sends no cookies or credentials. Approval lasts for this build only.
+        The project requested this URL. Check the full address before sharing it with the server.
+        This tab sends no cookies or credentials. Approval lasts for this build only.
       </p>
       <code id="file-url" dir="ltr" tabindex="0"></code>
       <form method="dialog">

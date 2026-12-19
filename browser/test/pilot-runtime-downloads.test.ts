@@ -7,14 +7,14 @@ import {
   validateRuntimeDownloadURL,
 } from '../pilot/runtime-downloads.ts'
 
-const badUrl = /public HTTPS runtime download URL/u
+const badUrl = /public HTTPS file URL/u
 const badPath = /Invalid runtime download destination/u
-const deniedErr = /Runtime file download denied/u
+const deniedErr = /Build file download denied/u
 const dupErr = /Duplicate runtime download destination/u
 const limitErr = /exceed 192 MiB/u
 const countErr = /limited to 16 files/u
 
-test('validates public HTTPS runtime download URLs and absolute destination paths', () => {
+test('validates public HTTPS file URLs and absolute destination paths', () => {
   assert.equal(
     validateRuntimeDownloadURL('https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl'),
     'https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl',
@@ -44,7 +44,7 @@ test('validates public HTTPS runtime download URLs and absolute destination path
   }
 })
 
-test('requests explicit user approval per URL, enforces bounds, and returns verified bytes', async () => {
+test('requests explicit user approval per URL, enforces bounds, and logs the digest', async () => {
   const approved: string[] = []
   const logs: string[] = []
   const payload = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0])
@@ -55,6 +55,7 @@ test('requests explicit user approval per URL, enforces bounds, and returns veri
         path: '/usr/local/bin/kubectl',
         executable: true,
       },
+      { url: 'https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl', path: '/bin/tool' },
     ],
     async (url) => {
       approved.push(url)
@@ -67,6 +68,7 @@ test('requests explicit user approval per URL, enforces bounds, and returns veri
   )
   assert.deepEqual(approved, ['https://dl.k8s.io/release/v1.37.0/bin/linux/amd64/kubectl'])
   assert.deepEqual(files.get('/usr/local/bin/kubectl'), payload)
+  assert.equal(files.get('/bin/tool'), files.get('/usr/local/bin/kubectl'))
   assert.ok(logs.some((line) => line.includes('sha256:')))
 
   // Denying approval stops before making any HTTP fetch.
@@ -89,7 +91,7 @@ test('requests explicit user approval per URL, enforces bounds, and returns veri
       ],
       async () => true,
       () => {},
-      async () => new Response(payload, { status: 200 }),
+      async () => assert.fail('Unexpected download before checking all destinations.'),
     ),
     dupErr,
   )

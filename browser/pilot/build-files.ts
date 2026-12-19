@@ -10,7 +10,7 @@ const limit = 192 * 1024 ** 2
 
 // Only this worker constructs the request. The guest supplies a URL, never
 // request options, headers, an output path or an executable command.
-function publicURL(value: string) {
+export function publicURL(value: string): string {
   const url = URL.parse(value)
   if (
     !url ||
@@ -59,19 +59,19 @@ async function readPublicFile(url: string, init: FileOptions) {
   }
 }
 
-// The command returns a read-only guest path. Concurrent calls share a single
-// decision and file per URL. No approval or response survives the build.
-export function buildFiles(
-  inputs: MemoryFs,
+// Guest scripts and Dockerfile downloads use the same approval, network
+// and size restrictions. Each build owns its decisions and downloaded files.
+export function approvedFiles<T>(
+  save: (name: string, bytes: Uint8Array<ArrayBuffer>) => T,
   approve: (url: string) => Promise<boolean>,
   log: (message: string) => void,
   read = readPublicFile,
-): (value: string) => Promise<string> {
-  const files = new Map<string, Promise<string>>()
-  let previous: Promise<string> | undefined
+): (value: string) => Promise<T> {
+  const files = new Map<string, Promise<T>>()
+  let previous: Promise<T> | undefined
   let size = 0
 
-  async function load(url: string, name: string, after: Promise<string> | undefined) {
+  async function load(url: string, name: string, after: Promise<T> | undefined) {
     try {
       await after
     } catch {
@@ -99,8 +99,7 @@ export function buildFiles(
     }
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
     log(`${url} · sha256:${await sha256(bytes)}`)
-    inputs.writeFile(name, bytes)
-    return `/archives/${name}`
+    return save(name, bytes)
   }
 
   return async (value) => {
@@ -117,6 +116,23 @@ export function buildFiles(
     files.set(url, previous)
     return await previous
   }
+}
+
+export function buildFiles(
+  inputs: MemoryFs,
+  approve: (url: string) => Promise<boolean>,
+  log: (message: string) => void,
+  read = readPublicFile,
+): (value: string) => Promise<string> {
+  return approvedFiles(
+    (name, bytes) => {
+      inputs.writeFile(name, bytes)
+      return `/archives/${name}`
+    },
+    approve,
+    log,
+    read,
+  )
 }
 
 // Bun loads this module inside the offline guest. Use a child process with
