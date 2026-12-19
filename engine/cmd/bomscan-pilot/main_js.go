@@ -33,7 +33,7 @@ func main() {
 }
 
 func process(operation, name string, data []byte) ([]byte, error) {
-	var runtime *recipe.SourceRuntime
+	var runtime *runtimeInput
 	switch operation {
 	case "go-list":
 		var args []string
@@ -101,7 +101,7 @@ func process(operation, name string, data []byte) ([]byte, error) {
 	case "tar":
 	case "runtime":
 		// The guest tar retains owners, but cannot transport file capabilities.
-		runtime = new(recipe.SourceRuntime)
+		runtime = new(runtimeInput)
 		if err := json.Unmarshal([]byte(name), runtime); err != nil {
 			return nil, err
 		}
