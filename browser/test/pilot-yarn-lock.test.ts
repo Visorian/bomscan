@@ -60,3 +60,27 @@ test('rewrites Yarn v1 resolved URLs to the guest registry and rejects foreign h
   )
   assert.throws(() => parseYarnLock('__metadata:\n  version: 8\n'), expectedV1)
 })
+
+test('a stale Yarn lock cannot replace the selected npm or pnpm version', async () => {
+  const encoder = new TextEncoder()
+  const locks = [
+    [
+      'package-lock.json',
+      JSON.stringify({
+        packages: { 'node_modules/helper': { version: '2.0.0', integrity: hashA } },
+      }),
+    ],
+    ['pnpm-lock.yaml', `packages:\n  helper@2.0.0:\n    resolution: {integrity: ${hashA}}\n`],
+  ] as const
+  await Promise.all(
+    locks.map(async ([file, contents]) => {
+      const locked = lockedPackages(
+        new Map([
+          [file, encoder.encode(contents)],
+          ['yarn.lock', encoder.encode(sampleLock)],
+        ]),
+      )
+      assert.equal((await resolvePackage(locked, 'helper', '^2.0.0')).version, '2.0.0')
+    }),
+  )
+})

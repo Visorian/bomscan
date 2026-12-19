@@ -39,21 +39,21 @@ var staticDirNames = map[string]bool{
 
 var staticChown = regexp.MustCompile(`^(?:[\w${}-]+)(?::[\w${}-]+)?$`)
 
-func isStaticFrontendSource(src string) bool {
-	clean := path.Clean(src)
-	if !runtimePath(clean) {
+// A directory named dist can just as easily contain an application server.
+// Only recognize site output directories published at a web document root.
+func staticSiteCopy(src, dest, root string) bool {
+	src = strings.TrimSuffix(src, "/")
+	if !runtimePath(src) || slices.Contains(strings.Split(src, "/"), "node_modules") {
 		return false
 	}
-	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
-	if slices.Contains(parts, "node_modules") {
-		return false
-	}
-	for i := len(parts) - 1; i >= 0; i-- {
-		if staticDirNames[parts[i]] {
-			return true
+	if root == "" {
+		switch dest {
+		case "/www", "/var/www/html", "/var/www/localhost/htdocs", "/usr/share/nginx/html", "/usr/share/caddy":
+			return staticDirNames[path.Base(src)]
 		}
+		return false
 	}
-	return false
+	return path.Base(src) == "assets" && staticDirNames[path.Base(path.Dir(src))] && strings.HasPrefix(dest, root+"/")
 }
 
 func isSafeStaticDestination(dest string) bool {
@@ -98,7 +98,7 @@ func staticAlpine(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 	}
 	plan := &StaticAlpine{Base: final.BaseName, Packages: []string{}}
 	dir := "/"
-	copied := false
+	var root string
 	for i, cmd := range final.Commands {
 		switch c := cmd.(type) {
 		case *instructions.WorkdirCommand:
@@ -136,10 +136,12 @@ func staticAlpine(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 				continue
 			}
 			from, ok := recipe.StageIndex(c.From)
-			if !ok || from != builder || !isStaticFrontendSource(c.SourcePaths[0]) {
+			if !ok || from != builder || !staticSiteCopy(c.SourcePaths[0], dest, root) {
 				return nil
 			}
-			copied = true
+			if root == "" {
+				root = dest
+			}
 		case *instructions.RunCommand:
 			if !c.PrependShell || len(c.FlagsUsed) != 0 || len(c.Files) != 0 || len(c.CmdLine) != 1 {
 				return nil
@@ -155,7 +157,7 @@ func staticAlpine(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 			return nil
 		}
 	}
-	if !copied {
+	if root == "" {
 		return nil
 	}
 	return plan

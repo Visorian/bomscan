@@ -212,6 +212,9 @@ export function makeGoBuild(
         references.delete(key)
         values.set(key, '$')
       }
+      if (environment.has(key) && environment.get(key) !== values.get(key)) {
+        return undefined
+      }
       if (prefix !== undefined && (key.startsWith('GO') || key.startsWith('CGO_'))) {
         exported.add(key)
       }
@@ -287,6 +290,14 @@ export function makeGoBuild(
     }
     const [program, action = ''] = args.splice(0, 2)
     if (program === '$(MAKE)' && name.test(action) && args.length === 0) {
+      // A child Make reads its own environment before evaluating ?= and
+      // any expressions referring to those variables.
+      for (const [key, raw] of references) {
+        const match = reference.exec(raw)
+        if (bindings.has(match?.[1] ?? match?.[2] ?? '')) {
+          values.set(key, '$')
+        }
+      }
       for (const [key, value] of bindings) {
         values.set(key, value)
       }

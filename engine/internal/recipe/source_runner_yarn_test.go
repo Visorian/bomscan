@@ -59,6 +59,9 @@ CMD ["node", "server.js"]`
 	}
 
 	for _, tc := range []struct{ name, from, to string }{
+		{"inconsistent toolchains", "node:24-alpine AS deps", "node:22-alpine AS deps"},
+		{"wrong staged manifest", "COPY . .", "COPY packages/api/package.json /app/package.json"},
+		{"manifest from another directory", "COPY --from=build /app/package.json", "COPY --from=build /app/packages/api/package.json"},
 		{"missing --production", "--production --frozen-lockfile", "--frozen-lockfile"},
 		{"missing --frozen-lockfile", "--production --frozen-lockfile", "--production"},
 		{"extra command in deps stage", "&& yarn cache clean", "&& node scripts/patch.js"},

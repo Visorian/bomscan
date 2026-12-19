@@ -75,7 +75,7 @@ export function lockedPackages(files: Files): Registry {
     }
   }
   const yarn = files.get('yarn.lock')
-  if (yarn) {
+  if (yarn && !yaml && !files.has('package-lock.json')) {
     const text = decoder.decode(yarn)
     if (YARN_V1.test(text)) {
       for (const entry of parseYarnLock(text).entries) {

@@ -212,3 +212,13 @@ test('resolves multiline recipes, rule comments, nested literal vars and space-s
     assert.equal(makeGoBuild(mutated, 'build', 'execs/cli'), undefined, mutated)
   }
 })
+
+test('declines Make selections that can change with inherited or delegated values', () => {
+  for (const source of [
+    'GOARCH ?= arm64\napp:\n\tCGO_ENABLED=0 go build -tags=$(GOARCH) -o app .',
+    'GOOS ?= darwin\napp:\n\tCGO_ENABLED=0 go build -tags=$(GOOS) -o app .',
+    'SELECT ?= cli\nSELECTED ?= ./cmd/$(SELECT)\napp:\n\tSELECT=alt $(MAKE) build\nbuild:\n\tCGO_ENABLED=0 go build -o app $(SELECTED)',
+  ]) {
+    assert.equal(makeGoBuild(source, 'app'), undefined, source)
+  }
+})

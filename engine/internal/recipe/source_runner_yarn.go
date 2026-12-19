@@ -139,19 +139,22 @@ func isStageSafeForYarnRunnerAssets(stage instructions.Stage) bool {
 	return hasBuildScript
 }
 
-func resolveStageCopyDest(workdir, dest string) string {
-	clean := strings.TrimSuffix(dest, "/")
-	if clean == "." || clean == "" {
-		return workdir
+// The guest installs the checkout root manifest. A subproject manifest or
+// a later overwrite cannot be substituted with that file.
+func copiesRootManifest(stage instructions.Stage, source string) bool {
+	dir, copies := scriptCopies(stage.Commands)
+	if dir == "" || source != dir+"package.json" || len(copies) != 0 {
+		return false
 	}
-	if path.IsAbs(clean) {
-		return path.Clean(clean)
+	for i := len(stage.Commands) - 1; i >= 0; i-- {
+		switch c := stage.Commands[i].(type) {
+		case *instructions.CopyCommand:
+			return c.From == "" && singleCopy(c) && path.Clean(c.SourcePaths[0]) == "." && path.Clean(c.DestPath) == "."
+		case *instructions.AddCommand:
+			return false
+		}
 	}
-	rel := strings.TrimPrefix(clean, "./")
-	if !fs.ValidPath(rel) {
-		return ""
-	}
-	return path.Join(workdir, rel)
+	return false
 }
 
 func sourceRunnerYarn(lex *shell.Lex, globals []instructions.ArgCommand, stages []instructions.Stage) *RunnerYarn {
@@ -186,7 +189,7 @@ func sourceRunnerYarn(lex *shell.Lex, globals []instructions.ArgCommand, stages 
 			if c.Chown != "" && !staticChown.MatchString(c.Chown) {
 				return nil
 			}
-			dest := resolveStageCopyDest(plan.WorkDir, c.DestPath)
+			dest, directory := copyDestination(plan.WorkDir, c.DestPath)
 			if dest == "" || !isSafeStaticDestination(dest) {
 				return nil
 			}
@@ -197,7 +200,7 @@ func sourceRunnerYarn(lex *shell.Lex, globals []instructions.ArgCommand, stages 
 				}
 				if src == "package.json" {
 					target := dest
-					if strings.HasSuffix(c.DestPath, "/") || c.DestPath == "." || c.DestPath == "./" {
+					if directory {
 						target = path.Join(dest, "package.json")
 					}
 					if target != path.Join(plan.WorkDir, "package.json") {
@@ -221,7 +224,7 @@ func sourceRunnerYarn(lex *shell.Lex, globals []instructions.ArgCommand, stages 
 			}
 			base := path.Base(src)
 			if base == "node_modules" {
-				if depsStage != -1 || dest != path.Join(plan.WorkDir, "node_modules") || !isYarnProductionStage(stages[from], src) {
+				if depsStage != -1 || dest != path.Join(plan.WorkDir, "node_modules") || stages[from].BaseName != plan.Base || !isYarnProductionStage(stages[from], src) {
 					return nil
 				}
 				depsStage = from
@@ -231,8 +234,11 @@ func sourceRunnerYarn(lex *shell.Lex, globals []instructions.ArgCommand, stages 
 				return nil
 			}
 			if base == "package.json" {
+				if !copiesRootManifest(stages[from], src) {
+					return nil
+				}
 				target := dest
-				if strings.HasSuffix(c.DestPath, "/") || c.DestPath == "." || c.DestPath == "./" {
+				if directory {
 					target = path.Join(dest, "package.json")
 				}
 				if target != path.Join(plan.WorkDir, "package.json") {

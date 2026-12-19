@@ -60,6 +60,10 @@ ENTRYPOINT ["/bin/sh", "/entrypoint.sh"]`
 		{"unclosed virtual", "apk add -U --no-cache tzdata lighttpd", "apk add -t .tmp tzdata"},
 		{"deletes non-virtual package", "apk add -U --no-cache tzdata lighttpd", "apk add --no-cache tzdata && apk del busybox"},
 		{"runs arbitrary shell", "apk add -U --no-cache tzdata lighttpd", "curl https://example.com/a -o /tmp/a"},
+		{"ships manifest", "/app/dist /www/", "/app/dist/package.json /www/package.json"},
+		{"ships server script", "/app/dist /www/", "/app/dist/server.js /www/server.js"},
+		{"ships server directory", "/app/dist /www/", "/app/dist/server /www/server"},
+		{"ships outside document root", "/app/dist /www/", "/app/dist /usr/local/bin/"},
 		{"copies non-static dir", "/app/dist /www/", "/app/server /www/"},
 	} {
 		if bad := inspectHints(t, strings.Replace(dockerfile, tc.from, tc.to, 1)).StaticAlpine; bad != nil {
