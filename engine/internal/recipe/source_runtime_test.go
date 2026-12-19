@@ -33,7 +33,8 @@ HEALTHCHECK CMD ["/bin/tool", "ready"]
 ENTRYPOINT ["/bin/tool"]`)
 	want := &SourceRuntime{
 		Builder: "golang:alpine", Context: true, Base: "alpine:latest", BuilderCommand: 3, WorkDir: "/app",
-		Binary: "/bin/tool", Upgrade: true, Packages: []string{"tzdata", "ca-certificates"},
+		BuildArgs: []string{"build", "-ldflags", "-s -w -X main.version=dev", "-o", "/tool"},
+		Binary:    "/bin/tool", Upgrade: true, Packages: []string{"tzdata", "ca-certificates"},
 		Links: []SourceLink{{Path: "/usr/bin/alias", Target: "/bin/tool"}, {Path: "/usr/local/bin/alias", Target: "/bin/tool"}},
 	}
 	if hints.Script != "package" || hints.GoEntry != "." || !reflect.DeepEqual(hints.Runtime, want) {

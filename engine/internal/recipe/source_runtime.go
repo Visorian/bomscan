@@ -19,7 +19,8 @@ type SourceRuntime struct {
 	BuilderCommand     int          `json:"builderCommand,omitempty"` // Index of the build RUN within that stage.
 	WorkDir            string       `json:"workDir,omitempty"`
 	MakeTarget         string       `json:"makeTarget,omitempty"`
-	Context            bool         `json:"context,omitempty"` // The build copied the whole context and permits VCS stamping.
+	BuildArgs          []string     `json:"buildArgs,omitempty"` // Direct Go argv starting with "build", for the scan-only shim.
+	Context            bool         `json:"context,omitempty"`   // The build copied the whole context and permits VCS stamping.
 	Base               string       `json:"base"`
 	Binary             string       `json:"binary"`
 	Capability         string       `json:"capability,omitempty"`
