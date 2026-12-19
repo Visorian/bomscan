@@ -118,7 +118,31 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 			return
 		}
 	}
+	if rt.Context && alpineGo.MatchString(stage.BaseName) {
+		rt.Context = installsGit(stage.Commands[:rt.BuilderCommand])
+	}
 	h.Runtime, h.GoEntry = rt, goEntry
+}
+
+// The official Alpine Go builders omit Git. A copied .git directory alone
+// cannot supply VCS metadata to go build in these images.
+func installsGit(commands []instructions.Command) bool {
+	installed := false
+	for _, cmd := range commands {
+		for _, args := range buildCommands(cmd) {
+			if len(args) < 3 || args[0] != "apk" {
+				continue
+			}
+			args = args[1:]
+			for len(args) > 0 && strings.HasPrefix(args[0], "-") {
+				args = args[1:]
+			}
+			if len(args) > 1 && (args[0] == "add" || args[0] == "del") && slices.Contains(args[1:], "git") {
+				installed = args[0] == "add"
+			}
+		}
+	}
+	return installed
 }
 
 func copyDestination(dir, dest string) (string, bool) {
@@ -143,6 +167,7 @@ func copyDestination(dir, dest string) (string, bool) {
 }
 
 var (
+	alpineGo      = regexp.MustCompile(`^(?:docker\.io/)?(?:library/)?golang:(?:[\w.-]+-)?alpine(?:\d+\.\d+)?(?:@sha256:[a-f0-9]{64})?$`)
 	alpineRuntime = regexp.MustCompile(`^alpine(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$`)
 	accountStep   = regexp.MustCompile(`^(?:set -[eux]+|(?:adduser|addgroup) [-\w ./]+|chown -R [\w-]+:[\w-]+ /[\w./-]+)$`)
 	profileStep   = regexp.MustCompile(`^echo "alias [\w-]+=[\w-]+" >> ~/\.profile$`)
