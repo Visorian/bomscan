@@ -189,19 +189,27 @@ const compiled = [...require('next/dist/lib/default-transpiled-packages.json'), 
 const external = await Bun.file('/archives/external').json()
 const entries = external.filter(name => !compiled.some(pkg => name === pkg || name.startsWith(pkg + '/')))
 const paths = new Set()
+function add(file) {
+  if (file.startsWith(store) && !file.includes('/next/dist/compiled/webpack/') &&
+      !file.endsWith('.development.js') && !file.includes('/next/dist/lib/upgrade/') &&
+      !file.includes('/next/dist/pages/') && !file.includes('/next/dist/server/lib/route-resolver')) {
+    paths.add(file)
+  }
+}
 function resolve(spec, from) {
   try {
-    let file = Bun.resolveSync(spec, from)
-    // Bun also provides some npm packages as builtins. The target uses
-    // Node, so locate their real registry installations in the pnpm tree.
-    if (file === spec && !file.startsWith('node:') && !file.startsWith('/')) {
-      const parent = from === cwd ? cwd : from.slice(0, from.lastIndexOf('/node_modules/'))
-      file = fs.realpathSync(path.join(parent, 'node_modules', spec, 'package.json'))
-    }
-    if (file.startsWith(store) && !file.includes('/next/dist/compiled/webpack/') &&
-        !file.endsWith('.development.js') && !file.includes('/next/dist/lib/upgrade/') &&
-        !file.includes('/next/dist/pages/') && !file.includes('/next/dist/server/lib/route-resolver')) {
-      paths.add(file)
+    const file = Bun.resolveSync(spec, from)
+    add(file)
+    if (file.startsWith('node:') || spec.startsWith('.') || spec.startsWith('/') || spec.includes(':')) return
+    const parent = from === cwd ? cwd : from.slice(0, from.lastIndexOf('/node_modules/'))
+    const root = path.join(parent, 'node_modules', spec)
+    // Bun aliases some package imports to builtins. Read the actual installed package instead.
+    if (!file.startsWith('/')) add(fs.realpathSync(root + '/package.json'))
+    // Next's file tracer also follows the legacy entry when a package has
+    // conditional exports. Resolve the physical path to bypass exports.
+    if (/^(?:@[^/]+\/)?[^/]+$/.test(spec)) {
+      const legacy = require.resolve(root)
+      if (legacy.startsWith('/')) add(fs.realpathSync(legacy))
     }
   } catch {} // Optional imports can be missing on the selected platform.
 }
@@ -211,6 +219,7 @@ for (const spec of [...entries, 'next/dist/server/lib/start-server', 'next/dist/
   resolve(spec, cwd)
 }
 const results = { 'package.json': fs.readFileSync('package.json', 'base64') }
+const assets = new Set()
 const parser = new Bun.Transpiler({ loader: 'js', target: 'node' })
 for (const file of paths) {
   if (paths.size > 20000) throw new Error('Too many files in the Webpack trace.')
@@ -226,12 +235,29 @@ for (const file of paths) {
   if (!/\.[cm]?js$/.test(file)) continue
   try {
     const text = fs.readFileSync(file, 'utf8')
+    if (/\.exe['"]/i.test(text) && text.includes('__dirname')) assets.add(file)
     for (const { path: spec } of parser.scanImports(text)) resolve(spec, path.dirname(file))
     // Webpack resolves loaders and polyfills by literal path.
     for (const match of text.matchAll(/\brequire\.resolve\(\s*['"]([^'"]+)['"]\s*\)/g)) {
       resolve(match[1], path.dirname(file))
     }
   } catch {} // Unparseable files have no statically traceable imports.
+}
+if (assets.size > 0) {
+  // Resolve package assets from real imports with Next's file tracer.
+  // Limit analysis to these source files, already reached by the JS pass.
+  const nft = require('next/dist/compiled/@vercel/nft')
+  const { fileList } = await nft.nodeFileTrace([...assets], {
+    base: cwd, processCwd: cwd, mixedModules: true,
+    ignore: item => /\.[cm]?js$/.test(item) && !assets.has(path.resolve(cwd, item))
+  })
+  for (const file of fileList) {
+    if (!file.startsWith('node_modules/.pnpm/') || !/\.exe$/i.test(file)) continue
+    const stat = fs.lstatSync(file)
+    if (stat.isFile() && stat.size <= 1024 * 1024 && fs.realpathSync(file) === path.join(cwd, file)) {
+      results[file] = fs.readFileSync(file, 'base64')
+    }
+  }
 }
 console.log(JSON.stringify(results))
 `
@@ -271,6 +297,9 @@ gather('')
 console.log(JSON.stringify(results))
 `
 
+// Executables must belong to a real installed package in this trace.
+const portableExecutable =
+  /^(node_modules\/\.pnpm\/[^/]+\/node_modules\/(?:@[^/]+\/)?[^/]+)\/.+\.exe$/iu
 const webpackScript = /^next\s+build\s+--webpack\s*$/u
 const invalidPath = /[\\\p{Cc}]/u
 const mib = 1024 ** 2
@@ -290,19 +319,28 @@ export function tracedManifests(result: string, imports?: string): Map<string, U
   }
   const output = new Map<string, Uint8Array>()
   for (const [path, content] of manifests) {
+    const asset = portableExecutable.exec(path)?.[1]
     if (
       (path !== 'package.json' &&
         path !== '.next/package.json' &&
-        (!path.startsWith('node_modules/.pnpm/') || !path.endsWith('/package.json'))) ||
+        (!path.startsWith('node_modules/.pnpm/') ||
+          (!path.endsWith('/package.json') && asset === undefined))) ||
       invalidPath.test(path) ||
       path.split('/').some((part) => part === '' || part === '.' || part === '..')
     ) {
       throw new Error('Invalid standalone package path.')
     }
-    output.set(
-      path,
-      Uint8Array.from(atob(string(content)), (c) => c.codePointAt(0) ?? 0),
-    )
+    const bytes = Uint8Array.from(atob(string(content)), (c) => c.codePointAt(0) ?? 0)
+    if (
+      asset !== undefined &&
+      (!manifests.has(`${asset}/package.json`) ||
+        bytes.length > mib ||
+        bytes[0] !== 0x4d ||
+        bytes[1] !== 0x5a)
+    ) {
+      throw new Error('Invalid standalone executable.')
+    }
+    output.set(path, bytes)
   }
   return output
 }

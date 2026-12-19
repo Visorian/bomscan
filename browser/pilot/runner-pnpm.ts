@@ -166,7 +166,7 @@ export async function runnerPnpm(
         inputs.writeFile(onlyTrace ? `root${dir}/${path}` : `trace/${path}`, content)
         copied.push(`${dir}/${path}`.slice(1))
       }
-      log(`Collected ${String(output.size)} manifests from Next.js traces`)
+      log(`Collected ${String(output.size)} files from Next.js traces`)
     } catch (error) {
       if (onlyTrace) {
         throw error
@@ -233,6 +233,7 @@ export async function runnerPnpm(
     const paths = found.stdout
       .split('\0')
       .filter((path) => path !== '' && (copied.length > 0 || path !== `.${dir}/package.json`))
+      .concat(copied.filter((file) => !file.endsWith('/package.json')).map((file) => `./${file}`))
       .toSorted()
     if (
       found.exitCode !== 0 ||
@@ -242,7 +243,7 @@ export async function runnerPnpm(
     ) {
       throw new Error('Invalid runner manifest list.')
     }
-    log(`Scanning ${String(paths.length)} installed runner manifests`)
+    log(`Scanning ${String(paths.length)} runner files`)
     const tar = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
       cwd: root,
       input: `${paths.join('\n')}\n`,

@@ -45,7 +45,7 @@ export async function runnerFiles(
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; scope: string; copied: string[] }> {
   const { bytes: manifests, copied } = await runnerPnpm(plan, files, log)
   const scope =
-    'Partial runner scan of installed dependency manifests. Package lifecycle scripts and full application output are excluded.'
+    'Partial runner scan of installed manifests and traced assets. Package lifecycle scripts and full application output are excluded.'
   try {
     const base = await runnerAlpine(plan.base, plan.apk, log, plan.removeNpm)
     return {
