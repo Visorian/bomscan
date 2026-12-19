@@ -30,7 +30,10 @@ const linkSymbol = /^[\w./${}()-]+=[\w./${}()-]+$/u
 const linkReference = / (?:\$\(LDFLAGS\)|\$\{LDFLAGS\})(?= |$)/u
 const separateTags = / -tags "((?:\$\(\w+\) ?)+)"(?= |$)/u
 const tagGroup = /^\w+(?: +\w+)*$/u
-const inlineLink = / --?ldflags="([^"]+)"(?= |$)/u
+const inlineLink = / --?ldflags[= ]"([^"]+)"(?= |$)/u
+const bareVariable = /^\$(?:\((\w+)\)|\{(\w+)\})$/u
+const lineContinuation = /\\\r?\n[ \t]*/gu
+const inlineComment = /\s*#.*$/u
 const rootOutput = / -o [\w./-]+$/u
 const defaultArgs = /(?: -v)?(?: \$\(BUILDTAGS\))?(?: \$\(BUILD_ARGS\))?$/u
 
@@ -88,10 +91,11 @@ function recipe(
     } else if (text === 'endif') {
       depth--
     }
-    const colon = text.indexOf(':')
-    active = colon > 0 && text.slice(0, colon).trim().split(words).includes(target)
+    const header = text.replace(inlineComment, '')
+    const colon = header.indexOf(':')
+    active = colon > 0 && header.slice(0, colon).trim().split(words).includes(target)
     if (active) {
-      const match = rule.exec(text)
+      const match = rule.exec(header)
       if (depth !== 0 || found || !match) {
         return undefined
       }
@@ -160,9 +164,11 @@ export function makeGoBuild(
   if (useDefault && rootCommand === undefined) {
     return undefined
   }
-  const lines = source.split('\n')
+  const lines = source.replaceAll(lineContinuation, ' ').split('\n')
   let validatedLink = false
   const values = new Map<string, string>()
+  const pending = new Map<string, string>()
+  const seen = new Set<string>()
   const exported = new Set<string>()
   let depth = 0
   for (const line of lines) {
@@ -180,27 +186,58 @@ export function makeGoBuild(
       if (useDefault && key === 'CGO_ENABLED') {
         return undefined
       }
-      const value = linuxValue(raw)
+      const trimmed = raw.trim()
+      const value = linuxValue(trimmed)
       if (key === 'LDFLAGS') {
         validatedLink =
-          !values.has(key) &&
+          !seen.has(key) &&
           depth === 0 &&
           (operator === '=' || operator === ':=') &&
-          linkerOnly(linkAssignment.exec(raw)?.[1] ?? '')
+          linkerOnly(linkAssignment.exec(trimmed)?.[1] ?? '')
       }
       const literal = depth === 0 && (operator === '?=' || operator === ':=' || operator === '=')
-      values.set(
-        key,
-        literal &&
-          (path.test(value) || tags.test(value) || tagGroup.test(value)) &&
-          !values.has(key)
-          ? value
-          : '$',
-      )
+      if (literal && !seen.has(key)) {
+        pending.set(key, value)
+      } else {
+        pending.delete(key)
+        values.set(key, '$')
+      }
+      seen.add(key)
       if (prefix !== undefined && (key.startsWith('GO') || key.startsWith('CGO_'))) {
         exported.add(key)
       }
     }
+  }
+  for (let pass = 0; pass < 4 && pending.size > 0; pass++) {
+    let progress = false
+    for (const [key, rawValue] of pending) {
+      if (rawValue === '') {
+        values.set(key, '')
+        pending.delete(key)
+        progress = true
+        continue
+      }
+      const refs = [...rawValue.matchAll(variable)].map((match) => match[1] ?? match[2] ?? '')
+      if (refs.some((varName) => pending.has(varName))) {
+        continue
+      }
+      const resolved = rawValue.replaceAll(
+        variable,
+        (_, ref: string | undefined, brace: string | undefined) =>
+          values.get(ref ?? brace ?? '') ?? '$',
+      )
+      if (path.test(resolved) || tags.test(resolved) || tagGroup.test(resolved)) {
+        values.set(key, resolved)
+        pending.delete(key)
+        progress = true
+      }
+    }
+    if (!progress) {
+      break
+    }
+  }
+  for (const key of pending.keys()) {
+    values.set(key, '$')
   }
   for (const key of exported) {
     if (!environment.has(key) || environment.get(key) !== values.get(key)) {
@@ -274,6 +311,13 @@ export function makeGoBuild(
       [...bindings].some(([key, value]) => environment.get(key) !== value)
     ) {
       return undefined
+    }
+    for (let i = args.length - 1; i >= 0; i--) {
+      const ref = bareVariable.exec(args[i] ?? '')
+      const varName = ref?.[1] ?? ref?.[2]
+      if (varName !== undefined && values.get(varName) === '' && args[i - 1] !== '-o') {
+        args.splice(i, 1)
+      }
     }
     const pkg = rootOutput.test(stripped) ? '.' : expand(args.pop() ?? '')
     const suffix = args.at(-1)?.startsWith('-tags=') === true ? args.pop() : undefined

@@ -7,6 +7,7 @@ import { sha256 } from './inputs.ts'
 import { dockerLibraryReport } from './nginx-report.ts'
 import { alpinePackages } from './nginx.ts'
 import { officialImage } from './official.ts'
+import type { RuntimeDownload } from './runtime-downloads.ts'
 
 type Log = (message: string) => void
 const limit = 192 * 1024 ** 2
@@ -44,6 +45,7 @@ export interface RuntimePlan {
   installBeforeCopy?: boolean
   updateCertificates?: boolean
   links: { path: string; target: string }[]
+  downloads?: RuntimeDownload[]
 }
 export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
   const plan: RuntimePlan = {
@@ -86,6 +88,16 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
     plan.files = array(hint.get('files')).map((item) => {
       const file = fields(item)
       return { source: string(file.get('source')), path: string(file.get('path')) }
+    })
+  }
+  if (hint.has('downloads')) {
+    plan.downloads = array(hint.get('downloads')).map((item) => {
+      const entry = fields(item)
+      const url = string(entry.get('url'))
+      const path = string(entry.get('path'))
+      return entry.has('executable')
+        ? { url, path, executable: boolean(entry.get('executable')) }
+        : { url, path }
     })
   }
   // Refuse an incomplete runtime scan before running any scripts or compiler jobs.
@@ -430,11 +442,27 @@ export async function assembleAlpine(
   packages: string[],
   log: Log,
   populate: (vm: KernelHandle, inputs: MemoryFs) => Promise<void>,
+  options?: { upgrade?: boolean; inventoryOnly?: boolean },
 ): Promise<Uint8Array<ArrayBuffer>> {
+  const shouldUpgrade = options?.upgrade === true
   const inputs = new MemoryFs()
   return await runtimeArchive(inputs, async (vm) => {
-    await unpack(inputs, vm, base, 'root', log)
-    await install(vm, inputs, { base, packages, upgrade: false }, log)
+    let version: string | undefined
+    if (options?.inventoryOnly === true) {
+      const report = await dockerLibraryReport(base, log)
+      if (report.image !== 'alpine') {
+        throw new Error('Expected an Alpine runtime.')
+      }
+      const info = alpinePackages(report.local, report.amd64)
+      version = info.version
+      await unpack(inputs, vm, base, 'root', log, version)
+      verifyAlpineSet(await command(vm, 'cat', ['/tmp/root/lib/apk/db/installed']), info.packages)
+    } else {
+      await unpack(inputs, vm, base, 'root', log)
+    }
+    if (shouldUpgrade || packages.length > 0) {
+      await install(vm, inputs, { base, packages, upgrade: shouldUpgrade }, log, version)
+    }
     await populate(vm, inputs)
   })
 }
@@ -480,6 +508,7 @@ export async function assembleRuntime(
   data: Uint8Array<ArrayBuffer>,
   log: Log,
   context?: RuntimeContext,
+  downloads?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const inputs = new MemoryFs()
   inputs.writeFile('executable', data)
@@ -495,6 +524,15 @@ export async function assembleRuntime(
     const key = `input-${String(copies.length)}`
     inputs.writeFile(key, file)
     copies.push(path, key, context?.executables.has(source) === true ? '755' : '644')
+  }
+  for (const { path, executable } of plan.downloads ?? []) {
+    const file = downloads?.get(path)
+    if (!file) {
+      throw new Error(`Missing downloaded runtime file ${path}.`)
+    }
+    const key = `download-${String(copies.length)}`
+    inputs.writeFile(key, file)
+    copies.push(path, key, executable === true ? '755' : '644')
   }
   return await runtimeArchive(inputs, async (vm) => {
     let version: string | undefined

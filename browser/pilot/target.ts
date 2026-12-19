@@ -1,7 +1,8 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
-import type { RunnerPlan } from './runner.ts'
+import type { RunnerPlan, YarnRunnerPlan } from './runner.ts'
 import { runtimePlan } from './runtime.ts'
 import type { RuntimePlan } from './runtime.ts'
+import type { StaticAlpinePlan } from './static-alpine.ts'
 
 const decoder = new TextDecoder()
 const SCRIPT = /\.[cm]?[jt]sx?$/u
@@ -73,6 +74,27 @@ function runnerPlan(value: unknown): RunnerPlan {
   }
 }
 
+function runnerYarnPlan(value: unknown): YarnRunnerPlan {
+  const plan = fields(value)
+  return {
+    base: string(plan.get('base')),
+    workdir: string(plan.get('workdir')),
+    apk: array(plan.get('apk') ?? []).map((name) => string(name)),
+    upgrade: plan.get('upgrade') === true,
+    removeNpm: plan.get('removeNpm') === true,
+    copyPackageJson: plan.get('copyPackageJson') === true,
+  }
+}
+
+function staticAlpinePlan(value: unknown): StaticAlpinePlan {
+  const plan = fields(value)
+  return {
+    base: string(plan.get('base')),
+    packages: array(plan.get('packages') ?? []).map((name) => string(name)),
+    upgrade: plan.get('upgrade') === true,
+  }
+}
+
 function scriptSettings(hints: ReadonlyMap<string, unknown>): ScriptSettings {
   const script = hints.get('script')
   if (typeof script !== 'string') {
@@ -105,7 +127,9 @@ export function targetFor(
   images: string[]
   runtime?: RuntimePlan
   runner?: RunnerPlan
+  runnerYarn?: YarnRunnerPlan
   staticBase?: string
+  staticAlpine?: StaticAlpinePlan
 } {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
@@ -119,7 +143,13 @@ export function targetFor(
       entry: requested,
       ...settings,
       ...(!entry && hints.has('staticBase') ? { staticBase: string(hints.get('staticBase')) } : {}),
+      ...(!entry && hints.has('staticAlpine')
+        ? { staticAlpine: staticAlpinePlan(hints.get('staticAlpine')) }
+        : {}),
       ...(!entry && hints.has('runner') ? { runner: runnerPlan(hints.get('runner')) } : {}),
+      ...(!entry && hints.has('runnerYarn')
+        ? { runnerYarn: runnerYarnPlan(hints.get('runnerYarn')) }
+        : {}),
     }
   }
   const runtime = !entry && hints.has('runtime') ? fields(hints.get('runtime')) : undefined

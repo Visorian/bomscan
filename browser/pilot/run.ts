@@ -11,6 +11,7 @@ import { pnpmVersion } from './pnpm-tool.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
+import { downloadRuntimeFiles } from './runtime-downloads.ts'
 import { assembleRuntime } from './runtime.ts'
 import { targetFor } from './target.ts'
 
@@ -232,7 +233,13 @@ async function run(request: BuildRequest): Promise<void> {
   // A builder that copies the checkout sees any excluded tracked files as deletions.
   let hasGit = target.runtime !== undefined && target.runtime.builder === undefined
   let modified = false
-  if (driver || moduleOutput || target.runtime?.builder !== undefined || target.runner) {
+  if (
+    driver ||
+    moduleOutput ||
+    target.runtime?.builder !== undefined ||
+    target.runner ||
+    target.runnerYarn
+  ) {
     const ignore = files.get('Dockerfile.dockerignore') ?? files.get('.dockerignore')
     const omitted = ignore
       ? array(
@@ -302,6 +309,14 @@ async function run(request: BuildRequest): Promise<void> {
     postMessage({ outputs: [base], sha })
     return
   }
+  if (target.staticAlpine && request.scripts === 'auto') {
+    log('Reconstructing the final Alpine package inventory. Skipping the static frontend build.')
+    const { staticAlpineFiles } = await import('./static-alpine.ts')
+    const result = await staticAlpineFiles(target.staticAlpine, log)
+    const scan = await inventory(result.bytes, `${name}.rootfs.tar`, result.scope, 'runtime')
+    postMessage({ outputs: [scan], sha })
+    return
+  }
   // An independent install in the final stage is better evidence for the
   // deployed dependencies than the development lockfile or route bundles.
   if (runner && request.scripts !== 'skip' && request.scripts !== 'run') {
@@ -316,6 +331,15 @@ async function run(request: BuildRequest): Promise<void> {
       result.bytes,
       result.copied,
     )
+    postMessage({ outputs: [scan], sha })
+    return
+  }
+  const runnerYarn = target.runnerYarn
+  if (runnerYarn && request.scripts !== 'skip' && request.scripts !== 'run') {
+    log('Scanning the Dockerfile Yarn runner dependencies. Skipping the full application build.')
+    const { runnerYarnFiles } = await import('./runner.js')
+    const result = await runnerYarnFiles(runnerYarn, files, log)
+    const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
     postMessage({ outputs: [scan], sha })
     return
   }
@@ -486,8 +510,15 @@ async function run(request: BuildRequest): Promise<void> {
       log(
         `Assembling ${plan.base} with ${scanOnly ? 'Go build information' : 'the executable'} at ${plan.binary}`,
       )
-      const root = await assembleRuntime(plan, data, log, { files, executables })
+      const downloads =
+        plan.downloads && plan.downloads.length > 0
+          ? await downloadRuntimeFiles(plan.downloads, approve, log)
+          : undefined
+      const root = await assembleRuntime(plan, data, log, { files, executables }, downloads)
       let description = `Runtime filesystem from ${plan.base} with ${plan.binary}.${coverage}`
+      if (plan.downloads && plan.downloads.length > 0) {
+        description += ` Includes ${plan.downloads.map((entry) => entry.path).join(', ')}.`
+      }
       if (scanOnly) {
         description += ' Contains scan-only Go build information. The application cannot run.'
       }

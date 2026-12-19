@@ -97,11 +97,13 @@ export async function runnerAlpine(
   packages: string[],
   log: Log,
   removeNpm = false,
+  upgrade = false,
+  recipe?: { file: string; ref: string },
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (packages.length > 64 || !packages.every((name) => packageName.test(name))) {
     throw new Error('Invalid runner APK packages.')
   }
-  const { file, ref } = await nodeAlpineDockerfile(base)
+  const { file, ref } = recipe ?? (await nodeAlpineDockerfile(base))
   const plan = nodeAlpineInputs(file)
   log(`Reading ${base} at docker-node ${ref} · ${plan.base}`)
   const [node, yarn] = await Promise.all([
@@ -130,5 +132,6 @@ export async function runnerAlpine(
         throw new Error(result.stderr.slice(-800) || 'Could not unpack the Node.js runtime.')
       }
     },
+    { upgrade },
   )
 }

@@ -1,6 +1,11 @@
-import { runnerAlpine } from './runner-alpine.ts'
+import { nodeAlpineDockerfile } from './official.ts'
+import { nodeAlpineInputs, runnerAlpine } from './runner-alpine.ts'
 import { runnerPnpm } from './runner-pnpm.ts'
 import type { RunnerPnpm } from './runner-pnpm.ts'
+import { runnerYarn } from './runner-yarn.ts'
+import type { YarnRunnerPlan } from './runner-yarn.ts'
+
+export type { YarnRunnerPlan } from './runner-yarn.ts'
 
 export interface RunnerPlan extends RunnerPnpm {
   base: string
@@ -56,5 +61,30 @@ export async function runnerFiles(
   } catch (error) {
     log(`Runner base unavailable. ${error instanceof Error ? error.message : String(error)}`)
     return { copied, bytes: manifests, scope: `${scope} The runner base is missing.` }
+  }
+}
+
+export async function runnerYarnFiles(
+  plan: YarnRunnerPlan,
+  files: ReadonlyMap<string, Uint8Array>,
+  log: (message: string) => void,
+): Promise<{ bytes: Uint8Array<ArrayBuffer>; scope: string }> {
+  const recipe = await nodeAlpineDockerfile(plan.base)
+  const nodePlan = nodeAlpineInputs(recipe.file)
+  if (nodePlan.yarn === undefined) {
+    throw new Error(`The official ${plan.base} image does not bundle Yarn.`)
+  }
+  const manifests = await runnerYarn(plan, files, nodePlan.version, nodePlan.yarn, log)
+  const scope =
+    'Partial runner scan of verified production Yarn manifests. Package lifecycle scripts and static frontend bundles are excluded.'
+  try {
+    const base = await runnerAlpine(plan.base, plan.apk, log, plan.removeNpm, plan.upgrade, recipe)
+    return {
+      bytes: joinRunner(manifests, base),
+      scope: `${scope} Includes Node and Alpine files reconstructed from ${plan.base}.`,
+    }
+  } catch (error) {
+    log(`Runner base unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    return { bytes: manifests, scope: `${scope} The runner base is missing.` }
   }
 }

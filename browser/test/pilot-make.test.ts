@@ -171,3 +171,42 @@ test('accepts a default root build only for the selected module and an unambiguo
   }
   assert.equal(makeGoBuild(recipe, 'tool', 'other', sources, true), undefined)
 })
+
+const multilineMakefile = `NAME := cli
+VERSION ?= v0.60.0
+PACKAGE := example.org/org/$(NAME)
+OUTPUT_BIN ?= execs/\${NAME}
+GO_FLAGS ?=
+GO_TAGS\t?= netgo
+CGO_ENABLED ?=0
+GIT_REV ?= $(shell git rev-parse --short HEAD)
+ifeq ($(shell uname), Darwin)
+DATE ?= $(shell date -r 0)
+else
+DATE ?= $(shell date -u)
+endif
+
+build: ## Builds the CLI
+\t@CGO_ENABLED=\${CGO_ENABLED} go build \${GO_FLAGS} \\
+\t-ldflags "-w -s -X \${PACKAGE}/cmd.version=\${VERSION} -X \${PACKAGE}/cmd.commit=\${GIT_REV} -X \${PACKAGE}/cmd.date=\${DATE}" \\
+\t-a -tags=\${GO_TAGS} -o \${OUTPUT_BIN} main.go
+`
+
+test('resolves multiline recipes, rule comments, nested literal vars and space-separated linker flags', () => {
+  assert.deepEqual(makeGoBuild(multilineMakefile, 'build', 'execs/cli'), [
+    'build',
+    '-tags=netgo',
+    '-o',
+    'execs/cli',
+    'main.go',
+  ])
+  for (const mutated of [
+    `${multilineMakefile}GO_FLAGS += -tags=enterprise\n`,
+    `${multilineMakefile}NAME := other\n`,
+    multilineMakefile.replace('GO_FLAGS ?=', 'GO_FLAGS ?= -race'),
+    multilineMakefile.replace('-w -s', '-w -race'),
+    multilineMakefile.replace('-ldflags "-w -s', '-ldflags "$(UNVERIFIED)'),
+  ]) {
+    assert.equal(makeGoBuild(mutated, 'build', 'execs/cli'), undefined, mutated)
+  }
+})
