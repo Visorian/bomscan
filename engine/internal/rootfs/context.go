@@ -508,7 +508,7 @@ func (c *ContextInputs) verifySelectionLocked(sources []string, selected []selec
 	return key, members, nil
 }
 
-func (p *CopyPlan) Copy(ctx context.Context, directory, destination string, uid, gid int) error {
+func (p *CopyPlan) Copy(ctx context.Context, directory, destination string, opts CopyOptions) error {
 	if !p.context.reuseDigests {
 		matcher, err := p.context.newMatcher()
 		if err != nil {
@@ -533,7 +533,7 @@ func (p *CopyPlan) Copy(ctx context.Context, directory, destination string, uid,
 		return err
 	}
 	defer dest.Close()
-	return copySelected(ctx, p.context.root, dest, p.selected, destination, uid, gid, !p.context.reuseDigests)
+	return copySelected(ctx, p.context.root, dest, p.selected, destination, opts, !p.context.reuseDigests)
 }
 
 func (s inputStamp) sameMetadata(info fs.FileInfo) bool {

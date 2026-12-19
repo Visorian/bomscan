@@ -1,6 +1,7 @@
 package recipe_test
 
 import (
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -63,7 +64,10 @@ CMD ["/app/dist/index.js"]
 func TestUnsupportedSemanticsFailWithSourceLine(t *testing.T) {
 	for _, command := range []string{
 		"ADD archive.tar /app",
-		"COPY --link source /app",
+		"COPY --link --chown=app:app source /app",
+		"COPY --chmod=888 source /app",
+		"COPY --chmod=10000 source /app",
+		"COPY --parents source /app",
 		"RUN --network=none command",
 		"RUN --mount=type=secret,id=token,target=/run/token command",
 		"RUN --mount=type=bind,from=earlier,source=/app,target=/app,rw command",
@@ -76,6 +80,23 @@ func TestUnsupportedSemanticsFailWithSourceLine(t *testing.T) {
 				t.Fatalf("expected source-located rejection, got %v", err)
 			}
 		})
+	}
+}
+
+func TestLinkedCopyWithOctalMode(t *testing.T) {
+	if _, err := recipe.Parse(strings.NewReader("FROM scratch\nCOPY --link --chmod=755 --chown=1000:1000 tool /bin/\n")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCopyModeDistinguishesZeroAndSpecialBits(t *testing.T) {
+	for value, want := range map[string]os.FileMode{
+		"0": 0, "07751": 0751 | os.ModeSetuid | os.ModeSetgid | os.ModeSticky,
+	} {
+		mode, err := recipe.CopyMode(value)
+		if err != nil || mode == nil || *mode != want {
+			t.Errorf("COPY --chmod=%s returned %v, %v, want %s", value, mode, err, want)
+		}
 	}
 }
 
