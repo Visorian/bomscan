@@ -78,10 +78,11 @@ func scanArtifact(data []byte, runtime *runtimeInput) ([]byte, error) {
 	}
 	layer.Bundles = nil
 	return catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
-		SourceName:        fmt.Sprintf("filesystem@sha256:%x", digest.Sum(nil)),
-		SourceType:        "file",
-		ToolVersion:       version,
-		FailOnUnsupported: true,
+		SourceName:          fmt.Sprintf("filesystem@sha256:%x", digest.Sum(nil)),
+		SourceType:          "file",
+		ToolVersion:         version,
+		FailOnUnsupported:   true,
+		SeparateNPMInstalls: files.catalogExecutables(layer),
 		// Native builds reserve slot zero for the provenance document,
 		// even when no native packages were copied from another stage.
 		ExtraDocuments: [][]byte{nil, doc},
