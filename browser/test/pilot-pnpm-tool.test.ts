@@ -32,7 +32,7 @@ test('does not guess a release or override a conflicting package manager', () =>
 const invalidVersion = /exact pnpm version/u
 const mismatch = /Integrity check failed/u
 
-test('downloads only the requested ARM64 musl tool and checks its registry digest', async () => {
+test('downloads only the requested pnpm distribution and checks its registry digest', async () => {
   const original = globalThis.fetch
   const urls: string[] = []
   const name = '@pnpm/exe.linux-arm64-musl'
@@ -44,6 +44,8 @@ test('downloads only the requested ARM64 musl tool and checks its registry diges
     new Response('archive'),
     Response.json(release),
     new Response('changed'),
+    Response.json({ ...release, name: 'pnpm', version: '11.28.12' }),
+    new Response('archive'),
   ]
   globalThis.fetch = async (input) => {
     urls.push(input instanceof Request ? input.url : String(input))
@@ -59,6 +61,11 @@ test('downloads only the requested ARM64 musl tool and checks its registry diges
       'https://registry.npmjs.org/@pnpm/exe.linux-arm64-musl/-/exe.linux-arm64-musl-12.3.4.tgz',
     ])
     await assert.rejects(pnpmTool(version), mismatch)
+    assert.deepEqual(await pnpmTool('11.28.12', 'cli'), text.encode('archive'))
+    assert.deepEqual(urls.slice(-2), [
+      'https://registry.npmjs.org/pnpm/11.28.12',
+      'https://registry.npmjs.org/pnpm/-/pnpm-11.28.12.tgz',
+    ])
   } finally {
     globalThis.fetch = original
   }
