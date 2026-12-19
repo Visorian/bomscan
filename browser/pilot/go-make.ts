@@ -2,11 +2,12 @@ const words = /\s+/u
 const name = /^\w[\w.-]*$/u
 const path = /^(?:\.|(?:\.\/)?\w[\w.-]*(?:\/\w[\w.-]*)*)$/u
 const variable = /\$\((\w+)\)|\$\{(\w+)\}/gu
-const declaration = /^(export\s+)?(\w+)\s*([:+?!]?=)\s*(.*)$/u
+const declaration = /^[ ]*(export\s+)?(\w+)\s*([:+?!]?=)\s*(.*)$/u
 const tags = /^\w+(?:,\w+)*$/u
 const osFilter =
   /^\$\(if \$\(filter \$\(shell go env GOOS\),\s*(\w+)\),\s*([^,\s()]+),\s*([^,\s()]+)\)$/u
 const conditional = /^ifn?(?:eq|def)\b/u
+const unsupportedAssignment = /^[ ]*(?:override|private|undefine|unexport)\s/u
 const include = /^(?:-?include|sinclude)\b/u
 const assignment = /^(\w+)=(.+)$/u
 const linker =
@@ -148,6 +149,9 @@ export function makeGoBuild(
   const exported = new Set<string>()
   let depth = 0
   for (const line of lines) {
+    if (unsupportedAssignment.test(line)) {
+      return undefined
+    }
     if (conditional.test(line)) {
       depth++
     } else if (line.trim() === 'endif') {
@@ -155,6 +159,10 @@ export function makeGoBuild(
     }
     const [, prefix, key = '', operator, raw = ''] = declaration.exec(line) ?? []
     if (key) {
+      // A variable inherited from Docker stays exported if Make reassigns it.
+      if (useDefault && key === 'CGO_ENABLED') {
+        return undefined
+      }
       const value = linuxValue(raw)
       if (key === 'LDFLAGS') {
         validatedLink =

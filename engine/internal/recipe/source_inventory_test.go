@@ -281,3 +281,20 @@ ENTRYPOINT ["/bin/tool"]`
 		t.Errorf("accepted overlay at the builder's default WORKDIR: %+v", got)
 	}
 }
+
+func TestInventoryMakeInheritedDefaults(t *testing.T) {
+	const input = inventoryBuilder + `ARG CGO_ENABLED=0
+RUN make
+FROM scratch
+COPY --from=build /src/service/tool /bin/tool
+CMD ["/bin/tool"]`
+	if rt := inspectHints(t, input).Runtime; rt == nil || !rt.ImplicitOutput || !rt.DefaultMake {
+		t.Errorf("missing implicit make output: %+v", rt)
+	}
+	for _, key := range []string{"BUILD_ARGS", "DATABASE"} {
+		withGlobal := "ARG " + key + "=other\n" + strings.Replace(input, "RUN make", "ARG "+key+"\nRUN make", 1)
+		if rt := inspectHints(t, withGlobal).Runtime; rt != nil {
+			t.Errorf("accepted inherited %s override", key)
+		}
+	}
+}

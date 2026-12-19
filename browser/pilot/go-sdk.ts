@@ -16,9 +16,21 @@ export function checkoutVersion(
   time: string,
   mod: Uint8Array | undefined,
   implicitOutput: boolean,
+  tag?: string,
 ): string {
   const major =
     implicitOutput && mod ? majorModule.exec(new TextDecoder().decode(mod))?.[1] : undefined
+  // The shim uses git describe directly. A native implicit build ignores
+  // tags whose major version doesn't match the module path.
+  if (tag !== undefined) {
+    const compatible =
+      major === undefined
+        ? tag.startsWith('v0.') || tag.startsWith('v1.')
+        : tag.startsWith(`${major}.`)
+    if (!implicitOutput || compatible) {
+      return tag
+    }
+  }
   const timestamp = time.replaceAll(nonDigits, '')
   if (timestamp.length !== 14) {
     throw new Error('Invalid Git commit timestamp.')

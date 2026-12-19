@@ -127,6 +127,9 @@ test('extracts package selection from a quoted list of literal tag groups', () =
     'out/tool',
     './cmd/tool',
   ])
+  for (const override of ['override DB=enterprise', '  DB := enterprise', 'undefine SRC']) {
+    assert.equal(makeGoBuild(`${recipe}\n${override}`, 'build', 'out/tool'), undefined)
+  }
   for (const bad of ['$(shell arbitrary)', 'pg -race', 'pg;cmd']) {
     assert.equal(makeGoBuild(recipe.replace('pg mysql', bad), 'build', 'out/tool'), undefined)
   }
@@ -155,6 +158,8 @@ test('accepts a default root build only for the selected module and an unambiguo
     'other:\n',
     'other group:\n',
     'GO_OS := windows\n',
+    'CGO_ENABLED=1\n',
+    'unexport CGO_ENABLED\n',
     'GOTAGS=mobile\n',
     'BUILD_ARGS=-tags=other\n',
     '.DEFAULT_GOAL := other\n',

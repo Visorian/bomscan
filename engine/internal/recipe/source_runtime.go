@@ -59,7 +59,7 @@ func plainCopy(c *instructions.CopyCommand) bool {
 	return singleCopy(c) && runtimePath(c.DestPath)
 }
 
-func sourceRuntime(stages []instructions.Stage, infer bool) *SourceRuntime {
+func sourceRuntime(globals []instructions.ArgCommand, stages []instructions.Stage, infer bool) *SourceRuntime {
 	last := len(stages) - 1
 	final := stages[last]
 	recipe := Recipe{Stages: stages}
@@ -73,7 +73,7 @@ func sourceRuntime(stages []instructions.Stage, infer bool) *SourceRuntime {
 		case *instructions.CopyCommand:
 			index, ok := recipe.StageIndex(c.From)
 			if rt.Binary != "" || !ok || index >= last || !singleCopy(c) || !runtimePath(c.SourcePaths[0]) ||
-				!rt.producesBinary(stages[index], c.SourcePaths[0], infer) {
+				!rt.producesBinary(globals, stages[index], c.SourcePaths[0], infer) {
 				return nil
 			}
 			rt.Binary = c.DestPath
@@ -130,7 +130,7 @@ func sourceRuntime(stages []instructions.Stage, infer bool) *SourceRuntime {
 
 // Inspect the last writer. setcap preserves executable bytes but changes the
 // filesystem fingerprint. Only the last assignment survives.
-func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, infer bool) bool {
+func (rt *SourceRuntime) producesBinary(globals []instructions.ArgCommand, stage instructions.Stage, file string, infer bool) bool {
 	for i := len(stage.Commands) - 1; i >= 0; i-- {
 		switch c := stage.Commands[i].(type) {
 		case *instructions.CopyCommand:
@@ -163,7 +163,7 @@ func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, i
 			if infer {
 				// Don't evaluate Makefile recipes. Require a literal make target
 				// matching the source path and check the final entry point above.
-				if !canMake || !makeEnvironment(stage.Commands[:i]) || len(commands) != 1 || len(last) != 2 || last[0] != "make" ||
+				if !canMake || !makeEnvironment(globals, stage.Commands[:i]) || len(commands) != 1 || len(last) != 2 || last[0] != "make" ||
 					!plainName.MatchString(last[1]) || dir+last[1] != file {
 					return false
 				}

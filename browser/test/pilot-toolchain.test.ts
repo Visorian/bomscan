@@ -23,6 +23,14 @@ test('shallow builds use the module major only for implicit Go output', () => {
   assert.equal(checkoutVersion(sha, date, commented, true), 'v4.0.0-20260309140701-abcdabcdabcd')
   assert.equal(checkoutVersion(sha, date, mod, false), 'v0.0.0-20260309140701-abcdabcdabcd')
   assert.throws(() => checkoutVersion(sha, '', mod, true))
+  const unversioned = files.get('go.mod')
+  assert.equal(
+    checkoutVersion(sha, date, unversioned, true, 'v2.2.1-rc.1'),
+    'v0.0.0-20260309140701-abcdabcdabcd',
+  )
+  assert.equal(checkoutVersion(sha, date, unversioned, true, 'v1.2.3'), 'v1.2.3')
+  assert.equal(checkoutVersion(sha, date, mod, true, 'v4.2.1'), 'v4.2.1')
+  assert.equal(checkoutVersion(sha, date, mod, false, 'v3.2.1'), 'v3.2.1')
 })
 
 test('maps an amd64 Distroless tag to its index and rejects other architectures', () => {
@@ -109,7 +117,7 @@ test('confirms the exact release ref and commit before stamping a main module', 
   }
 })
 
-test('uses only release tags pointing at the selected default-branch commit', async () => {
+test('uses only release tags pointing at a default branch or commit ID', async () => {
   const sha = 'a'.repeat(40)
   const time = '2026-03-22T09:30:55Z'
   const original = globalThis.fetch
@@ -134,6 +142,10 @@ test('uses only release tags pointing at the selected default-branch commit', as
     assert.equal(await verifiedRelease(request, sha, time), null)
     tags.push({ name: 'v1.2.3', commit: { sha } })
     assert.deepEqual(await verifiedRelease(request, sha, time), { tag: 'v1.2.3', time })
+    assert.deepEqual(await verifiedRelease({ ...request, ref: sha }, sha, time), {
+      tag: 'v1.2.3',
+      time,
+    })
     tags.push({ name: 'v1.2.4', commit: { sha } })
     await assert.rejects(verifiedRelease(request, sha, time))
   } finally {

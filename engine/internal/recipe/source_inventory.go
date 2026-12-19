@@ -365,7 +365,7 @@ func inventorySources(commands []instructions.Command, dir string) []string {
 	return paths
 }
 
-func makeEnvironment(commands []instructions.Command) bool {
+func makeEnvironment(globals []instructions.ArgCommand, commands []instructions.Command) bool {
 	for _, cmd := range commands {
 		switch c := cmd.(type) {
 		case *instructions.ShellCommand:
@@ -374,6 +374,15 @@ func makeEnvironment(commands []instructions.Command) bool {
 			for _, arg := range c.Args {
 				if arg.Key == "CGO_ENABLED" && arg.Value != nil && *arg.Value == "0" {
 					continue
+				}
+				// Redeclaring a global ARG in the build stage exports its
+				// default, which takes precedence over a Make ?= assignment.
+				for _, declaration := range globals {
+					for _, inherited := range declaration.Args {
+						if inherited.Key == arg.Key && inherited.Value != nil {
+							return false
+						}
+					}
 				}
 				if arg.Value != nil || strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
 					return false
@@ -446,10 +455,10 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 				return "", false
 			}
 			words = []string{"make", path.Base(source)}
-			rt.DefaultMake = true
+			rt.DefaultMake, rt.ImplicitOutput = true, true
 		}
 		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && context && strings.HasPrefix(source, dir) {
-			if !makeEnvironment(stage.Commands[:i]) {
+			if !makeEnvironment(globals, stage.Commands[:i]) {
 				return "", false
 			}
 			rt.MakeTarget, rt.MakeOutput = words[1], strings.TrimPrefix(source, dir)

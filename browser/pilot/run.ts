@@ -344,30 +344,29 @@ async function run(request: BuildRequest): Promise<void> {
     // Generated assets belong to the Go build stage. A final COPY from
     // the build context still sees the original checkout.
     const sources = generated instanceof Map ? new Map([...files, ...generated]) : files
+    const checkoutRoot =
+      hasGit &&
+      target.runtime?.inventoryOnly === true &&
+      (!request.directory || request.directory === '.')
     const release = hasGit
-      ? await verifiedRelease(
-          request,
-          sha,
-          target.runtime?.inventoryOnly === true ? time : undefined,
-        )
+      ? await verifiedRelease(request, sha, checkoutRoot ? time : undefined)
       : undefined
-    const commit =
-      !release && hasGit && target.runtime?.inventoryOnly === true && !request.directory
-        ? {
-            tag: checkoutVersion(
-              sha,
-              time,
-              files.get('go.mod'),
-              target.runtime.implicitOutput === true,
-            ),
+    const revision = checkoutRoot
+      ? {
+          tag: checkoutVersion(
+            sha,
             time,
-          }
-        : undefined
-    if (commit) {
-      log(`Using the untagged shallow checkout version ${commit.tag}${modified ? '+dirty' : ''}`)
+            files.get('go.mod'),
+            target.runtime?.implicitOutput === true,
+            release?.tag,
+          ),
+          time,
+        }
+      : release
+    if (revision && revision.tag !== release?.tag) {
+      log(`Using the shallow checkout version ${revision.tag}${modified ? '+dirty' : ''}`)
     }
-    const revision = release ?? commit
-    if (release) {
+    if (release && revision?.tag === release.tag) {
       log(
         `Verified Go release ${release.tag} at ${sha}${modified ? ' (modified build context)' : ''}`,
       )

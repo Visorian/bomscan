@@ -129,7 +129,7 @@ func InspectSourceWithVersion(input io.Reader, version string) (*SourceHints, er
 	if goBuilds == 0 && len(stages) == 1 {
 		hints.Runtime = directRuntime(lex, args, stages[0])
 	} else if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
-		hints.Runtime = sourceRuntime(stages, goBuilds == 0)
+		hints.Runtime = sourceRuntime(args, stages, goBuilds == 0)
 		if rt := hints.Runtime; rt != nil && goBuilds == 1 {
 			// A derived stage can inherit GOFLAGS or a custom shell.
 			recipe := Recipe{Stages: stages}

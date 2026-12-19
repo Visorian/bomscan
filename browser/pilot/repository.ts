@@ -212,9 +212,9 @@ export async function verifiedRelease(
     return null
   }
   const api = `https://api.github.com/repos/${repo}`
-  // A shallow clone of the default branch also fetches tags pointing at HEAD.
+  // A shallow checkout can have a tag even when selected by branch or commit.
   // GitHub returns the peeled commit alongside each tag.
-  if ((!tag || tag === 'HEAD') && checkoutTime !== undefined) {
+  if (!releaseTag.test(tag) && checkoutTime !== undefined) {
     const tags = array(await githubJSON(`${api}/tags?per_page=100`, false))
     const matches = tags
       .map((item) => fields(item))
