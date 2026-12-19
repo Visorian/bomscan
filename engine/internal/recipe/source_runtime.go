@@ -15,6 +15,10 @@ import (
 type SourceRuntime struct {
 	Prebuilt           string       `json:"prebuilt,omitempty"`
 	Builder            string       `json:"builder,omitempty"`
+	BuilderStage       int          `json:"builderStage,omitempty"`   // Index of the stage producing the binary.
+	BuilderCommand     int          `json:"builderCommand,omitempty"` // Index of the build RUN within that stage.
+	WorkDir            string       `json:"workDir,omitempty"`
+	MakeTarget         string       `json:"makeTarget,omitempty"`
 	Context            bool         `json:"context,omitempty"` // The build copied the whole context and permits VCS stamping.
 	Base               string       `json:"base"`
 	Binary             string       `json:"binary"`
@@ -71,6 +75,7 @@ func sourceRuntime(stages []instructions.Stage, infer bool) *SourceRuntime {
 				return nil
 			}
 			if rt.Prebuilt == "" {
+				rt.BuilderStage = index
 				for {
 					parent, inherited := recipe.BaseStage(index)
 					if !inherited {
@@ -139,11 +144,19 @@ func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, i
 				continue
 			}
 			dir, context, canMake := buildInputs(stage.Commands[:i])
+			rt.BuilderCommand = i
+			if dir != "" {
+				rt.WorkDir = path.Clean(dir)
+			}
 			if infer {
 				// Don't evaluate Makefile recipes. Require a literal make target
 				// matching the source path and check the final entry point above.
-				return canMake && len(commands) == 1 && len(last) == 2 && last[0] == "make" &&
-					plainName.MatchString(last[1]) && dir+last[1] == file
+				if !canMake || len(commands) != 1 || len(last) != 2 || last[0] != "make" ||
+					!plainName.MatchString(last[1]) || dir+last[1] != file {
+					return false
+				}
+				rt.MakeTarget = last[1]
+				return true
 			}
 			build, ok := goBuild(last)
 			if !ok {

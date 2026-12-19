@@ -32,7 +32,7 @@ EXPOSE 80
 HEALTHCHECK CMD ["/bin/tool", "ready"]
 ENTRYPOINT ["/bin/tool"]`)
 	want := &SourceRuntime{
-		Builder: "golang:alpine", Context: true, Base: "alpine:latest",
+		Builder: "golang:alpine", Context: true, Base: "alpine:latest", BuilderCommand: 3, WorkDir: "/app",
 		Binary: "/bin/tool", Upgrade: true, Packages: []string{"tzdata", "ca-certificates"},
 		Links: []SourceLink{{Path: "/usr/bin/alias", Target: "/bin/tool"}, {Path: "/usr/local/bin/alias", Target: "/bin/tool"}},
 	}
@@ -82,9 +82,11 @@ ENTRYPOINT ["/server"]`)
 
 func TestInspectCrossBuild(t *testing.T) {
 	const dockerfile = `ARG TOOLCHAIN=1.25
-FROM golang:${TOOLCHAIN}-alpine AS builder
+FROM golang:${TOOLCHAIN}-alpine AS base
+FROM base AS builder
 WORKDIR /workspace
 RUN xx-go build -trimpath -a -o cli main.go
+RUN setcap cap_net_bind_service=+ep /workspace/cli
 FROM alpine:3.22
 RUN apk --no-cache add ca-certificates && update-ca-certificates
 COPY --from=builder /workspace/cli /usr/local/bin/
@@ -92,6 +94,7 @@ ENTRYPOINT ["cli"]`
 	hints := inspectHints(t, dockerfile)
 	want := &SourceRuntime{
 		Builder: "golang:1.25-alpine", Base: "alpine:3.22", Binary: "/usr/local/bin/cli",
+		BuilderStage: 1, BuilderCommand: 1, WorkDir: "/workspace", Capability: "cap_net_bind_service=+ep",
 		Packages: []string{"ca-certificates"}, InstallBeforeCopy: true, UpdateCertificates: true, Links: []SourceLink{},
 	}
 	if hints.GoEntry != "main.go" || !reflect.DeepEqual(hints.Runtime, want) {
@@ -121,7 +124,8 @@ COPY --from=builder /src/api /
 ENTRYPOINT ["/api"]`
 	hints := inspectHints(t, dockerfile)
 	rt := hints.Runtime
-	if rt == nil || rt.Builder != "golang:1.24.4" || rt.Prebuilt != "" || rt.Binary != "/api" || rt.Base != "gcr.io/distroless/static:latest-amd64" {
+	if rt == nil || rt.Builder != "golang:1.24.4" || rt.Prebuilt != "" || rt.Binary != "/api" ||
+		rt.Base != "gcr.io/distroless/static:latest-amd64" || rt.MakeTarget != "api" || rt.WorkDir != "/src" || rt.BuilderCommand != 4 {
 		t.Fatalf("unexpected make runtime %+v", rt)
 	}
 	for _, invalid := range []string{
