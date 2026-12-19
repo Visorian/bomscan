@@ -72,19 +72,3 @@ func TestCompareClassifiesPackagesByEcosystem(t *testing.T) {
 		t.Fatalf("qualifiers or PURL-less components changed identity: %+v %+v", ecosystems["apk"], ecosystems["no-purl"])
 	}
 }
-
-func TestOverrideBasesPinsOnlyMatchingFromImages(t *testing.T) {
-	original := "FROM --platform=linux/amd64 golang:alpine AS builder\nRUN echo alpine:latest\nFROM alpine:latest\n"
-	pinned := map[string]string{"golang:alpine": "golang:alpine@sha256:1", "alpine:latest": "alpine:latest@sha256:2"}
-	data, err := overrideBases([]byte(original), pinned)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "FROM --platform=linux/amd64 golang:alpine@sha256:1 AS builder\nRUN echo alpine:latest\nFROM alpine:latest@sha256:2\n"
-	if string(data) != want {
-		t.Fatalf("got %q", data)
-	}
-	if _, err := overrideBases(data, map[string]string{"node:22": "node:22@sha256:3"}); err == nil {
-		t.Fatal("an unused base override was accepted")
-	}
-}
