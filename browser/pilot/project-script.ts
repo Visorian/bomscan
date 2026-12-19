@@ -253,7 +253,7 @@ async function pack(vm: KernelHandle, outputs: readonly string[]) {
 
 // Parse the lock in the guest with its existing YAML implementation. Keep the
 // large workspace dependency tree on the mounted filesystem, outside tmpfs.
-async function readPnpmLock(vm: KernelHandle, root: string) {
+export async function readPnpmLock(vm: KernelHandle, root: string): Promise<unknown> {
   const lock = await vm.exec(
     '/bin/bun',
     [
