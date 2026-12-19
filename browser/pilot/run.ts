@@ -2,6 +2,7 @@ import { array, fields, parse } from '../../shared/json.ts'
 import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
+import { sha256 } from './inputs.ts'
 import { buildJS, nextRoutes } from './javascript.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
@@ -107,6 +108,7 @@ async function run(request: BuildRequest): Promise<void> {
   const dockerfile = files.get('Dockerfile')
   let recipe: Uint8Array | undefined
   if (dockerfile) {
+    log(`Dockerfile · sha256:${await sha256(dockerfile.slice())}`)
     try {
       recipe = await helper(module, 'recipe', dockerfile)
     } catch (error) {

@@ -140,26 +140,18 @@ Download the artifact and its CycloneDX JSON below the log. A bundle with no emb
 
 ### Compare the scan with local Bomscan
 
-Use the same engine revision and files for both scans. For a static Distroless Dockerfile that expects a prebuilt executable, place the downloaded executable in its original build context with mode `0755` and run the original Dockerfile with the same base digest. A different executable, including one built with different Go flags, can change the filesystem digest even if all package records agree.
+Use the same Bomscan version, platform and project commit. Run native Bomscan on the full checkout with the project's original Dockerfile and ignore files. Keep the original base references and record the resolved digests and any release build arguments. Check the Dockerfile SHA-256 in the browser log and `build.dockerfileSha256` in the native receipt against the file at that commit.
 
-To compile the executable independently, use the same Go SDK as the pilot. For a root command with a `go.sum` file and no vendor directory, run the following in a clean source checkout. Replace `tool` with the filename the Dockerfile copies.
+If the Dockerfile copies a prebuilt executable, build it first with the project's own instructions. For example, run `make coredns` in the CoreDNS checkout. Compiler versions, build flags and Git metadata can change the executable and the resulting filesystem digest.
 
-```nu
-with-env { GOOS: linux, GOARCH: amd64, CGO_ENABLED: "0", GOWORK: off, GOENV: off, GOTOOLCHAIN: local } {
-  go build -buildvcs=false -trimpath '-gcflags=all=-N -l -dwarf=false' '-ldflags=-s -w -buildid=' -mod=readonly -o tool .
-}
-```
+Compare the complete CycloneDX files byte for byte. Matching package names and versions alone cannot establish parity. A browser artifact scan may omit runtime packages or include dependencies the final stage leaves out.
 
-For standalone artifacts, the pilot treats the output as a root filesystem with the executable at `/<name>` or the tar contents at `/`. The equivalent local build starts `FROM scratch` and uses `COPY root/ /`. Keep the file names, contents and modes intact. Set the downloaded Go executable to mode `0755`. For a runtime tar, extract with `tar -xpf` in an isolated directory to preserve permissions. A default umask can change the filesystem digest.
-
-The following Linux check compares the complete CycloneDX JSON byte for byte for a Go executable, a JavaScript archive and a runtime filesystem with links and installed packages. It requires the same user namespace support as a local Bomscan build.
+The following Linux check tests the scanner with three synthetic fixtures for an executable, a JavaScript archive and a filesystem with links and installed packages. It requires the same user namespace support as a local Bomscan build.
 
 ```nu
 bun run build:engine
 bun run --cwd browser check:pilot
 ```
-
-Building the repository's Dockerfile locally answers a different question. Its final stage can include OS packages, a different compiler's standard library and dependencies installed by the image build. A browser build of selected bundles can also include code that the Dockerfile leaves out.
 
 ## Build and run the static site locally
 
