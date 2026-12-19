@@ -25,6 +25,7 @@ RUN npm ci && npm run package && \
     licenses report ./... > notices.txt && \
     CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=${VERSION}" -o /tool
 FROM alpine:latest
+MAINTAINER Example Team <team@example.invalid>
 COPY --from=0 /tool /bin/tool
 RUN apk upgrade --no-cache && apk add --no-cache tzdata ca-certificates && \
     ln -sf /bin/tool /usr/bin/alias && ln -sf /bin/tool /usr/local/bin/alias

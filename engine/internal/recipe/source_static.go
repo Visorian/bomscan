@@ -48,7 +48,7 @@ func staticBase(stages []instructions.Stage, builder int) string {
 			if !c.PrependShell || len(c.FlagsUsed) != 0 || len(c.Files) != 0 || !nginxTemplate.MatchString(strings.Join(c.CmdLine, " ")) {
 				return ""
 			}
-		case *instructions.LabelCommand, *instructions.UserCommand, *instructions.ExposeCommand,
+		case *instructions.LabelCommand, *instructions.MaintainerCommand, *instructions.UserCommand, *instructions.ExposeCommand,
 			*instructions.CmdCommand, *instructions.EntrypointCommand, *instructions.HealthCheckCommand,
 			*instructions.EnvCommand, *instructions.ArgCommand, *instructions.StopSignalCommand:
 		default:

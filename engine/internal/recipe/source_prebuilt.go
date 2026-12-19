@@ -46,7 +46,7 @@ func directRuntime(lex *shell.Lex, args []instructions.ArgCommand, stage instruc
 			if c.Path != "/" {
 				return nil
 			}
-		case *instructions.ArgCommand, *instructions.EnvCommand, *instructions.LabelCommand, *instructions.UserCommand,
+		case *instructions.ArgCommand, *instructions.EnvCommand, *instructions.LabelCommand, *instructions.MaintainerCommand, *instructions.UserCommand,
 			*instructions.ExposeCommand, *instructions.CmdCommand, *instructions.HealthCheckCommand, *instructions.StopSignalCommand:
 		default:
 			return nil
