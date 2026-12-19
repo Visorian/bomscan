@@ -1,5 +1,4 @@
 import { array, fields, parse } from '../../shared/json.ts'
-import { distrolessInventory } from './distroless.ts'
 import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
@@ -50,7 +49,7 @@ function log(message: string): void {
 /** Only the build worker sees the Go bridge. Each call releases its Wasm heap on exit. */
 async function helper(
   module: WebAssembly.Module,
-  operation: 'recipe' | 'tar' | 'executable',
+  operation: 'recipe' | 'tar' | 'executable' | 'runtime',
   buildInput: Uint8Array,
   artifact = '',
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -170,14 +169,17 @@ async function run(request: BuildRequest): Promise<void> {
     bytes: Uint8Array<ArrayBuffer>,
     path: string,
     description: string,
-    executable: boolean,
+    operation: 'executable' | 'tar' | 'runtime',
   ) {
     log(`Scanning ${path} with Bomscan`)
-    const json = await helper(module, executable ? 'executable' : 'tar', bytes, path)
+    const input = operation === 'runtime' ? JSON.stringify(target.runtime) : path
+    const json = await helper(module, operation, bytes, input)
     return {
-      artifact: new File([bytes], path, { type: 'application/octet-stream' }),
+      artifact: new File([operation === 'runtime' ? data : bytes], path, {
+        type: 'application/octet-stream',
+      }),
       components: array(fields(parse(new TextDecoder().decode(json))).get('components')).length,
-      sbom: new File([json], `${executable ? path : path.slice(0, -4)}.cdx.json`, {
+      sbom: new File([json], `${operation === 'tar' ? path.slice(0, -4) : path}.cdx.json`, {
         type: 'application/json',
       }),
       scope: description,
@@ -186,7 +188,15 @@ async function run(request: BuildRequest): Promise<void> {
   if (target.images.length > 0) {
     scope += ` Excluded Dockerfile images: ${target.images.join(', ')}.`
   }
-  const standalone = await inventory(data, filename, scope, go)
+  const runtime = target.runtime
+  if (runtime?.base.startsWith('gcr.io/distroless/') === true) {
+    const root = await assembleRuntime(runtime, data, log)
+    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. Only the executable and CycloneDX are kept.`
+    const result = await inventory(root, filename, description, 'runtime')
+    postMessage({ outputs: [result], sha })
+    return
+  }
+  const standalone = await inventory(data, filename, scope, go ? 'executable' : 'tar')
   const outputs: Inventory[] = [standalone]
   if (routes && !generated) {
     try {
@@ -199,15 +209,7 @@ async function run(request: BuildRequest): Promise<void> {
       log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
     }
   }
-  if (target.runtime?.base.startsWith('gcr.io/distroless/') === true) {
-    try {
-      outputs.push(await distrolessInventory(target.runtime, name, data, standalone.sbom, log))
-    } catch (error) {
-      log(
-        `Distroless declarations unavailable. ${error instanceof Error ? error.message : String(error)}`,
-      )
-    }
-  } else if (target.runtime) {
+  if (target.runtime) {
     const plan = target.runtime
     try {
       log(`Assembling ${plan.base} with the executable at ${plan.binary}`)
@@ -218,7 +220,7 @@ async function run(request: BuildRequest): Promise<void> {
       }
       const path = `${name}.rootfs.tar`
       try {
-        outputs.unshift(await inventory(root, path, description, false))
+        outputs.unshift(await inventory(root, path, description, 'tar'))
       } catch (error) {
         log(`Runtime scan failed. ${error instanceof Error ? error.message : String(error)}`)
         outputs.unshift({

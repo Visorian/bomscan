@@ -9,6 +9,7 @@ test('uses the single Go runtime destination only with the detected target', () 
   const runtime = {
     base: 'example:latest',
     binary: '/usr/bin/service',
+    capability: 'cap_net_raw=ep',
     upgrade: true,
     packages: ['tzdata'],
     links: [{ path: '/usr/bin/alias', target: '/usr/bin/service' }],

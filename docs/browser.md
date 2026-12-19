@@ -118,11 +118,17 @@ A Go Dockerfile that copies one executable from a previous stage can produce a s
 
 The guest can apply simple `apk upgrade`, `apk add` and `ln -sf` steps after the copy. The browser reads Alpine indexes and packages from a public mirror. The build log records each index URL and SHA-256 digest. Mirrors can briefly serve different package versions after an update. The guest uses apk from the same image tag to select and verify x86-64 packages with networking and package scripts disabled. The tar omits container configuration, file capabilities and build-stage commands such as license generation. Unsupported steps, inaccessible images and package errors leave the standalone output available. A failed runtime scan is labeled separately.
 
-### Distroless package declarations
+### Static Distroless runtimes
 
-For a Go executable copied into `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag, the pilot can also produce `<name>.runtime.json` and `<name>.runtime.cdx.json`. The first file records the image digests, source revision, Debian package declarations and executable hash. The second combines the executable scan with the Debian release and declared packages. Each added component carries the source lockfile URL. The standalone CycloneDX file still covers only the executable.
+For a single Go executable copied into `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag, the pilot scans a temporary filesystem. You get the executable and one CycloneDX document for the whole runtime. The browser discards the filesystem after the scan.
 
-The browser looks up the tag and its amd64 variant in Google Artifact Registry. Both must point to a common Distroless source revision. The pilot reads that revision's static package list, derived package rules and Debian lockfile. It checks the SHA-256 of `base-files` from the Debian mirror at `mirrors.sdu.edu.cn` before the offline guest reads `/etc/debian_version`. If this lookup fails, the executable scan stays available. This process neither downloads the image layers nor produces a root filesystem. The declarations cannot confirm installed files, file capabilities or image configuration.
+The tab resolves the image index and Linux amd64 tag in Google Artifact Registry. Both must identify a common upstream source revision. The pilot reads that revision's package selection, Debian lockfile, user and group definitions, home directories and OS configuration. The offline guest unpacks the verified Debian files and uses the original package control records, checksums and copyright files. It builds the certificate bundle and preserves numeric owners and file modes. It never runs Debian maintainer scripts.
+
+If the build stage sets a single Linux file capability on the executable with a literal `setcap` command, Bomscan includes the corresponding extended attribute in its filesystem fingerprint. The downloaded executable receives no privileges.
+
+The tab downloads Debian packages from `mirrors.sdu.edu.cn` and checks each SHA-256 against the upstream lock. Live mirrors remove superseded certificate updates. When you build the pilot, it also collects Debian's archived `ca-certificates` updates with versions of the form `YYYYMMDD~debNuN` and their sources from Debian Snapshot. The tab reads only the archive named by the selected package digest. It never installs these certificates as browser or system trust roots.
+
+This path supports the static Debian rules above. An unsupported rule or missing archive stops the runtime scan. You can set an entry point to inspect the executable alone. The pilot has no copy of the registry layers. Upstream changes to the build rules can change the filesystem digest.
 
 ### Download the results
 
@@ -130,7 +136,17 @@ Download the artifact and its CycloneDX JSON below the log. A bundle with no emb
 
 ### Compare the scan with local Bomscan
 
-Use the same engine revision and files for both scans. The pilot treats the output as a root filesystem with the executable at `/<name>` or the tar contents at `/`. The equivalent local build starts `FROM scratch` and uses `COPY root/ /`. Keep the file names, contents and modes intact. Set the downloaded Go executable to mode `0755`. For a runtime tar, extract with `tar -xpf` in an isolated directory to preserve permissions. A default umask can change the filesystem digest.
+Use the same engine revision and files for both scans. For a static Distroless Dockerfile that expects a prebuilt executable, place the downloaded executable in its original build context with mode `0755` and run the original Dockerfile with the same base digest. A different executable, including one built with different Go flags, can change the filesystem digest even if all package records agree.
+
+To compile the executable independently, use the same Go SDK as the pilot. For a root command with a `go.sum` file and no vendor directory, run the following in a clean source checkout. Replace `tool` with the filename the Dockerfile copies.
+
+```nu
+with-env { GOOS: linux, GOARCH: amd64, CGO_ENABLED: "0", GOWORK: off, GOENV: off, GOTOOLCHAIN: local } {
+  go build -buildvcs=false -trimpath '-gcflags=all=-N -l -dwarf=false' '-ldflags=-s -w -buildid=' -mod=readonly -o tool .
+}
+```
+
+For standalone artifacts, the pilot treats the output as a root filesystem with the executable at `/<name>` or the tar contents at `/`. The equivalent local build starts `FROM scratch` and uses `COPY root/ /`. Keep the file names, contents and modes intact. Set the downloaded Go executable to mode `0755`. For a runtime tar, extract with `tar -xpf` in an isolated directory to preserve permissions. A default umask can change the filesystem digest.
 
 The following Linux check compares the complete CycloneDX JSON byte for byte for a Go executable, a JavaScript archive and a runtime filesystem with links and installed packages. It requires the same user namespace support as a local Bomscan build.
 

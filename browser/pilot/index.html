@@ -104,9 +104,9 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
           filesystem archive omits image configuration.
         </p>
         <p>
-          For supported static Distroless bases, the tab reads Google Artifact Registry metadata,
-          the upstream package list and a verified Debian package. A separate report combines the
-          executable scan with the declared dependencies. It does not scan the image layers.
+          For supported static Distroless bases, the tab uses Google Artifact Registry metadata to
+          find the build sources. It verifies the Debian archives, reconstructs the runtime files
+          and scans them with the executable. It discards the temporary filesystem after the scan.
           Downloads last until the next build or until you close this tab.
         </p>
         <a href="licenses/NOTICE.md">Software notices</a>

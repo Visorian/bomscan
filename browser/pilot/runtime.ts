@@ -2,6 +2,7 @@ import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
 import { array, boolean, fields, string } from '../../shared/json.ts'
+import { distrolessBase } from './distroless.ts'
 import { sha256 } from './inputs.ts'
 import { officialImage } from './official.ts'
 
@@ -15,6 +16,7 @@ const packagePath = /^\/inputs\/((?:main|community)\/x86_64\/([a-zA-Z0-9][\w.+-]
 export interface RuntimePlan {
   base: string
   binary: string
+  capability?: string
   packages: string[]
   upgrade: boolean
   links: { path: string; target: string }[]
@@ -23,6 +25,7 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
   return {
     base: string(hint.get('base')),
     binary: string(hint.get('binary')),
+    ...(hint.has('capability') ? { capability: string(hint.get('capability')) } : {}),
     packages: array(hint.get('packages')).map((item) => string(item)),
     upgrade: boolean(hint.get('upgrade')),
     links: array(hint.get('links')).map((item) => {
@@ -218,7 +221,9 @@ export async function assembleRuntime(
   })
   try {
     await command(vm, 'mkdir', ['-p', '/tmp/root', '/tmp/tools'])
-    if (plan.base !== 'scratch') {
+    if (plan.base.startsWith('gcr.io/distroless/')) {
+      await distrolessBase(plan, inputs, vm, log)
+    } else if (plan.base !== 'scratch') {
       await unpack(inputs, vm, plan.base, 'root', log)
     }
     await command(vm, 'sh', ['-ec', copy, 'copy', plan.binary, plan.binary])
