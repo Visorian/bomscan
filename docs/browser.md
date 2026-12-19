@@ -84,13 +84,19 @@ The pilot reads the Dockerfile to find a Go or esbuild target and a package scri
 
 **Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker and keeps verified inputs for another attempt. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
 
+### Static sites on Nginx
+
+When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, **Automatic** skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
+
 ### Next.js route bundles
 
 If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Automatic** prioritizes those runtime dependencies. The pilot reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
 
 For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
 
-When the final stage copies Next.js standalone output, the guest can install a subset of the locked workspace for Linux x64 and use the matching ARM64 compiler as a guest tool. It runs Turbopack on the framework alone with standalone output enabled. It uses esbuild to identify server imports from the routes and Next.js to trace their files. The scan includes the package manifests those traces produced. It skips the project’s Next.js configuration, rendered pages and generated application code. If tracing fails or runs out of time, the log says which step stopped and the runner install proceeds separately.
+When the final stage copies Next.js standalone output, the guest can install a subset of the locked workspace for Linux x64. For Turbopack, it uses the matching ARM64 compiler to build the framework alone with standalone output enabled. For supported Webpack builds, it follows server imports and uses Next.js file tracing for executable assets. This also works when the final stage has no separate package install. The scan covers traced manifests and supported assets. It skips the project's Next.js configuration, rendered pages and generated application code. Dynamic imports and custom build rules can change which packages ship.
+
+If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
 
 For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
 
@@ -122,7 +128,9 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 ### Runtime filesystems
 
-For a supported Go build with cgo disabled, **Automatic** runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands and a limited set of literal Make targets. It skips frontend scripts for direct scan-only builds. If Go requires generated files, select **Run project scripts**. A `.buildinfo.elf` download contains scan metadata and cannot run independently.
+For a supported Go build with cgo disabled, **Automatic** runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It checks the source of the driver without running it. It skips frontend scripts for direct scans. If Go requires generated files, select **Run project scripts**. A `.buildinfo.elf` download contains scan metadata and cannot run independently.
+
+For supported staged builds the pilot reads the Go version from the builder’s Linux amd64 image history and can derive an untagged checkout version from the commit time and hash. For an Alpine runtime it can select the upstream minirootfs release from the Docker Library report. It checks the archive checksum and requires every installed package and version to match the report before it applies the runtime package instructions.
 
 When the builder copies the checkout, the pilot applies Docker ignore patterns before resolving Go dependencies. For an explicit release tag it verifies that the tag resolves to the selected commit. It uses that tag for a declared `VERSION` build argument and for Go version stamping when the builder has Git metadata. Ignored tracked files can mark this context as modified. Arbitrary build arguments, untracked files and changes made by skipped commands can affect the result.
 
@@ -156,7 +164,7 @@ Use the same Bomscan version, platform and project commit. Run native Bomscan on
 
 If the Dockerfile copies a prebuilt executable, build it first with the project's own instructions. For example, run `make coredns` in the CoreDNS checkout. Compiler versions, build flags and Git metadata can change the executable and the resulting filesystem digest.
 
-Compare the complete CycloneDX files byte for byte. Matching package names and versions alone cannot establish parity. A browser artifact scan may omit runtime packages or include dependencies the final stage leaves out.
+Compare the final-stage inventories by group, package name and version, counting each occurrence. Check both directions for missing or additional software. Keep build artifacts and lockfile inventories separate. Identical software lists can still have different dependency edges, paths, metadata or filesystem digests. Compare those fields separately if you need them.
 
 The following Linux check compares the Wasm scanner with the native directory cataloger on an executable, a JavaScript archive and a filesystem with links and installed packages. It uses a user namespace for ownership and never creates a Dockerfile. It also checks that a later copy takes precedence over an earlier install when Bomscan assigns component IDs. These scanner checks cannot establish parity for a project build.
 
