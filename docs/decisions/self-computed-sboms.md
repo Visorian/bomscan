@@ -6,9 +6,10 @@ bomscan computes an image SBOM for a repository without CI SBOMs with the native
 engine in [`engine/`](../../engine). The engine parses the repository's
 Dockerfile with BuildKit's parser, runs the stages the target needs in rootless
 Linux user, mount and PID namespaces on kernel overlayfs, and catalogs the
-finished target filesystem with a pinned, patched Syft. It writes CycloneDX and a
-receipt that names the reconstructed filesystem digest, the platform and the
-SBOM checksum. [Inventory engine](../engine.md) describes how it works.
+finished target filesystem with its native cataloger or the pinned Syft build.
+It writes CycloneDX and a receipt that names the reconstructed filesystem
+digest, the platform and the SBOM checksum. [Inventory engine](../engine.md)
+describes how it works.
 
 The engine's `fetch` mode catalogs a published registry image the same way. It is
 the reference for agreement checks, and the right source whenever the image
@@ -53,56 +54,55 @@ for these reasons:
 
 ## Public comparisons
 
-Each fixture in [validation/public/fixtures.json](../../validation/public/fixtures.json)
-is a public repository whose release workflow builds and publishes its image
-from the same Dockerfile. `bomscan-compare` checks the published image index's
-BuildKit SLSA provenance: the source revision must equal the fixture revision and
-the base image digests must equal the fixture's pins. It then checks out the
-release tag like a tag-triggered CI job, builds with the engine against those
-base digests, fetches the published image with the engine, and compares the two
-CycloneDX inventories.
+For each [public fixture](../../validation/public/fixtures.json),
+`bomscan-compare` verifies the published image's BuildKit SLSA provenance against
+the recorded source revision and base digests. It checks out the release tag
+and builds with the original Dockerfile and ignore files. The engine's receipt
+must name the same Dockerfile SHA-256 as the checkout. The build resolves base
+tags as written, so they can differ from the publisher's recorded digests.
 
-A package is a PURL type, namespace and name plus one version. Qualifiers such as
-architecture or distro are ignored. Missing means only in the published image,
-extra only in the build. Version-mismatched counts packages present in both with
-different version sets.
+The tool then fetches the published image and compares the two CycloneDX
+inventories by package. It counts each version once and ignores qualifiers such
+as architecture or distro. Missing packages appear only in the published
+image. Extra packages appear only in the build. A version mismatch means the
+package appears in both with different version sets.
 
 | Fixture                                                                                                       | Published image (linux/amd64)                   | Build | Fetch | Shared | Missing | Extra | Version-mismatched |
 | ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ----- | ----- | ------ | ------- | ----- | ------------------ |
-| [Umami v3.5.0](../../validation/public/umami.json), multi-stage Node.js (pnpm, Next.js)                       | `ghcr.io/umami-software/umami@sha256:27775432…` | 430   | 429   | 428    | 0       | 0     | 2                  |
-| [Mailpit v1.34.0](../../validation/public/mailpit.json), Go, with an npm front-end build in the builder stage | `ghcr.io/axllent/mailpit@sha256:5040a9c5…`      | 71    | 71    | 71     | 0       | 0     | 0                  |
+| [Umami v3.5.0](../../validation/public/umami.json), multi-stage Node.js (pnpm, Next.js)                       | `ghcr.io/umami-software/umami@sha256:27775432…` | 430   | 429   | 416    | 0       | 0     | 13                 |
+| [Mailpit v1.34.0](../../validation/public/mailpit.json), Go, with an npm front-end build in the builder stage | `ghcr.io/axllent/mailpit@sha256:5040a9c5…`      | 71    | 71    | 56     | 0       | 0     | 15                 |
 
-By ecosystem (build / fetch / shared):
+The table breaks down build, fetch and shared counts by ecosystem.
 
 | Fixture | apk          | npm             | golang       | generic   | no PURL   |
 | ------- | ------------ | --------------- | ------------ | --------- | --------- |
-| Umami   | 31 / 31 / 31 | 397 / 396 / 395 | —            | 1 / 1 / 1 | 1 / 1 / 1 |
-| Mailpit | 17 / 17 / 17 | —               | 53 / 53 / 53 | —         | 1 / 1 / 1 |
+| Umami   | 31 / 31 / 30 | 397 / 396 / 384 | —            | 1 / 1 / 1 | 1 / 1 / 1 |
+| Mailpit | 17 / 17 / 4  | —               | 53 / 53 / 52 | —         | 1 / 1 / 0 |
 
-Both of Umami's mismatches come from the runner stage's unlocked `pnpm add`, not
-from the engine. The build resolved `graceful-fs` 4.2.12 and `sql-escaper` 1.7.0,
-which npm published after the image was created at 2026-11-12T02:59Z (at
-2026-11-12T12:06Z and 2026-11-16T05:07Z). The image carries only 4.2.11 and
-1.5.2. Every lockfile-installed
-package, every Alpine package and every Go module matched.
+Umami's rebuild differed on 12 npm packages and Alpine's `zstd-libs`.
+The runner stage installs packages outside the lockfile. For example, the
+rebuild included `sql-escaper` 1.10.5 and the published image included 1.5.2.
 
-Wall time and memory, cold caches, one run each:
+Mailpit's release workflow passes `VERSION=v1.34.0`. The Dockerfile uses
+`golang:alpine` and `alpine:latest` and runs `apk upgrade`. The rebuild used
+Go 1.27.5 and Alpine 3.25.1. The published image contained Go 1.27.4 and
+Alpine 3.24.4. Thirteen Alpine package versions also differed.
+
+Each measurement below covers one run with cold caches.
 
 | Fixture | Build wall | Build cgroup peak | Build largest process | Fetch wall | Fetch cgroup peak | Fetch largest process |
 | ------- | ---------- | ----------------- | --------------------- | ---------- | ----------------- | --------------------- |
-| Umami   | 151.6 s    | 10.3 GiB          | 2.9 GiB               | 32.3 s     | 2.1 GiB           | 0.63 GiB              |
-| Mailpit | 61.3 s     | 2.7 GiB           | 0.72 GiB              | 2.6 s      | 0.12 GiB          | 0.09 GiB              |
+| Umami   | 107.6 s    | 10.73 GiB         | 3.16 GiB              | 33.3 s     | 0.46 GiB          | 0.08 GiB              |
+| Mailpit | 41.4 s     | 1.75 GiB          | 0.28 GiB              | 2.5 s      | 0.06 GiB          | 0.03 GiB              |
 
 The cgroup peak covers the engine, its `RUN` commands and Syft in one transient
 systemd scope, including page cache charged to it. The largest process is the
 peak resident set size of a single process. Build time includes downloading base
-images and every package the Dockerfile installs. Measured on 2026-11-17 on a
-24-CPU, 58 GiB Linux 7.2.8 workstation with engine
-`64a9a5d26153a9e21a3937cec4051c807205a6ae3f6e255d3b4b0659afd2a368` and Syft
-`86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098`. These are
-single observations, not a benchmark.
+images and every package the Dockerfile installs. The runs used
+a 24-CPU, 58 GiB Linux 7.2.8 workstation on 2026-12-19 with Bomscan
+`0.6.1-16-gbdedd6b`. Both summaries include the engine and Syft checksums.
 
-A first Mailpit run cloned the revision without its tag. Go then stamped the
+An earlier Mailpit run cloned the revision without its tag. Go then stamped the
 main module as a pseudo-version (`v0.0.0-20261117065328-55a301791fed+dirty`)
 instead of `v1.34.0+dirty`. That was the only difference. The build context's
 Git state is a build input.
@@ -142,7 +142,7 @@ records stay local and are not needed to read these summaries.
   Syft and run the installer and the application adapter. No container runtime
   or daemon is needed.
 - Network access for base images and for anything the Dockerfile downloads.
-- Enough memory and disk for the target's own build. Umami needed about 10 GiB
+- Enough memory and disk for the target's own build. Umami needed about 11 GiB
   of cgroup memory, and the build cache keeps base layers and instruction
   snapshots.
 
@@ -160,8 +160,7 @@ records stay local and are not needed to read these summaries.
   artifact.
 - Mutable base tags, unlocked installs and package upgrades resolve when the
   engine builds, so a computed inventory can differ from an image built
-  earlier, as Umami's two npm packages show. Base digests can be pinned only
-  when provenance or another record names them.
+  earlier. The native receipt records the resolved base digests.
 - The Git state of the build context, such as tags, can change stamped versions.
 - Native ELF ownership from earlier stages can identify packages that a scan
   of the published image would miss. Both scan paths now inspect retained
