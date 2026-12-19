@@ -47,9 +47,13 @@ const expectedV1 = /Yarn v1 lockfile/u
 
 test('rewrites Yarn v1 resolved URLs to the guest registry and rejects foreign hosts', () => {
   const { lockfile, pins } = rewriteYarnLockForGuest(sampleLock, 'http://npm.invalid', registryPin)
-  assert.ok(lockfile.includes('resolved "http://npm.invalid/@scope/lib/-/lib-1.2.3.tgz"'))
-  assert.ok(lockfile.includes('resolved "http://npm.invalid/helper/-/helper-2.1.0.tgz"'))
-  assert.equal(lockfile.includes('registry.yarnpkg.com'), false)
+  assert.deepEqual(
+    parseYarnLock(lockfile).entries.map((entry) => entry.resolved),
+    [
+      'http://npm.invalid/@scope/lib/-/lib-1.2.3.tgz',
+      'http://npm.invalid/helper/-/helper-2.1.0.tgz',
+    ],
+  )
   assert.equal(pins.get('/@scope/lib/-/lib-1.2.3.tgz')?.version, '1.2.3')
   assert.equal(pins.get('/helper/-/helper-2.1.0.tgz')?.version, '2.1.0')
 
