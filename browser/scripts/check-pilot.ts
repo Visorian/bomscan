@@ -74,9 +74,13 @@ function runtime(root: string) {
     'P:busybox\nV:1.38.0-r9\nA:x86_64\nF:bin\nR:busybox\n\n',
   )
   linkSync(join(root, 'usr/lib/packages'), join(root, 'lib/apk/db/installed'))
-  return execFileSync('tar', ['-cf', '-', './usr', './lib', './bin', './etc', './tmp'], {
-    cwd: root,
-  })
+  return execFileSync(
+    'tar',
+    ['-cf', '-', '--owner=0', '--group=0', './usr', './lib', './bin', './etc', './tmp'],
+    {
+      cwd: root,
+    },
+  )
 }
 
 const throughSymlink = /build output "bin\/sh" is not a directory/u
@@ -125,6 +129,21 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
   const actual = await scan(module, operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
   if (fixture === 'runtime') {
     assert.ok(expected.includes('pkg:apk/alpine/busybox@1.38.0-r9'))
+    // Runtime owners belong to the base. COPY from the host instead resets them to root.
+    const owned = execFileSync('tar', [
+      '-cf',
+      '-',
+      '--owner=65532',
+      '--group=65532',
+      '-C',
+      root,
+      '.',
+    ])
+    const normalized = await scan(module, 'tar', 'outputs.tar', owned)
+    assert.equal(normalized, expected)
+    const retained = await scan(module, 'runtime', 'runtime.tar', owned)
+    assert.notEqual(retained, normalized)
+    assert.equal(await scan(module, 'runtime', 'runtime.tar', input), expected)
     // Rename only the archive entry. The fixture never writes through the link.
     const unsafe = execFileSync(
       'tar',
