@@ -144,3 +144,29 @@ test('keeps target optionals while omitting unrequested tool peers from the isol
   )
   assert.ok(fields(fields(parse(staged.lock)).get('snapshots')).has('tool@1.2.0'))
 })
+
+test('Webpack traces keep optional runtime peers and skip unused Next.js compilers', () => {
+  const snapshot = 'next@16.1.0(react@19.0.0)'
+  const swc = '@next/swc-linux-x64-musl'
+  const pages = {
+    ...lock,
+    packages: {
+      ...lock.packages,
+      [`${swc}@16.1.0`]: pkg,
+      'unrelated@1.0.0': { ...pkg, peerDependenciesMeta: { peer: { optional: true } } },
+      'peer@1.2.0': pkg,
+    },
+    snapshots: {
+      ...lock.snapshots,
+      [snapshot]: { ...lock.snapshots[snapshot], optionalDependencies: { [swc]: '16.1.0' } },
+      [`${swc}@16.1.0`]: {},
+      'unrelated@1.0.0': { optionalDependencies: { peer: '1.2.0' } },
+      'peer@1.2.0': {},
+    },
+  }
+  const imports = new Map([['unrelated', { specifier: '1.0.0', version: '1.0.0' }]])
+  const projected = traceWorkspace(pages, '^16.0.0', imports, true)
+  const snapshots = fields(fields(parse(projected.lock)).get('snapshots'))
+  assert.ok(snapshots.has('peer@1.2.0'))
+  assert.ok(!snapshots.has(`${swc}@16.1.0`))
+})

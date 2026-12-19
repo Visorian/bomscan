@@ -11,7 +11,7 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 )
 
-// RunnerPnpm describes a separate final-stage install into an empty manifest.
+// RunnerPnpm describes a final-stage install or a copied standalone server.
 // Only resolved registry inputs cross into the guest.
 type RunnerPnpm struct {
 	Base       string   `json:"base"`
@@ -49,6 +49,7 @@ func sourceRunner(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 		return nil
 	}
 	var r runnerInstall
+	var assets bool
 	r.Base = stage.BaseName
 	for i, op := range stage.Commands {
 		switch c := op.(type) {
@@ -59,24 +60,41 @@ func sourceRunner(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 			}
 			r.WorkDir = dir
 		case *instructions.CopyCommand:
-			if r.Packages != nil {
-				// Application files can be layered over the runner install.
-				if from, ok := recipe.StageIndex(c.From); !ok || from >= last {
-					return nil
-				}
-				if len(c.SourcePaths) == 1 && len(c.ExcludePatterns) == 0 && !c.Parents {
-					src := strings.TrimSuffix(c.SourcePaths[0], "/")
-					dest := strings.TrimSuffix(c.DestPath, "/")
-					if runtimePath(src) && strings.HasSuffix(src, "/.next/standalone") && (dest == "." || dest == r.WorkDir) {
-						if r.Standalone {
+			from, staged := recipe.StageIndex(c.From)
+			if c.From != "" && (!staged || from >= last) {
+				return nil
+			}
+			if r.WorkDir != "" && len(c.SourcePaths) == 1 && len(c.SourceContents) == 0 && !c.Parents && len(c.ExcludePatterns) == 0 {
+				src := strings.TrimSuffix(c.SourcePaths[0], "/")
+				dest := strings.TrimSuffix(c.DestPath, "/")
+				switch {
+				case c.From != "" && runtimePath(src) && strings.HasSuffix(src, "/.next/standalone") && (dest == "." || dest == r.WorkDir):
+					if r.Standalone {
+						return nil
+					}
+					if r.Packages == nil {
+						version, ok := standaloneBuilder(stages[from], src)
+						if !ok || r.Global || r.empty || r.workspace != "" {
 							return nil
 						}
-						r.Standalone = true
+						r.Version = version
 					}
+					r.Standalone = true
+					continue
+				case r.Packages != nil && c.From != "":
+					// The separate runner install also allows staged application files.
+					continue
+				case c.From != "" && runtimePath(src) && strings.HasSuffix(src, "/.next/static") && (dest == "./.next/static" || dest == r.WorkDir+"/.next/static"),
+					c.From == "" && (src == "/public" || src == "public" || src == "./public") && (dest == "./public" || dest == r.WorkDir+"/public"),
+					c.From == "" && dest == "/usr/local/bin" && strings.HasSuffix(src, ".sh") && sourcePath.MatchString(src) && fs.ValidPath(src):
+					assets = true
+					continue
 				}
+			}
+			if r.Packages != nil && c.From != "" {
 				continue
 			}
-			if !singleCopy(c) || c.From != "" || r.workspace != "" || !runtimePath(c.DestPath) || r.WorkDir == "" || strings.HasPrefix(c.DestPath, r.WorkDir+"/") {
+			if r.Packages != nil || !singleCopy(c) || c.From != "" || r.workspace != "" || !runtimePath(c.DestPath) || r.WorkDir == "" || strings.HasPrefix(c.DestPath, r.WorkDir+"/") {
 				return nil
 			}
 			src := strings.TrimPrefix(c.SourcePaths[0], "./")
@@ -103,6 +121,11 @@ func sourceRunner(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 		}
 	}
 	if r.Packages == nil {
+		if !r.Standalone || r.Global || r.empty || r.workspace != "" {
+			return nil
+		}
+		r.Packages = []string{}
+	} else if assets {
 		return nil
 	}
 	return &r.RunnerPnpm
@@ -163,7 +186,7 @@ func (r *runnerInstall) step(args []string) bool {
 		}
 		r.APK = rt.Packages
 	case "npm":
-		if len(args) != 4 || r.Global || args[1] != "install" || (args[2] != "-g" && args[2] != "--global") {
+		if len(args) != 4 || r.Global || r.Standalone || args[1] != "install" || (args[2] != "-g" && args[2] != "--global") {
 			return false
 		}
 		m := pnpmRelease.FindStringSubmatch(args[3])
@@ -253,4 +276,46 @@ var overrideRange = regexp.MustCompile(`^/\^overrides:/\{(\w+)=1;print;next\}\s+
 func extractsOverrides(program string) bool {
 	m := overrideRange.FindStringSubmatch(program)
 	return m != nil && m[1] == m[2] && m[2] == m[3] && m[3] == m[4]
+}
+
+// A builder can guard its install with a CI condition. Read only literal
+// Corepack and pnpm invocations. No shell text is forwarded to the browser.
+func standaloneBuilder(stage instructions.Stage, source string) (string, bool) {
+	lex := shell.NewLex('\\')
+	lex.RawQuotes, lex.RawEscapes, lex.SkipUnsetEnv = true, true, true
+	var version, dir string
+	var install, prepared bool
+	for _, cmd := range stage.Commands {
+		switch c := cmd.(type) {
+		case *instructions.WorkdirCommand:
+			dir = strings.TrimSuffix(c.Path, "/")
+		case *instructions.RunCommand:
+			if !c.PrependShell || len(c.CmdLine) != 1 || len(c.Files) != 0 {
+				continue
+			}
+			words, err := lex.ProcessWords(c.CmdLine[0], scriptValues{})
+			if err != nil {
+				return "", false
+			}
+			for i, word := range words {
+				if i > 0 && words[i-1] != "&&" && words[i-1] != "then" && !strings.HasSuffix(words[i-1], ";") {
+					continue
+				}
+				args := words[i:]
+				switch {
+				case word == "corepack" && len(args) >= 4 && args[1] == "prepare" && strings.TrimSuffix(args[3], ";") == "--activate":
+					if prepared || install || (args[2] != "pnpm@latest" && !pnpmRelease.MatchString(args[2])) {
+						return "", false
+					}
+					version, prepared = strings.TrimPrefix(args[2], "pnpm@"), true
+				case word == "pnpm" && len(args) >= 2 && args[1] == "install":
+					if install || source != dir+"/.next/standalone" {
+						return "", false
+					}
+					install = true
+				}
+			}
+		}
+	}
+	return version, install && prepared
 }

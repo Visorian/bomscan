@@ -2,8 +2,8 @@ import { createKernel, fetchRoutes, MemoryFs } from 'unkernel/web'
 
 import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
-import { PACKAGE, registryPin } from './javascript-npm.ts'
-import { pnpmTool } from './pnpm-tool.ts'
+import { PACKAGE, registryPin, resolvePackage } from './javascript-npm.ts'
+import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import { runnerNext } from './runner-next.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
 
@@ -105,18 +105,19 @@ if [ -f /archives/global ]; then
 fi
 `
 
-/** Resolve only the final stage's explicit add to an empty workspace. This
- * guest never runs a project or dependency script. Its output is the actual
- * package manifests in the installed tree, including vendored subpackages. */
+/** Read manifests from a standalone copy and any separate runner install.
+ * Both workspaces stay isolated from project scripts and lifecycle hooks. */
 export async function runnerPnpm(
   plan: RunnerPnpm,
   files: ReadonlyMap<string, Uint8Array>,
   log: (message: string) => void,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; copied: string[] }> {
+  const onlyTrace = plan.packages.length === 0
   if (
-    !versionPattern.test(plan.version) ||
+    (!versionPattern.test(plan.version) && !(onlyTrace && plan.version === 'latest')) ||
     !workdirPattern.test(plan.workdir) ||
-    plan.packages.length === 0 ||
+    (onlyTrace &&
+      (plan.standalone !== true || plan.global === true || plan.overrides !== undefined)) ||
     plan.packages.length > 64 ||
     !plan.packages.every(specifier)
   ) {
@@ -130,83 +131,97 @@ export async function runnerPnpm(
     }
     inputs.writeFile('overrides', runnerWorkspace(bytes))
   }
-  log(`Installing final-stage dependencies with pnpm ${plan.version} for Linux x64 musl`)
+  const requested = onlyTrace ? (pnpmVersion(files) ?? plan.version) : plan.version
+  const version =
+    requested === 'latest' ? (await resolvePackage(new Map(), 'pnpm', 'latest')).version : requested
+  log(
+    onlyTrace
+      ? `Tracing the standalone server with pnpm ${version}`
+      : `Installing final-stage dependencies with pnpm ${version} for Linux x64 musl`,
+  )
   const [tool, libraries] = await Promise.all([
-    pnpmTool(plan.version),
-    fetch('./runtime-libs.tar.gz'),
+    pnpmTool(version),
+    onlyTrace ? undefined : fetch('./runtime-libs.tar.gz'),
     plan.global === true ? globalPnpm(inputs, plan.version) : undefined,
   ])
-  if (!libraries.ok) {
-    throw new Error('Could not load the guest runtime libraries.')
+  if (libraries) {
+    if (!libraries.ok) {
+      throw new Error('Could not load the guest runtime libraries.')
+    }
+    inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
+    inputs.writeFile('pnpm', tool)
   }
-  inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
-  inputs.writeFile('pnpm', tool)
   const dir = plan.workdir === '/' ? '' : plan.workdir
   const copied: string[] = []
   if (plan.standalone === true) {
     try {
       // Leave room for the original runner install, base and scanner within
       // the automatic build's ten-minute deadline.
-      const remaining = Math.floor(390_000 - performance.now())
+      const remaining = Math.floor((onlyTrace ? 500_000 : 390_000) - performance.now())
       if (remaining < 1) {
         throw new Error('Insufficient time remaining for the optional trace.')
       }
       const output = await runnerNext(files, tool, log, AbortSignal.timeout(remaining))
       for (const [path, content] of output) {
-        inputs.writeFile(`trace/${path}`, content)
+        inputs.writeFile(onlyTrace ? `root${dir}/${path}` : `trace/${path}`, content)
         copied.push(`${dir}/${path}`.slice(1))
       }
       log(`Collected ${String(output.size)} manifests from Next.js traces`)
     } catch (error) {
+      if (onlyTrace) {
+        throw error
+      }
       log(`Standalone trace unavailable. ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
-    net: fetchRoutes(undefined, { 'npm.invalid': runnerRegistry(log) }),
-    memoryMiB: 2048,
+    ...(onlyTrace ? {} : { net: fetchRoutes(undefined, { 'npm.invalid': runnerRegistry(log) }) }),
+    memoryMiB: onlyTrace ? 256 : 2048,
     mounts: { '/archives': { fs: inputs, readOnly: true } },
   })
   try {
-    const root = '/tmp/root'
-    const cwd = `${root}${dir}`
-    const prepared = await vm.exec('sh', ['-ec', setup, 'runner', cwd])
-    if (prepared.exitCode !== 0) {
-      throw new Error(prepared.stderr || 'Could not prepare pnpm runner.')
-    }
-    log(`Resolving ${String(plan.packages.length)} runner dependencies in the isolated guest`)
-    const result = await vm.exec(
-      '/bin/pnpm',
-      [
-        'add',
-        '--ignore-scripts',
-        '--os=linux',
-        '--cpu=x64',
-        '--libc=musl',
-        `--registry=${guestRegistry}`,
-        '--config.fetch-retries=0',
-        '--config.fetch-timeout=120000',
-        ...plan.packages,
-      ],
-      {
-        cwd,
-        env: {
-          HOME: '/tmp',
-          PATH: '/bin:/usr/bin',
-          CI: 'true',
-          NO_COLOR: '1',
-          NODE_ENV: 'production',
-          PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+    const root = onlyTrace ? '/archives/root' : '/tmp/root'
+    if (!onlyTrace) {
+      const cwd = `${root}${dir}`
+      const prepared = await vm.exec('sh', ['-ec', setup, 'runner', cwd])
+      if (prepared.exitCode !== 0) {
+        throw new Error(prepared.stderr || 'Could not prepare pnpm runner.')
+      }
+      log(`Resolving ${String(plan.packages.length)} runner dependencies in the isolated guest`)
+      const result = await vm.exec(
+        '/bin/pnpm',
+        [
+          'add',
+          '--ignore-scripts',
+          '--os=linux',
+          '--cpu=x64',
+          '--libc=musl',
+          `--registry=${guestRegistry}`,
+          '--config.fetch-retries=0',
+          '--config.fetch-timeout=120000',
+          ...plan.packages,
+        ],
+        {
+          cwd,
+          env: {
+            HOME: '/tmp',
+            PATH: '/bin:/usr/bin',
+            CI: 'true',
+            NO_COLOR: '1',
+            NODE_ENV: 'production',
+            PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+          },
         },
-      },
-    )
-    if (result.exitCode !== 0) {
-      throw new Error(`Runner install failed. ${(result.stdout + result.stderr).slice(-600)}`)
-    }
-    if (copied.length > 0) {
-      const copy = await vm.exec('cp', ['-R', '/archives/trace/.', '.'], { cwd })
-      if (copy.exitCode !== 0) {
-        throw new Error(copy.stderr || 'Could not copy standalone manifests.')
+      )
+      if (result.exitCode !== 0) {
+        throw new Error(`Runner install failed. ${(result.stdout + result.stderr).slice(-600)}`)
+      }
+      if (copied.length > 0) {
+        const copy = await vm.exec('cp', ['-R', '/archives/trace/.', '.'], { cwd })
+        if (copy.exitCode !== 0) {
+          throw new Error(copy.stderr || 'Could not copy standalone manifests.')
+        }
       }
     }
     const found = await vm.exec('find', ['.', '-type', 'f', '-name', 'package.json', '-print0'], {

@@ -74,3 +74,13 @@ test('ignores traversal, undeclared imports and unresolved optional peers', asyn
   )
   assert.equal(imports.size, 0)
 })
+
+test('Pages Router considers only imported runtime packages before framework transpilation', async () => {
+  const found = await externalImports(
+    lock,
+    graph('db/query', 'node:fs', 'undeclared', 'client/../driver'),
+    undefined,
+    async () => graph(),
+  )
+  assert.deepEqual(found, new Map([['db', { ...root, paths: ['db/query'] }]]))
+})

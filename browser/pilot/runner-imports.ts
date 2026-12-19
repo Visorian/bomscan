@@ -34,18 +34,23 @@ function packageImports(graph: unknown) {
 export async function externalImports(
   lock: unknown,
   graph: unknown,
-  config: string,
+  config: string | undefined,
   inspect: (name: string, version: string, paths: string[]) => Promise<unknown>,
 ): Promise<Imports> {
   const files = fields(lock)
   const root = fields(fields(files.get('importers')).get('.'))
   const deps = fields(root.get('dependencies'))
   const snapshots = fields(files.get('snapshots'))
-  const allowed = new Set(
-    array(parse(config.trim().replaceAll(comment, '').replace(finalComma, ']'))).map((name) =>
-      string(name),
-    ),
-  )
+  // Pages Router with Webpack externalizes package imports by default.
+  // The installed framework excludes its optimized imports before tracing.
+  const allowed =
+    config === undefined
+      ? new Set(deps.keys())
+      : new Set(
+          array(parse(config.trim().replaceAll(comment, '').replace(finalComma, ']'))).map((name) =>
+            string(name),
+          ),
+        )
   const found: Imports = new Map()
   const ambiguous = new Set<string>()
   function consider(name: string, version: string, paths: Iterable<string> = [name]) {
@@ -125,6 +130,7 @@ export async function runnerImports(
   files: ReadonlyMap<string, Uint8Array>,
   lock: unknown,
   signal: AbortSignal,
+  webpack = false,
 ): Promise<Imports> {
   signal.throwIfAborted()
   const { routes, aliases } = javascriptPlan(files, '')
@@ -180,6 +186,7 @@ export async function runnerImports(
         '--format=esm',
         '--jsx=automatic',
         '--outbase=.',
+        '--loader:.css=empty',
         '--splitting',
         '--packages=external',
         '--metafile=/tmp/graph.json',
@@ -197,7 +204,7 @@ export async function runnerImports(
     return await externalImports(
       lock,
       parse(graph.stdout),
-      config.stdout,
+      webpack ? undefined : config.stdout,
       async (name, release, paths) => {
         const pkg = fields(fields(fields(lock).get('packages')).get(`${name}@${release}`))
         const bundle = registryPin(
