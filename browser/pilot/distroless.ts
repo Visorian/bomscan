@@ -236,7 +236,9 @@ export function staticTarget(plan: RuntimePlan): {
     plan.packages.length > 0 ||
     plan.links.length > 0
   ) {
-    throw new Error('Expected a static Distroless base with a single executable.')
+    throw new Error(
+      `Expected a static Distroless base with a single executable. Cannot scan this recipe for ${plan.base}. Set an entry point to scan the executable alone.`,
+    )
   }
   return { image, distro, major, tag }
 }

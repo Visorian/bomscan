@@ -2,7 +2,7 @@ import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
 import { array, boolean, fields, string } from '../../shared/json.ts'
-import { distrolessBase } from './distroless.ts'
+import { distrolessBase, staticTarget } from './distroless.ts'
 import { sha256 } from './inputs.ts'
 import { officialImage } from './official.ts'
 
@@ -22,7 +22,7 @@ export interface RuntimePlan {
   links: { path: string; target: string }[]
 }
 export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
-  return {
+  const plan = {
     base: string(hint.get('base')),
     binary: string(hint.get('binary')),
     ...(hint.has('capability') ? { capability: string(hint.get('capability')) } : {}),
@@ -33,6 +33,11 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
       return { path: string(link.get('path')), target: string(link.get('target')) }
     }),
   }
+  // Refuse an incomplete runtime scan before running any scripts or compiler jobs.
+  if (plan.base.startsWith('gcr.io/distroless/')) {
+    staticTarget(plan)
+  }
+  return plan
 }
 
 // The upstream root determines the release. Never fetch a URL supplied by a
