@@ -105,3 +105,15 @@ test('declines dynamic selection, unknown prerequisites and incompatible environ
     assert.equal(makeGoBuild(source, 'compile', 'out/tool', new Map()), undefined, source)
   }
 })
+
+test('keeps literal tags without trimpath only when no linker expression is dropped', () => {
+  const cmd = 'build:\n\tCGO_ENABLED=0 go build -tags=enterprise -o dist/app .\n'
+  assert.deepEqual(makeGoBuild(cmd, 'build', 'dist/app'), [
+    'build',
+    '-tags=enterprise',
+    '-o',
+    'dist/app',
+    '.',
+  ])
+  assert.equal(makeGoBuild(delegated.replace('-trimpath ', ''), 'serve'), undefined)
+})

@@ -270,6 +270,93 @@ func inventoryMounts(run *instructions.RunCommand) bool {
 	return true
 }
 
+// A selective builder copy is usable only when the repository module stays
+// at the root and every selected file retains its checkout-relative path.
+func inventorySources(commands []instructions.Command, dir string) []string {
+	var paths, generated []string
+	var work, module bool
+	for _, cmd := range commands {
+		switch c := cmd.(type) {
+		case *instructions.WorkdirCommand:
+			if work || strings.TrimSuffix(c.Path, "/")+"/" != dir {
+				return nil
+			}
+			work = true
+		case *instructions.CopyCommand:
+			if !work || len(c.SourceContents) != 0 || c.Parents || len(c.ExcludePatterns) != 0 {
+				return nil
+			}
+			dest := path.Clean(c.DestPath)
+			if c.From != "" {
+				// Omit generated asset trees only outside the selected sources.
+				if dest == "." || !fs.ValidPath(dest) || !sourcePath.MatchString(dest) {
+					return nil
+				}
+				generated = append(generated, dest)
+				continue
+			}
+			for _, raw := range c.SourcePaths {
+				src := strings.TrimPrefix(raw, "./")
+				if src == "go.*" && dest == "." {
+					paths = append(paths, "go.mod", "go.sum", "go.work", "go.work.sum")
+					module = true
+					continue
+				}
+				if !fs.ValidPath(src) || src == "." || !sourcePath.MatchString(src) ||
+					(dest != src && (dest != "." || path.Base(src) != src || path.Ext(src) == "")) {
+					return nil
+				}
+				module = module || src == "go.mod"
+				paths = append(paths, src)
+			}
+		}
+	}
+	if !module {
+		return nil
+	}
+	for _, out := range generated {
+		for _, src := range paths {
+			if conflictingPaths(src, out) {
+				return nil
+			}
+		}
+	}
+	return paths
+}
+
+func makeEnvironment(commands []instructions.Command) bool {
+	for _, cmd := range commands {
+		switch c := cmd.(type) {
+		case *instructions.ShellCommand:
+			return false
+		case *instructions.ArgCommand:
+			for _, arg := range c.Args {
+				if strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
+					return false
+				}
+			}
+		case *instructions.EnvCommand:
+			for _, pair := range c.Env {
+				switch pair.Key {
+				case "GO111MODULE":
+					if pair.Value != "on" {
+						return false
+					}
+				case "CGO_ENABLED":
+					if pair.Value != "0" {
+						return false
+					}
+				default:
+					if strings.HasPrefix(pair.Key, "GO") || strings.HasPrefix(pair.Key, "CGO_") || pair.Key == "MAKEFLAGS" {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.ArgCommand, stage instructions.Stage, source, version string) (string, bool) {
 	for i := len(stage.Commands) - 1; i >= 0; i-- {
 		run, ok := stage.Commands[i].(*instructions.RunCommand)
@@ -291,6 +378,9 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 		}
 		rt.BuilderCommand, rt.WorkDir, rt.Context = i, path.Clean(dir), context
 		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && context && strings.HasPrefix(source, dir) {
+			if !makeEnvironment(stage.Commands[:i]) {
+				return "", false
+			}
 			rt.MakeTarget, rt.MakeOutput = words[1], strings.TrimPrefix(source, dir)
 			return "", path.Base(rt.Binary) == path.Base(source)
 		}
@@ -313,6 +403,12 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			return "", false
 		}
 		rt.Context = context && !build.skipVCS && !strings.HasSuffix(build.entry, ".go")
+		if !context {
+			rt.SourcePaths = inventorySources(stage.Commands[:i], dir)
+			if len(rt.SourcePaths) == 0 {
+				return "", false
+			}
+		}
 		if build.output == "" {
 			if !context || build.entry != "." || path.Dir(source) != path.Join(dir, subdir) || path.Base(source) != path.Base(path.Dir(source)) {
 				return "", false

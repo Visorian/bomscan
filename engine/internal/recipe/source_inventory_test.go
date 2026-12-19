@@ -140,3 +140,37 @@ ENTRYPOINT ["/bin/service"]`
 		}
 	}
 }
+
+func TestInventoryRejectsDifferentBuildInputs(t *testing.T) {
+	const runtime = `
+FROM scratch
+WORKDIR /srv
+COPY --from=build /bin/app /srv/app
+ENTRYPOINT ["/srv/app"]`
+	const run = "RUN CGO_ENABLED=0 go build -o /bin/app ."
+	const copies = "COPY go.* ./\nCOPY internal ./internal\nCOPY main.go ./\n"
+	input := strings.Replace(inventoryBuilder, "COPY . .\n", copies, 1)
+	want := []string{"go.mod", "go.sum", "go.work", "go.work.sum", "internal", "main.go"}
+	if got := inspectHints(t, input+run+runtime).Runtime; got == nil || !slices.Equal(got.SourcePaths, want) {
+		t.Fatalf("lost selective builder inputs: %+v", got)
+	}
+	if got := inspectHints(t, input+"COPY --from=assets /dist ./internal\n"+run+runtime).Runtime; got != nil {
+		t.Errorf("accepted generated sources overwriting the package: %+v", got)
+	}
+	for _, copies := range []string{"COPY backend/ .", "COPY backend .", "COPY backend/ /src/service/", "COPY backend/go.mod ./go.mod", "COPY main.go ./"} {
+		input := strings.Replace(inventoryBuilder, "COPY . .", copies, 1) + run + runtime
+		if got := inspectHints(t, input).Runtime; got != nil {
+			t.Errorf("accepted remapped or incomplete %q: %+v", copies, got)
+		}
+	}
+	const makeRuntime = `RUN make build
+FROM alpine
+WORKDIR /srv
+COPY --from=build /src/service/dist/app /srv/app
+ENTRYPOINT ["/srv/app"]`
+	for _, env := range []string{"ENV GOFLAGS=-tags=enterprise", "ARG GOFLAGS=-tags=custom", "ENV GOOS=windows", "SHELL [\"bash\", \"-c\"]"} {
+		if got := inspectHints(t, inventoryBuilder+env+"\n"+makeRuntime).Runtime; got != nil {
+			t.Errorf("accepted %q: %+v", env, got)
+		}
+	}
+}

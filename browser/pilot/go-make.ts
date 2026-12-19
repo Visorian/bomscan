@@ -177,7 +177,8 @@ export function makeGoBuild(
     }
     // With -trimpath, Go omits -ldflags from build info. Never resolve a
     // linker variable that may contain shell commands or dynamic values.
-    const args = command.replace(linker, '').split(words)
+    const stripped = command.replace(linker, '')
+    const args = stripped.split(words)
     const bindings = new Map<string, string>()
     while (args[0]?.includes('=') === true) {
       const [, key = '', raw = ''] = assignment.exec(args.shift() ?? '') ?? []
@@ -217,7 +218,7 @@ export function makeGoBuild(
       !path.test(pkg) ||
       (output !== expected && output !== `./${expected}`) ||
       args.pop() !== '-o' ||
-      !args.includes('-trimpath') ||
+      (stripped !== command && !args.includes('-trimpath')) ||
       new Set(args).size !== args.length ||
       args.some(
         (flag, index) => index !== tagIndex && flag !== '-trimpath' && flag !== '-mod=readonly',

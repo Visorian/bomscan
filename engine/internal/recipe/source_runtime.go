@@ -15,6 +15,7 @@ import (
 type SourceRuntime struct {
 	InventoryOnly      bool         `json:"inventoryOnly,omitempty"` // The package inventory omits non-package filesystem changes.
 	MakeOutput         string       `json:"makeOutput,omitempty"`    // Relative path the Makefile must prove it produces.
+	SourcePaths        []string     `json:"sourcePaths,omitempty"`   // Same-path builder copies instead of a full checkout.
 	CopyContext        string       `json:"copyContext,omitempty"`
 	CopyBinary         string       `json:"copyBinary,omitempty"`
 	CheckScript        string       `json:"checkScript,omitempty"`    // A subsequent local script wasn't executed.
