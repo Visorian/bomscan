@@ -5,6 +5,39 @@ const goImage =
   /^(?:docker\.io\/)?(?:library\/)?golang:(1\.\d+(?:\.\d+)?)(?:-[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$/u
 const pin = /^go(?=1\.)/u
 const release = /^1\.\d+(?:\.\d+)?$/u
+const imageVersion = /^ENV GOLANG_VERSION=(1\.\d+\.\d+)$/mu
+const majorModule = /^module\s+"?[^"\s]+\/(v[2-9]\d*|v1\d+)"?\s*$/mu
+const nonDigits = /\D/gu
+
+// For an untagged shallow checkout Go uses the main module's major.
+// The native explicit-output shim instead stamps v0 for every major.
+export function checkoutVersion(
+  sha: string,
+  time: string,
+  mod: Uint8Array | undefined,
+  implicitOutput: boolean,
+): string {
+  const major =
+    implicitOutput && mod ? majorModule.exec(new TextDecoder().decode(mod))?.[1] : undefined
+  const timestamp = time.replaceAll(nonDigits, '')
+  if (timestamp.length !== 14) {
+    throw new Error('Invalid Git commit timestamp.')
+  }
+  return `${major ?? 'v0'}.0.0-${timestamp}-${sha.slice(0, 12)}`
+}
+
+export async function inventorySDK(
+  builder: string,
+  log: (message: string) => void,
+): Promise<string> {
+  const { dockerLibraryManifest } = await import('./nginx-report.ts')
+  const report = await dockerLibraryManifest(builder, log)
+  const sdk = imageVersion.exec(report.amd64)?.[1]
+  if (report.image !== 'golang' || sdk === undefined) {
+    throw new Error(`Could not verify the builder Go version for ${builder}.`)
+  }
+  return sdk
+}
 
 /** The builder's SDK takes precedence over version files for a host build. */
 export function requestedSDK(

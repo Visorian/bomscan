@@ -30,7 +30,10 @@ test('a moving branch resolves once and every selected file uses the resulting c
   const urls: string[] = []
   const api = 'https://api.github.com/repos/example/project'
   const responses = [
-    Response.json({ sha, commit: { tree: { sha: tree } } }),
+    Response.json({
+      sha,
+      commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
+    }),
     Response.json({
       truncated: false,
       tree: [
@@ -55,6 +58,7 @@ test('a moving branch resolves once and every selected file uses the resulting c
   try {
     const project = await checkout(request, () => {})
     assert.equal(project.sha, sha)
+    assert.equal(project.time, '2026-03-22T09:30:55Z')
     assert.equal(project.name, 'tools')
     assert.deepEqual([...project.executables], ['main code.go'])
     assert.deepEqual([...project.files.keys()], ['main code.go'])
@@ -124,7 +128,10 @@ test('resolves chains independent of fetch order and rejects link cycles', async
   ])
   async function readLinks(cycle: boolean) {
     const responses = [
-      Response.json({ sha, commit: { tree: { sha: tree } } }),
+      Response.json({
+        sha,
+        commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
+      }),
       Response.json({
         truncated: false,
         tree: [...values].map(([path, value]) => ({

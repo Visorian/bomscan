@@ -8,7 +8,7 @@ import { alpineInventory, alpinePackages } from '../pilot/nginx.ts'
 
 const raw = 'https://raw.githubusercontent.com/docker-library/repo-info'
 const history =
-  'https://api.github.com/repos/docker-library/repo-info/commits?path=repos/nginx/remote/stable-alpine.md&per_page=100'
+  'https://api.github.com/repos/docker-library/repo-info/commits?path=repos/nginx/remote/stable-alpine.md&per_page=10&page=1'
 const manifest = `sha256:${'a'.repeat(64)}`
 const index = `sha256:${'b'.repeat(64)}`
 const id = `sha256:${'c'.repeat(64)}`
@@ -159,6 +159,14 @@ test('only an index or amd64 manifest pin can identify a matching linux/amd64 re
     data.set(localPath, local.replace('amd64', 'arm64'))
     await assert.rejects(dockerLibraryReport(base, log), unrelated)
   })
+})
+
+test('recognizes the original amd64 minirootfs when alpine-release was not packaged', () => {
+  const olderReport = local.replaceAll('alpine-release', 'base-files')
+  const add = 'ADD alpine-minirootfs-3.19.9-x86_64.tar.gz /'
+  assert.equal(alpinePackages(olderReport, add).version, '3.19.9')
+  assert.equal(alpinePackages(olderReport, `${add} # buildkit`).version, '3.19.9')
+  assert.throws(() => alpinePackages(olderReport, add.replace('x86_64', 'aarch64')))
 })
 
 test('rejects duplicate or truncated package records and mismatched license versions', () => {

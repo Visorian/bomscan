@@ -12,9 +12,13 @@ const packageHeader = /^`apk` package: `([a-zA-Z0-9][\w.+-]*)`\n\n```console\n/u
 const packageVersion = /^[\w.+-]+-r\d+$/u
 const release = /^(\d+\.\d+\.\d+)-r\d+$/u
 
-// Parse the output of apk info in the publisher's report. Never turn it
-// into a fabricated installed database or claim a filesystem scan.
-export function alpinePackages(local: string): { version: string; packages: Package[] } {
+const minirootfs = /^ADD alpine-minirootfs-(\d+\.\d+\.\d+)-x86_64\.tar\.gz \/(?: # buildkit)?$/mu
+
+// Parse apk info from the publisher's report, without fabricating a filesystem.
+export function alpinePackages(
+  local: string,
+  amd64 = '',
+): { version: string; packages: Package[] } {
   const [header = '', ...sections] = local.split(heading)
   if (!header.includes('\n## `apk` (`.apk`-based packages)\n')) {
     throw new Error('Missing Alpine package report.')
@@ -45,8 +49,12 @@ export function alpinePackages(local: string): { version: string; packages: Pack
     }
     packages.set(name, { name, version, license })
   }
-  const version = release.exec(packages.get('alpine-release')?.version ?? '')?.[1]
-  if (version === undefined) {
+  // Older minirootfs releases have /etc/alpine-release but no separate
+  // alpine-release package. Their ADD history records the exact release.
+  const version = packages.has('alpine-release')
+    ? release.exec(packages.get('alpine-release')?.version ?? '')?.[1]
+    : minirootfs.exec(amd64)?.[1]
+  if (version === undefined || packages.size === 0) {
     throw new Error('Missing Alpine release in Docker Library package report.')
   }
   return { version, packages: [...packages.values()] }
@@ -58,7 +66,7 @@ export async function alpineInventory(
   log: (msg: string) => void,
 ): Promise<Inventory> {
   const report = await dockerLibraryReport(base, log)
-  const { version, packages } = alpinePackages(report.local)
+  const { version, packages } = alpinePackages(report.local, report.amd64)
   const components = packages.map((pkg) => {
     const purl = `pkg:apk/alpine/${encodeURIComponent(pkg.name)}@${encodeURIComponent(pkg.version)}?arch=x86_64&distro=alpine-${version}`
     return {

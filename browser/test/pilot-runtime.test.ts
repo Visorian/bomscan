@@ -1,8 +1,26 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { alpineFiles, alpineRepositories } from '../pilot/runtime.ts'
+import { alpineFiles, alpineRepositories, verifyAlpineSet } from '../pilot/runtime.ts'
 import { targetFor } from '../pilot/target.ts'
+
+test('requires a one-to-one match between the Alpine root and the selected image report', () => {
+  const expected = [{ name: 'busybox', version: '1.37.0-r1' }]
+  const installed = 'P:busybox\nV:1.37.0-r1\nA:x86_64\n\n'
+  verifyAlpineSet(installed, expected)
+  assert.throws(() => {
+    verifyAlpineSet('', expected)
+  })
+  assert.throws(() => {
+    verifyAlpineSet(installed.repeat(2), expected)
+  })
+  assert.throws(() => {
+    verifyAlpineSet(installed.replace('-r1', '-r2'), expected)
+  })
+  assert.throws(() => {
+    verifyAlpineSet(`${installed}P:curl\nV:8.0.0-r1\n`, expected)
+  })
+})
 
 test('uses the single Go runtime destination only with the detected target', () => {
   const files = new Map([['go.mod', new Uint8Array()]])

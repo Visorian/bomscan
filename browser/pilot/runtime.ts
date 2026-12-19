@@ -4,6 +4,8 @@ import type { KernelHandle } from 'unkernel/web'
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { distrolessBase, staticTarget } from './distroless.ts'
 import { sha256 } from './inputs.ts'
+import { dockerLibraryReport } from './nginx-report.ts'
+import { alpinePackages } from './nginx.ts'
 import { officialImage } from './official.ts'
 
 type Log = (message: string) => void
@@ -19,6 +21,12 @@ const systemGroup = /(?:^|\n)addgroup -S ([a-z_][a-z0-9_-]{0,30}) 2>\/dev\/null\
 
 export interface RuntimePlan {
   base: string
+  inventoryOnly?: boolean
+  implicitOutput?: boolean
+  makeOutput?: string
+  checkScript?: string
+  copyContext?: string
+  copyBinary?: string
   builder?: string
   builderStage?: number
   builderCommand?: number
@@ -38,6 +46,12 @@ export interface RuntimePlan {
 export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
   const plan: RuntimePlan = {
     base: string(hint.get('base')),
+    ...(hint.has('inventoryOnly') ? { inventoryOnly: boolean(hint.get('inventoryOnly')) } : {}),
+    ...(hint.has('implicitOutput') ? { implicitOutput: boolean(hint.get('implicitOutput')) } : {}),
+    ...(hint.has('makeOutput') ? { makeOutput: string(hint.get('makeOutput')) } : {}),
+    ...(hint.has('checkScript') ? { checkScript: string(hint.get('checkScript')) } : {}),
+    ...(hint.has('copyContext') ? { copyContext: string(hint.get('copyContext')) } : {}),
+    ...(hint.has('copyBinary') ? { copyBinary: string(hint.get('copyBinary')) } : {}),
     ...(hint.has('builder') ? { builder: string(hint.get('builder')) } : {}),
     ...(hint.has('builderStage') ? { builderStage: number(hint.get('builderStage')) } : {}),
     ...(hint.has('builderCommand') ? { builderCommand: number(hint.get('builderCommand')) } : {}),
@@ -178,13 +192,60 @@ async function command(vm: KernelHandle, name: string, args: string[]) {
   return result.stdout
 }
 
+const installedVersion = /^P:([^\n]+)\nV:([^\n]+)$/gmu
+
+// A digest pin can refer to an older Alpine release than today's tag.
+// Only use a minirootfs whose installed package set matches the report.
+export function verifyAlpineSet(
+  database: string,
+  packages: { name: string; version: string }[],
+): void {
+  const expected = new Map(packages.map((pkg) => [pkg.name, pkg.version]))
+  for (const [, name = '', version = ''] of database.matchAll(installedVersion)) {
+    if (expected.get(name) !== version) {
+      throw new Error(`Unexpected Alpine package ${name} ${version}.`)
+    }
+    expected.delete(name)
+  }
+  if (expected.size > 0) {
+    throw new Error('Alpine installation does not match the Docker Library package list.')
+  }
+}
+
+async function miniRoot(version: string, arch: 'x86_64' | 'aarch64', log: Log) {
+  const branch = version.slice(0, version.lastIndexOf('.'))
+  const file = `alpine-minirootfs-${version}-${arch}.tar.gz`
+  const url = `${mirror}v${branch}/releases/${arch}/${file}`
+  const options = { credentials: 'omit', redirect: 'error' } as const
+  const [tar, sum] = await Promise.all([fetch(url, options), fetch(`${url}.sha256`, options)])
+  if (!tar.ok || !sum.ok || Number(tar.headers.get('content-length')) > limit) {
+    throw new Error(`Cannot retrieve the Alpine ${version} release for ${arch}.`)
+  }
+  const bytes = new Uint8Array(await tar.arrayBuffer())
+  const digest = await sha256(bytes)
+  if (bytes.length > limit || (await sum.text()).trim() !== `${digest}  ${file}`) {
+    throw new Error(`Integrity check failed for ${file}.`)
+  }
+  log(`${url} · sha256:${digest}`)
+  return bytes
+}
+
 async function unpack(
   inputs: MemoryFs,
   vm: KernelHandle,
   base: string,
   destination: string,
   log: Log,
+  release?: string,
 ) {
+  if (release !== undefined) {
+    inputs.writeFile(
+      destination,
+      await miniRoot(release, destination === 'root' ? 'x86_64' : 'aarch64', log),
+    )
+    await command(vm, 'tar', ['-xzf', `/inputs/${destination}`, '-C', `/tmp/${destination}`])
+    return
+  }
   const arch = destination === 'tools' ? 'arm64v8' : 'amd64'
   const { layers, source } = await officialImage(base, arch)
   const [layer] = layers
@@ -203,6 +264,7 @@ async function install(
   inputs: MemoryFs,
   plan: Pick<RuntimePlan, 'base' | 'packages' | 'upgrade' | 'updateCertificates'>,
   log: Log,
+  rootVersion?: string,
 ) {
   const roots = alpineRepositories(await command(vm, 'cat', ['/tmp/root/etc/apk/repositories']))
   let total = 0
@@ -239,7 +301,7 @@ async function install(
   const repositories = [...roots.keys()]
   log('Reading Alpine indexes for the runtime')
   await Promise.all([
-    unpack(inputs, vm, plan.base, 'tools', log),
+    unpack(inputs, vm, plan.base, 'tools', log, rootVersion),
     ...repositories.map(async (repo) => {
       await fetchFile(`${repo}/x86_64/APKINDEX.tar.gz`)
     }),
@@ -371,15 +433,54 @@ export async function assembleAlpine(
   })
 }
 
+interface RuntimeContext {
+  files: ReadonlyMap<string, Uint8Array>
+  executables: ReadonlySet<string>
+}
+
+async function copyContext(
+  vm: KernelHandle,
+  inputs: MemoryFs,
+  destination: string,
+  context: RuntimeContext,
+) {
+  for (const [path, bytes] of context.files) {
+    inputs.writeFile(`source/${path}`, bytes.slice(), {
+      mode: context.executables.has(path) ? 0o755 : 0o644,
+    })
+  }
+  // Only copy an entire tree to a new directory. Neither the destination
+  // nor any of its parents may be a symlink supplied by the base.
+  await command(vm, 'sh', [
+    '-ec',
+    `
+cd /tmp/root
+dir=.$1
+test ! -e "$dir"
+while [ "$dir" != "." ]; do
+  test ! -L "$dir"
+  dir=\${dir%/*}
+done
+mkdir -p ".$1"
+cp -a /inputs/source/. ".$1/"
+`,
+    'context',
+    destination,
+  ])
+}
+
 export async function assembleRuntime(
   plan: RuntimePlan,
   data: Uint8Array<ArrayBuffer>,
   log: Log,
-  context?: { files: ReadonlyMap<string, Uint8Array>; executables: ReadonlySet<string> },
+  context?: RuntimeContext,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const inputs = new MemoryFs()
   inputs.writeFile('executable', data)
   const copies = [plan.binary, 'executable', '755']
+  if (plan.copyBinary !== undefined) {
+    copies.push(plan.copyBinary, 'executable', '755')
+  }
   for (const { source, path } of plan.files ?? []) {
     const file = context?.files.get(source)
     if (!file) {
@@ -390,17 +491,33 @@ export async function assembleRuntime(
     copies.push(path, key, context?.executables.has(source) === true ? '755' : '644')
   }
   return await runtimeArchive(inputs, async (vm) => {
+    let version: string | undefined
     if (plan.base.startsWith('gcr.io/distroless/')) {
       await distrolessBase(plan, inputs, vm, log)
+    } else if (plan.inventoryOnly === true && plan.base !== 'scratch') {
+      const report = await dockerLibraryReport(plan.base, log)
+      if (report.image !== 'alpine') {
+        throw new Error('Expected an Alpine runtime.')
+      }
+      const base = alpinePackages(report.local, report.amd64)
+      version = base.version
+      await unpack(inputs, vm, plan.base, 'root', log, version)
+      verifyAlpineSet(await command(vm, 'cat', ['/tmp/root/lib/apk/db/installed']), base.packages)
     } else if (plan.base !== 'scratch') {
       await unpack(inputs, vm, plan.base, 'root', log)
     }
     if (plan.installBeforeCopy === true) {
-      await install(vm, inputs, plan, log)
+      await install(vm, inputs, plan, log, version)
+    }
+    if (plan.copyContext !== undefined) {
+      if (!context) {
+        throw new Error('Missing source files for the runtime COPY.')
+      }
+      await copyContext(vm, inputs, plan.copyContext, context)
     }
     await command(vm, 'sh', ['-ec', copy, 'files', 'copy', ...copies])
     if (plan.installBeforeCopy !== true && (plan.upgrade || plan.packages.length > 0)) {
-      await install(vm, inputs, plan, log)
+      await install(vm, inputs, plan, log, version)
     }
     if (plan.links.length > 0) {
       await command(vm, 'sh', [
