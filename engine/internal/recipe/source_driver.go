@@ -86,12 +86,26 @@ func (rt *SourceRuntime) conditionalDriver(lex *shell.Lex, globals []instruction
 	return &GoDriver{Source: driver, Prebuilt: m[1], flag: m[3], target: m[4], runtime: rt}
 }
 
-// InspectSourceFiles resolves a conditional go run build from its literal
-// target and flag declarations. No build driver or shell code is executed.
-func InspectSourceFiles(input io.Reader, files map[string]string) (*SourceHints, error) {
-	h, err := InspectSource(input)
-	if err != nil || h.GoDriver == nil {
+// Go drops semantic major suffixes from the default command name.
+var majorSuffix = regexp.MustCompile(`/v(?:[2-9]|[1-9][0-9]+)$`)
+
+// InspectSourceFiles resolves implicit Go outputs and conditional build
+// drivers using only files present in the filtered Docker build context.
+func InspectSourceFiles(input io.Reader, version string, files map[string]string) (*SourceHints, error) {
+	h, err := InspectSourceWithVersion(input, version)
+	if err != nil || (h.GoDriver == nil && h.moduleRuntime == nil) {
 		return h, err
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(files["go.mod"]), "\n")
+	mod := strings.Fields(first)
+	if len(mod) != 2 || mod[0] != "module" || !sourcePath.MatchString(mod[1]) || !fs.ValidPath(mod[1]) {
+		return h, nil
+	}
+	if h.moduleRuntime != nil {
+		if path.Base(majorSuffix.ReplaceAllString(mod[1], "")) == h.ModuleOutput {
+			h.GoEntry, h.Runtime = ".", h.moduleRuntime
+		}
+		return h, nil
 	}
 	d := h.GoDriver
 	if _, exists := files[d.Prebuilt]; exists {
@@ -99,11 +113,6 @@ func InspectSourceFiles(input io.Reader, files map[string]string) (*SourceHints,
 	}
 	text := files[d.Source]
 	if len(text) == 0 || len(text) > 512<<10 {
-		return h, nil
-	}
-	first, _, _ := strings.Cut(strings.TrimSpace(files["go.mod"]), "\n")
-	mod := strings.Fields(first)
-	if len(mod) != 2 || mod[0] != "module" || !sourcePath.MatchString(mod[1]) || !fs.ValidPath(mod[1]) {
 		return h, nil
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), d.Source, text, parser.SkipObjectResolution)

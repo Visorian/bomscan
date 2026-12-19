@@ -25,8 +25,10 @@ type SourceHints struct {
 	ScriptOutputs []string          `json:"scriptOutputs,omitempty"`
 	Runtime       *SourceRuntime    `json:"runtime,omitempty"`
 	GoDriver      *GoDriver         `json:"goDriver,omitempty"`
+	ModuleOutput  string            `json:"moduleOutput,omitempty"`
 	Runner        *RunnerPnpm       `json:"runner,omitempty"`
 	StaticBase    string            `json:"staticBase,omitempty"`
+	moduleRuntime *SourceRuntime
 }
 
 // InspectSource extracts build hints without executing shell commands or requiring
