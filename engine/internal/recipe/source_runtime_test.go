@@ -43,13 +43,16 @@ ENTRYPOINT ["/bin/tool"]`)
 }
 
 func TestInspectGoBuildContext(t *testing.T) {
+	const remapped = "FROM golang AS builder\nWORKDIR /app\nCOPY src .\nRUN go build -o /out .\nFROM scratch\nCOPY --from=builder /out /out"
+	if got := inspectHints(t, remapped).Runtime; got != nil {
+		t.Fatalf("treated src as the checkout root: %+v", got)
+	}
 	for _, tc := range []struct {
 		name, commands string
 		context        bool
 	}{
 		{"working directory", "COPY ./ ./\nRUN go build -o /out .", true},
 		{"other directory", "COPY . /other\nRUN go build -o /out .", false},
-		{"selected files", "COPY src .\nRUN go build -o /out .", false},
 		{"disabled stamping", "COPY . .\nRUN go build -buildvcs=false -o /out .", false},
 		{"single file", "COPY . .\nRUN go build -o /out main.go", false},
 	} {
