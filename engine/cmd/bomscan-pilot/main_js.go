@@ -11,6 +11,7 @@ import (
 	"syscall/js"
 
 	"github.com/Visorian/bomscan/engine/internal/recipe"
+	"github.com/Visorian/bomscan/engine/internal/shim"
 )
 
 var version = "dev"
@@ -34,6 +35,27 @@ func main() {
 func process(operation, name string, data []byte) ([]byte, error) {
 	var runtime *recipe.SourceRuntime
 	switch operation {
+	case "go-list":
+		var args []string
+		if err := json.Unmarshal(data, &args); err != nil {
+			return nil, err
+		}
+		list, err := shim.GoListArgs(args)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(list)
+	case "go-elf":
+		var build struct {
+			shim.GoBuild
+			Stage   int
+			Command int
+		}
+		if err := json.Unmarshal([]byte(name), &build); err != nil {
+			return nil, err
+		}
+		build.RunID = shim.RunID(build.Stage, build.Command)
+		return shim.GoBuildELF(build.GoBuild, data)
 	case "ignore":
 		matcher, err := recipe.ReadIgnore(bytes.NewReader(data))
 		if err != nil {
