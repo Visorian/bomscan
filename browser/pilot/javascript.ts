@@ -15,7 +15,7 @@ import {
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import { archives, installBundlePackages, setup } from './project-script.ts'
 
-const compiler = {
+export const compiler = {
   url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
   sha512:
     'pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==',
