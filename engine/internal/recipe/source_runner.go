@@ -113,7 +113,7 @@ func sourceRunner(lex *shell.Lex, globals []instructions.ArgCommand, stages []in
 			if !r.run(c.CmdLine[0], env) {
 				return nil
 			}
-		case *instructions.EnvCommand, *instructions.ArgCommand, *instructions.LabelCommand,
+		case *instructions.EnvCommand, *instructions.ArgCommand, *instructions.LabelCommand, *instructions.MaintainerCommand,
 			*instructions.UserCommand, *instructions.EntrypointCommand, *instructions.CmdCommand,
 			*instructions.ExposeCommand, *instructions.HealthCheckCommand, *instructions.StopSignalCommand:
 		default:

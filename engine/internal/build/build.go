@@ -1105,8 +1105,8 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		s.Config.User = c.User
-	case *instructions.HealthCheckCommand:
-		// Runtime health checks do not change the filesystem being cataloged.
+	case *instructions.HealthCheckCommand, *instructions.MaintainerCommand:
+		// Image metadata does not change the filesystem being cataloged.
 		return s, false, nil
 	case *instructions.VolumeCommand:
 		// BuildKit records runtime mounts without creating or hiding build files.

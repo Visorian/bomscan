@@ -104,6 +104,7 @@ func TestNamedUsersAndRuntimeHealthchecks(t *testing.T) {
 	dockerfile := `FROM scratch AS development
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 CMD false
 FROM scratch AS production
+MAINTAINER Example Team <team@example.invalid>
 COPY --chown=bun:bun source /app/
 USER bun
 HEALTHCHECK --interval=30s CMD ["false"]
@@ -116,13 +117,15 @@ HEALTHCHECK --interval=30s CMD ["false"]
 	if err != nil || !reflect.DeepEqual(order, []int{1}) {
 		t.Fatalf("production plan = %v, %v", order, err)
 	}
-	for _, healthcheck := range []string{
+	for _, metadata := range []string{
+		"MAINTAINER",
+		"MAINTAINER --flag example",
 		"HEALTHCHECK --interval=invalid CMD false",
 		"HEALTHCHECK --unknown=30s CMD false",
 		"HEALTHCHECK not-a-command",
 	} {
-		if _, err := recipe.Parse(strings.NewReader("FROM scratch\n" + healthcheck + "\n")); err == nil {
-			t.Fatalf("accepted invalid runtime metadata: %s", healthcheck)
+		if _, err := recipe.Parse(strings.NewReader("FROM scratch\n" + metadata + "\n")); err == nil {
+			t.Fatalf("accepted invalid runtime metadata: %s", metadata)
 		}
 	}
 }

@@ -102,7 +102,8 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 				}
 			}
 		case *instructions.EntrypointCommand, *instructions.CmdCommand, *instructions.UserCommand, *instructions.ExposeCommand,
-			*instructions.HealthCheckCommand, *instructions.LabelCommand, *instructions.ArgCommand, *instructions.StopSignalCommand:
+			*instructions.HealthCheckCommand, *instructions.LabelCommand, *instructions.MaintainerCommand,
+			*instructions.ArgCommand, *instructions.StopSignalCommand:
 		default:
 			return
 		}

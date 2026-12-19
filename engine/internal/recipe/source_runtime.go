@@ -111,7 +111,7 @@ func sourceRuntime(stages []instructions.Stage, infer bool) *SourceRuntime {
 			if c.Path != "/" {
 				return nil
 			}
-		case *instructions.LabelCommand, *instructions.UserCommand, *instructions.ExposeCommand,
+		case *instructions.LabelCommand, *instructions.MaintainerCommand, *instructions.UserCommand, *instructions.ExposeCommand,
 			*instructions.CmdCommand, *instructions.HealthCheckCommand,
 			*instructions.EnvCommand, *instructions.ArgCommand, *instructions.StopSignalCommand:
 			// Metadata only.

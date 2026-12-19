@@ -69,8 +69,8 @@ OCI imports always run the native engine.
 The engine parses an existing Dockerfile and selects stages reachable through
 FROM, COPY and stage bind mounts. It executes the supported instructions using
 rootless user, mount and PID namespaces and kernel overlayfs. It does not start
-the application. HEALTHCHECK and STOPSIGNAL are parsed and do not mutate the
-filesystem being cataloged.
+the application. The engine parses `HEALTHCHECK`, `MAINTAINER` and `STOPSIGNAL`
+as metadata. These instructions leave the filesystem unchanged.
 
 A stage can fetch its base and run independent instructions while another
 stage builds. It waits at the first `COPY --from` or `RUN --mount=from` that

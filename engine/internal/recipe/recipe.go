@@ -97,7 +97,7 @@ func validateNode(node *parser.Node) error {
 		allowed = map[string]bool{"mount": true}
 	case "healthcheck":
 		allowed = map[string]bool{"interval": true, "timeout": true, "start-period": true, "start-interval": true, "retries": true}
-	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "shell", "stopsignal", "volume":
+	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "maintainer", "shell", "stopsignal", "volume":
 	default:
 		return at(node.Location(), "unsupported instruction %s", strings.ToUpper(name))
 	}
