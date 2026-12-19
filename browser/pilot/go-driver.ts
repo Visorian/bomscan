@@ -31,7 +31,7 @@ export async function goTrace(
   entry: string,
   requireSingle: boolean,
   log: (message: string) => void,
-  { directory, revision }: GoBuildSettings,
+  { directory, revision, list: metadata }: GoBuildSettings,
 ): Promise<string> {
   log('Loading Go and the standard library')
   const [module] = await Promise.all([
@@ -48,9 +48,15 @@ export async function goTrace(
     disk.set(`/g/pkg/tool/js_wasm/${tool}`, file(new Uint8Array()))
   }
   const decoder = new TextDecoder()
+  const stdout = new TextDecoder()
+  let listing = ''
   let trace = ''
   const saved = { fs, path, process }
-  mount(disk, resolvePath, (bytes) => {
+  mount(disk, resolvePath, (bytes, fd) => {
+    if (metadata && fd === 1) {
+      listing += stdout.decode(bytes, { stream: true })
+      return
+    }
     const chunk = decoder.decode(bytes, { stream: true })
     trace += chunk
     if (chunk.startsWith('go: downloading ')) {
@@ -103,6 +109,14 @@ export async function goTrace(
     '--',
   ]
   try {
+    if (metadata) {
+      log('Resolving the Go dependency graph for native Bomscan build information')
+      const status = await runTool(module, ['go', ...metadata], env)
+      if (status !== 0) {
+        throw new Error(trace.trim() || 'Could not resolve Go dependencies.')
+      }
+      return listing + stdout.decode()
+    }
     let target = entry
     if (!target) {
       log('Finding Go commands for Linux amd64')
