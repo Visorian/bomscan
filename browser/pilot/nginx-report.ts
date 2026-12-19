@@ -1,0 +1,151 @@
+import { array, fields, parse, string } from '../../shared/json.ts'
+
+export interface DockerLibraryReport {
+  image: string
+  tag: string
+  index: string
+  manifest: string
+  id: string
+  local: string
+  remote: string
+  localURL: string
+  remoteURL: string
+}
+
+type Log = (message: string) => void
+const reference =
+  /^(?:(?:index\.)?docker\.io\/)?(?:library\/)?(nginx|golang|alpine)(?::([\w][\w.-]{0,127}))?(?:@(sha256:[a-f0-9]{64}))?$/u
+const revision = /^[a-f0-9]{40}$/u
+const platform = /^### /mu
+const pull = /^\$ docker pull ([a-z0-9]+)@(sha256:[a-f0-9]{64})$/mu
+const imageID = /^-\s+Image ID: `(sha256:[a-f0-9]{64})`$/mu
+const raw = 'https://raw.githubusercontent.com/docker-library/repo-info'
+const history = 'https://api.github.com/repos/docker-library/repo-info/commits'
+
+async function read(url: string) {
+  const response = await fetch(url, {
+    credentials: 'omit',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    cache: url.startsWith(history) || url.includes('/master/') ? 'no-cache' : 'default',
+  })
+  if (response.status === 404 && url.startsWith(raw)) {
+    return null
+  }
+  if (response.status !== 200) {
+    throw new Error(`Docker Library returned HTTP ${String(response.status)}.`)
+  }
+  return await response.text()
+}
+
+function identity(remote: string, image: string, tag: string) {
+  const [header = '', ...sections] = remote.split(platform)
+  const title = `\`${image}:${tag}\``
+  const targets = sections.filter((part) => part.startsWith(`${title} - linux; amd64\n`))
+  const [amd64 = ''] = targets
+  const [, name, index] = pull.exec(header) ?? []
+  const [, repository, manifest] = pull.exec(amd64) ?? []
+  const id = imageID.exec(amd64)?.[1]
+  if (
+    !header.startsWith(`## ${title}\n`) ||
+    targets.length !== 1 ||
+    name !== image ||
+    repository !== image ||
+    index === undefined ||
+    manifest === undefined ||
+    id === undefined
+  ) {
+    throw new Error(`Missing Docker Library linux/amd64 identity for ${image}:${tag}.`)
+  }
+  return { index, manifest, id }
+}
+
+// The index and its linux/amd64 manifest are separate valid pins. An image
+// configuration, layer or a different platform's digest cannot stand in for either.
+function matchingReport(
+  remote: string | null,
+  image: string,
+  tag: string,
+  digest: string | undefined,
+) {
+  if (remote === null || (digest !== undefined && !remote.includes(digest))) {
+    return null
+  }
+  const ids = identity(remote, image, tag)
+  return digest === undefined || ids.index === digest || ids.manifest === digest
+    ? { ...ids, remote }
+    : null
+}
+
+// A tag can move or disappear while its immutable image remains in use.
+// Read reports in bounded batches, newest first. Only the exact
+// tag's history is eligible, and an unavailable pin never selects a newer tag.
+async function historical(image: string, tag: string, digest: string | undefined) {
+  const path = `repos/${image}/remote/${tag}.md`
+  const body = await read(`${history}?path=${path}&per_page=100`)
+  const revisions = array(parse(string(body))).map((entry) => {
+    const sha = string(fields(entry).get('sha'))
+    if (!revision.test(sha)) {
+      throw new Error('Invalid Docker Library report revision.')
+    }
+    return sha
+  })
+  const batch = digest === undefined ? 1 : 4
+  for (let offset = 0; offset < revisions.length; offset += batch) {
+    // oxlint-disable-next-line no-await-in-loop -- stop at the most recent matching revision.
+    const reports = await Promise.all(
+      revisions
+        .slice(offset, offset + batch)
+        .map(async (sha) => await read(`${raw}/${sha}/${path}`)),
+    )
+    for (const [index, remote] of reports.entries()) {
+      const report = matchingReport(remote, image, tag, digest)
+      if (report) {
+        return {
+          revision: string(revisions[offset + index]),
+          next: revisions[offset + index - 1] ?? 'master',
+          report,
+        }
+      }
+    }
+  }
+  throw new Error(`No matching Docker Library report for ${image}:${tag} in recent history.`)
+}
+
+/** Docker Library's remote report binds an image digest to a platform and
+ * config ID. Its local report records packages from that exact config. */
+export async function dockerLibraryReport(base: string, log: Log): Promise<DockerLibraryReport> {
+  const [, image, tag = 'latest', digest] = reference.exec(base) ?? []
+  if (image === undefined) {
+    throw new Error('Expected an official Alpine, Go or nginx image reference.')
+  }
+  const url = (sha: string, kind: 'local' | 'remote') =>
+    `${raw}/${sha}/repos/${image}/${kind}/${tag}.md`
+  let remoteURL = url('master', 'remote')
+  let report = matchingReport(await read(remoteURL), image, tag, digest)
+  let refs = ['master']
+  if (!report) {
+    log(`Looking up ${base} in Docker Library history`)
+    const result = await historical(image, tag, digest)
+    refs = [result.revision, result.next]
+    remoteURL = url(result.revision, 'remote')
+    report = result.report
+  }
+  // Remote and local reports are updated separately. The matching local
+  // report may first appear after the remote commit, before the next update.
+  for (const sha of refs) {
+    const localURL = url(sha, 'local')
+    // oxlint-disable-next-line no-await-in-loop -- fetch another report only if the config changed.
+    const local = await read(localURL)
+    if (
+      local !== null &&
+      local.startsWith(`# \`${image}:`) &&
+      local.split('\n').includes('- Arch: `linux`/`amd64`') &&
+      imageID.exec(local)?.[1] === report.id
+    ) {
+      log(`Docker Library verified ${image}:${tag} linux/amd64 ${report.manifest}`)
+      return { image, tag, ...report, local, localURL, remoteURL }
+    }
+  }
+  throw new Error(`No Docker Library package report matches ${report.id} on linux/amd64.`)
+}
