@@ -290,7 +290,7 @@ async function run(request: BuildRequest): Promise<void> {
     artifact = bytes,
   ) {
     log(`Scanning ${path} with Bomscan`)
-    const input = operation === 'runtime' ? JSON.stringify(target.runtime) : path
+    const input = operation === 'runtime' ? JSON.stringify(target.runtime ?? {}) : path
     const json = await helper(module, operation, bytes, input)
     return {
       artifact: new File([artifact], path, {
@@ -329,6 +329,16 @@ async function run(request: BuildRequest): Promise<void> {
       }
     } catch (error) {
       log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+  if (target.runner && request.scripts !== 'skip') {
+    try {
+      const { runnerFiles } = await import('./runner.js')
+      const { bytes, scope: coverage } = await runnerFiles(target.runner, files, log)
+      outputs.unshift(await inventory(bytes, `${name}.runner.tar`, coverage, 'runtime'))
+    } catch (error) {
+      log(`Runner scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
+      standalone.scope += ' Runner assembly did not complete.'
     }
   }
   if (target.runtime) {
