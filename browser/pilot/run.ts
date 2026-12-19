@@ -199,7 +199,7 @@ async function run(request: BuildRequest): Promise<void> {
   // A builder that copies the checkout sees any excluded tracked files as deletions.
   let hasGit = target.runtime !== undefined && target.runtime.builder === undefined
   let modified = false
-  if (target.runtime?.context === true) {
+  if (target.runtime?.context === true || target.runner) {
     const ignore = files.get('Dockerfile.dockerignore') ?? files.get('.dockerignore')
     const omitted = ignore
       ? array(
@@ -368,7 +368,9 @@ async function run(request: BuildRequest): Promise<void> {
   if (target.runtime) {
     const plan = target.runtime
     try {
-      log(`Assembling ${plan.base} with the executable at ${plan.binary}`)
+      log(
+        `Assembling ${plan.base} with ${scanOnly ? 'Go build information' : 'the executable'} at ${plan.binary}`,
+      )
       const root = await assembleRuntime(plan, data, log)
       let description = `Runtime filesystem from ${plan.base} with ${plan.binary}.`
       if (scanOnly) {

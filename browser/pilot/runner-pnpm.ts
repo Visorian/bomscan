@@ -4,6 +4,7 @@ import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import { pnpmTool } from './pnpm-tool.ts'
+import { runnerNext } from './runner-next.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
 
 export interface RunnerPnpm {
@@ -12,6 +13,7 @@ export interface RunnerPnpm {
   workdir: string
   overrides?: string
   global?: boolean
+  standalone?: boolean
 }
 
 const versionPattern = /^\d+\.\d+\.\d+$/u
@@ -139,6 +141,25 @@ export async function runnerPnpm(
   }
   inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
   inputs.writeFile('pnpm', tool)
+  let traced = false
+  if (plan.standalone === true) {
+    try {
+      // Leave room for the original runner install, base and scanner within
+      // the automatic build's ten-minute deadline.
+      const remaining = Math.floor(390_000 - performance.now())
+      if (remaining < 1) {
+        throw new Error('Insufficient time remaining for the optional trace.')
+      }
+      const output = await runnerNext(files, tool, log, AbortSignal.timeout(remaining))
+      for (const [path, content] of output) {
+        inputs.writeFile(`trace/${path}`, content)
+      }
+      traced = true
+      log(`Collected ${String(output.size)} manifests from Next.js traces`)
+    } catch (error) {
+      log(`Standalone trace unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
     net: fetchRoutes(undefined, { 'npm.invalid': runnerRegistry(log) }),
@@ -182,6 +203,12 @@ export async function runnerPnpm(
     if (result.exitCode !== 0) {
       throw new Error(`Runner install failed. ${(result.stdout + result.stderr).slice(-600)}`)
     }
+    if (traced) {
+      const copied = await vm.exec('cp', ['-R', '/archives/trace/.', '.'], { cwd })
+      if (copied.exitCode !== 0) {
+        throw new Error(copied.stderr || 'Could not copy standalone manifests.')
+      }
+    }
     const found = await vm.exec('find', ['.', '-type', 'f', '-name', 'package.json', '-print0'], {
       cwd: root,
       maxBuffer: 2 * 1024 ** 2,
@@ -190,7 +217,7 @@ export async function runnerPnpm(
     // project manifest copied by a later Dockerfile stage.
     const paths = found.stdout
       .split('\0')
-      .filter((path) => path !== '' && path !== `.${dir}/package.json`)
+      .filter((path) => path !== '' && (traced || path !== `.${dir}/package.json`))
       .toSorted()
     if (
       found.exitCode !== 0 ||
