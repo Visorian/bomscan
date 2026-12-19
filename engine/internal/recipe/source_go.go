@@ -11,7 +11,7 @@ import (
 
 var (
 	goTags        = regexp.MustCompile(`^[\w.]+(?:[, ]+[\w.]+)*$`)
-	goLinkerFlags = regexp.MustCompile(`^[\w./:@=,+ -]+$`)
+	goLinkerFlags = regexp.MustCompile(`^[\w./:@=,+ '-]+$`)
 )
 
 // Target discovery accepts more flags than the browser can reproduce. In
@@ -55,6 +55,12 @@ func scanGoArgs(lex *shell.Lex, globals []instructions.ArgCommand, stage instruc
 	var cgo bool
 	for _, cmd := range before {
 		switch c := cmd.(type) {
+		case *instructions.ArgCommand:
+			for _, arg := range c.Args {
+				if arg.Key == "CGO_ENABLED" && arg.Value != nil {
+					cgo = true
+				}
+			}
 		case *instructions.ShellCommand:
 			return nil
 		case *instructions.EnvCommand:

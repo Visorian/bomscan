@@ -33,7 +33,7 @@ export async function goTrace(
   requireSingle: boolean,
   log: (message: string) => void,
   { directory, revision, selection, scanOnly }: GoBuildSettings,
-): Promise<string> {
+): Promise<{ output: string; downloaded: boolean }> {
   const metadata = scanOnly === true ? selection : undefined
   log('Loading Go and the standard library')
   const [module] = await Promise.all([
@@ -110,6 +110,10 @@ export async function goTrace(
     ...flags,
     '--',
   ]
+  function result(output: string) {
+    const downloads = disk.get('/modules/cache/download')?.entries
+    return { output, downloaded: (downloads?.size ?? 0) > 0 }
+  }
   try {
     if (metadata) {
       log('Resolving the Go dependency graph for native Bomscan build information')
@@ -117,7 +121,7 @@ export async function goTrace(
       if (status !== 0) {
         throw new Error(trace.trim() || 'Could not resolve Go dependencies.')
       }
-      return listing + stdout.decode()
+      return result(listing + stdout.decode())
     }
     let target = entry
     if (!target) {
@@ -154,7 +158,7 @@ export async function goTrace(
         files.set(name, data.data.subarray(0, data.size))
       }
     }
-    return trace
+    return result(trace)
   } finally {
     Object.assign(globalThis, saved)
     Reflect.deleteProperty(globalThis, 'bomscanReadOrigin')

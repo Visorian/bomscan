@@ -30,7 +30,7 @@ function pathOf(path: string): string {
   return path
 }
 
-async function github(url: string, immutable: boolean) {
+async function githubJSON(url: string, immutable: boolean): Promise<unknown> {
   const response = await fetch(url, {
     credentials: 'omit',
     cache: immutable ? 'force-cache' : 'no-cache',
@@ -43,7 +43,11 @@ async function github(url: string, immutable: boolean) {
         : `GitHub returned HTTP ${String(response.status)}. Check the public repository and revision.`,
     )
   }
-  return fields(await response.json())
+  return await response.json()
+}
+
+async function github(url: string, immutable: boolean) {
+  return fields(await githubJSON(url, immutable))
 }
 
 interface BlobEntry {
@@ -200,17 +204,34 @@ const releaseTag = /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/u
 export async function verifiedRelease(
   request: BuildRequest,
   sha: string,
+  checkoutTime?: string,
 ): Promise<{ time: string; tag: string } | null> {
   const [repo] = publicRepositoryNames([request.repository])
   const tag = request.ref
-  if (
-    repo === undefined ||
-    !releaseTag.test(tag) ||
-    (request.directory && request.directory !== '.')
-  ) {
+  if (repo === undefined || (request.directory && request.directory !== '.')) {
     return null
   }
   const api = `https://api.github.com/repos/${repo}`
+  // A shallow clone of the default branch also fetches tags pointing at HEAD.
+  // GitHub returns the peeled commit alongside each tag.
+  if ((!tag || tag === 'HEAD') && checkoutTime !== undefined) {
+    const tags = array(await githubJSON(`${api}/tags?per_page=100`, false))
+    const matches = tags
+      .map((item) => fields(item))
+      .filter(
+        (item) =>
+          releaseTag.test(string(item.get('name'))) &&
+          hash(fields(item.get('commit')).get('sha')) === sha,
+      )
+    if (matches.length > 1) {
+      throw new Error('Multiple release tags match the checkout. Choose a tag.')
+    }
+    const [match] = matches
+    return match ? { tag: string(match.get('name')), time: checkoutTime } : null
+  }
+  if (!releaseTag.test(tag)) {
+    return null
+  }
   // Ask GitHub to peel annotated tags, and compare to the immutable tree we read.
   const resolved = await github(
     `${api}/commits/refs%2Ftags%2F${encodeURIComponent(tag)}?per_page=1`,

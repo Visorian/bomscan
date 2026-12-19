@@ -16,6 +16,23 @@ const logLine = /^echo [\w.-]+: (?:\$\(\w+\)|\$\{\w+\})$/u
 const quotes = /^"([^"]+)"$|^'([^']+)'$/u
 const rule = /^[\w.-]+:\s*(?:\$\(\w+\)|(\w[\w.-]*))?$/u
 const trailingSlash = /\/$/u
+const moduleRoot = /^module\s+([^\s]+)\s*$/mu
+const majorSuffix = /\/v(?:[2-9]|[1-9]\d+)$/u
+const goal = /^\s*[^.#\s][^=:#]*:(?!=)/u
+const overrides = /^\s*(?:override\s+|export\s+)?(?:\.DEFAULT_GOAL|BUILD_ARGS|GOTAGS)\s*[:+?!]?=/mu
+const windowsOnly = /^ifeq \(\$\(GO_OS\),windows\)\n(?:\t[^\n]*\n)+endif$/gmu
+const conditionalTags =
+  /^ifdef GOTAGS\nBUILDTAGS=-tags "\$\(GOTAGS\)"\n(?:LINTTAGS=--build-tags "\$\(GOTAGS\)"\n)?endif$/mu
+const osDeclaration = /^GO_OS\s*:=\s*\$\(shell go env GOOS\)$/mu
+const linkAssignment = /^--?ldflags "(?:-[sw] |-[X] [\w./${}()-]+=[\w./${}()-]+ ?)+"$/u
+const linkReference = / (?:\$\(LDFLAGS\)|\$\{LDFLAGS\})(?= |$)/u
+const separateTags = / -tags "((?:\$\(\w+\) ?)+)"(?= |$)/u
+const tagGroup = /^\w+(?: +\w+)*$/u
+const inlineLink = / --?ldflags="(?:-[sw] ?|-[X] [\w./-]+=\$\{VERSION\})+"(?= |$)/u
+const rootOutput = / -o [\w./-]+$/u
+const defaultArgs = /(?: -v)?(?: \$\(BUILDTAGS\))?(?: \$\(BUILD_ARGS\))?$/u
+
+const overrideFlags = /^\s*(?:export |override )?(?:BUILDTAGS|GOFLAGS|GO_OS)\s*[:+?!]?=/mu
 const environment = new Map([
   ['GOOS', 'linux'],
   ['GOARCH', 'amd64'],
@@ -116,11 +133,17 @@ export function makeGoBuild(
   target: string,
   expected = target,
   sources?: ReadonlyMap<string, Uint8Array>,
+  useDefault = false,
 ): string[] | undefined {
   if (!name.test(target) || !path.test(expected) || expected === '.') {
     return undefined
   }
+  const rootCommand = useDefault ? defaultBuild(source, target, expected, sources) : undefined
+  if (useDefault && rootCommand === undefined) {
+    return undefined
+  }
   const lines = source.split('\n')
+  let validatedLink = false
   const values = new Map<string, string>()
   const exported = new Set<string>()
   let depth = 0
@@ -133,10 +156,21 @@ export function makeGoBuild(
     const [, prefix, key = '', operator, raw = ''] = declaration.exec(line) ?? []
     if (key) {
       const value = linuxValue(raw)
+      if (key === 'LDFLAGS') {
+        validatedLink =
+          !values.has(key) &&
+          depth === 0 &&
+          (operator === '=' || operator === ':=') &&
+          linkAssignment.test(raw)
+      }
       const literal = depth === 0 && (operator === '?=' || operator === ':=' || operator === '=')
       values.set(
         key,
-        literal && (path.test(value) || tags.test(value)) && !values.has(key) ? value : '$',
+        literal &&
+          (path.test(value) || tags.test(value) || tagGroup.test(value)) &&
+          !values.has(key)
+          ? value
+          : '$',
       )
       if (prefix !== undefined && (key.startsWith('GO') || key.startsWith('CGO_'))) {
         exported.add(key)
@@ -162,7 +196,10 @@ export function makeGoBuild(
   // Allow one recursive invocation with literal output bindings, e.g.
   // DIR=. BIN=$@ $(MAKE) build. A second delegation or cycle stops inference.
   for (let delegation = 0; delegation < 2; delegation++) {
-    const step = recipe(lines, current)
+    const step =
+      rootCommand === undefined
+        ? recipe(lines, current)
+        : { commands: [rootCommand], prerequisite: '' }
     if (!step || (step.prerequisite && !harmlessCleanup(lines, step.prerequisite, sources))) {
       return undefined
     }
@@ -175,9 +212,18 @@ export function makeGoBuild(
     if (setup && (!setup.startsWith('mkdir -p ') || !path.test(expand(setup.slice(9))))) {
       return undefined
     }
-    // With -trimpath, Go omits -ldflags from build info. Never resolve a
-    // linker variable that may contain shell commands or dynamic values.
-    const stripped = command.replace(linker, '')
+    // Strip known linker-only settings without expanding Make expressions.
+    // Unknown linker variables are allowed only with -trimpath, which
+    // excludes their values from Go build information.
+    const selected = (validatedLink ? command.replace(linkReference, '') : command)
+      .replace(inlineLink, '')
+      .replace(separateTags, (_, raw: string) => {
+        const list = expand(raw)
+        return tagGroup.test(list) ? ` -tags=${list.split(words).join(',')}` : ' -tags=$'
+      })
+      .replace(' --trimpath ', ' -trimpath ')
+      .replace(' --installsuffix cgo ', ' ')
+    const stripped = selected.replace(linker, '')
     const args = stripped.split(words)
     const bindings = new Map<string, string>()
     while (args[0]?.includes('=') === true) {
@@ -204,8 +250,15 @@ export function makeGoBuild(
     ) {
       return undefined
     }
-    const pkg = expand(args.pop() ?? '')
+    const pkg = rootOutput.test(stripped) ? '.' : expand(args.pop() ?? '')
+    const suffix = args.at(-1)?.startsWith('-tags=') === true ? args.pop() : undefined
     const output = expand(args.pop() ?? '')
+    if (args.pop() !== '-o') {
+      return undefined
+    }
+    if (suffix !== undefined) {
+      args.push(suffix)
+    }
     const tagIndex = args.findIndex((flag) => flag.startsWith('-tags='))
     if (tagIndex !== -1) {
       const list = expand((args[tagIndex] ?? '').slice(6))
@@ -217,16 +270,68 @@ export function makeGoBuild(
     if (
       !path.test(pkg) ||
       (output !== expected && output !== `./${expected}`) ||
-      args.pop() !== '-o' ||
-      (stripped !== command && !args.includes('-trimpath')) ||
+      (stripped !== selected && !args.includes('-trimpath')) ||
       new Set(args).size !== args.length ||
       args.some(
-        (flag, index) => index !== tagIndex && flag !== '-trimpath' && flag !== '-mod=readonly',
+        (flag, index) =>
+          index !== tagIndex &&
+          flag !== '-trimpath' &&
+          flag !== '-mod=readonly' &&
+          flag !== '-a' &&
+          flag !== '-v',
       )
     ) {
       return undefined
     }
-    return ['build', ...args, '-o', output, pkg]
+    return ['build', ...args.filter((flag) => flag !== '-a' && flag !== '-v'), '-o', output, pkg]
   }
   return undefined
+}
+
+// A plain make invocation selects the first ordinary rule. Verify the module
+// name because go build without -o derives the output from the import path.
+function defaultBuild(
+  source: string,
+  target: string,
+  expected: string,
+  sources?: ReadonlyMap<string, Uint8Array>,
+): string | undefined {
+  const mod = sources?.get('go.mod')
+  const root =
+    mod &&
+    moduleRoot.exec(new TextDecoder().decode(mod))?.[1]?.replace(majorSuffix, '').split('/').at(-1)
+  if (root !== target || expected !== target || overrides.test(source)) {
+    return undefined
+  }
+  const lines = source.split('\n')
+  if (lines.find((line) => goal.test(line)) !== `${target}:`) {
+    return undefined
+  }
+  const linux = osDeclaration.test(source)
+    ? source.replace(osDeclaration, '').replaceAll(windowsOnly, '')
+    : source
+  if (overrideFlags.test(linux.replace(conditionalTags, ''))) {
+    return undefined
+  }
+  const step = recipe(linux.split('\n'), target)
+  if (!step || step.prerequisite) {
+    return undefined
+  }
+  const [build, ...after] = step.commands
+  // Installing a copy under GOPATH/bin leaves the original output in place.
+  const exe = `${target}\`go env GOEXE\``
+  const bin = '`go env GOPATH`/bin/'
+  const commands = [
+    `mkdir -p ${bin}`,
+    `cp -av ${exe} ${bin}${exe}.new`,
+    `mv -v ${bin}${exe}.new ${bin}${exe}`,
+  ]
+  if (
+    build === undefined ||
+    (after.length > 0 &&
+      (after.length !== commands.length || after.some((line, i) => line !== commands[i])))
+  ) {
+    return undefined
+  }
+  return `CGO_ENABLED=0 ${build.replace(defaultArgs, '')} -o ${target} .`
 }

@@ -19,11 +19,18 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	final := stages[last]
 	recipe := Recipe{Stages: stages}
 	if _, inherited := recipe.BaseStage(last); inherited || final.Platform != "" || len(final.Reset) != 0 ||
-		(final.BaseName != "scratch" && !alpineRuntime.MatchString(final.BaseName)) {
+		(final.BaseName != "scratch" && !alpineRuntime.MatchString(final.BaseName) && !debianSlim.MatchString(final.BaseName)) {
 		return
 	}
-	var entry, wrapper string
+	var entry, wrapper, command string
 	for _, cmd := range final.Commands {
+		if c, ok := cmd.(*instructions.CmdCommand); ok && final.BaseName == "scratch" {
+			// Only the last CMD applies. A shell-form CMD has no verified path.
+			command = ""
+			if !c.PrependShell && len(c.CmdLine) > 0 {
+				command = c.CmdLine[0]
+			}
+		}
 		if c, ok := cmd.(*instructions.EntrypointCommand); ok {
 			if entry != "" || c.PrependShell || len(c.CmdLine) == 0 || c.CmdLine[0] == "" {
 				return
@@ -37,6 +44,9 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 			}
 		}
 	}
+	if entry == "" && runtimePath(command) {
+		entry = command
+	}
 	if !runtimePath(entry) && !plainName.MatchString(entry) {
 		return
 	}
@@ -49,6 +59,11 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 		switch c := cmd.(type) {
 		case *instructions.CopyCommand:
 			index, ok := recipe.StageIndex(c.From)
+			if c.Chmod == "755" || c.Chmod == "0755" {
+				cc := *c
+				cc.Chmod = ""
+				c = &cc
+			}
 			if !ok || index >= last || (builder != -1 && builder != index) || !singleCopy(c) {
 				return
 			}
@@ -75,6 +90,9 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 				}
 				source, rt.Binary = src, target
 			} else {
+				if directory && src == target && src == "/etc/ssl/certs/ca-certificates.crt" {
+					dest = target
+				}
 				extra = append(extra, ScriptCopy{Source: src, Path: dest})
 			}
 		case *instructions.WorkdirCommand:
@@ -83,10 +101,13 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 				return
 			}
 		case *instructions.RunCommand:
+			if debianSlim.MatchString(rt.Base) {
+				return
+			}
 			if wrapper != "" && c.PrependShell && len(c.FlagsUsed) == 0 && len(c.Files) == 0 && slices.Equal(c.CmdLine, []string{"chmod 755 " + wrapper}) {
 				continue
 			}
-			if rt.Base == "scratch" || !rt.inventoryStep(c, dir) {
+			if rt.Base == "scratch" || !rt.inventoryStep(c, dir, scriptEnv(lex, globals, final.Commands[:i], scriptValues{})) {
 				return
 			}
 		case *instructions.VolumeCommand:
@@ -141,7 +162,7 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 		case copy.Source == rt.WorkDir && rt.Context && rt.CopyContext == "" && strings.HasPrefix(source, rt.WorkDir+"/"):
 			rt.CopyContext = copy.Path
 			rt.CopyBinary = path.Join(copy.Path, strings.TrimPrefix(source, rt.WorkDir+"/"))
-		case copy.Source == copy.Path && copy.Source == "/etc/ssl/certs/ca-certificates.crt":
+		case copy.Source == copy.Path && (copy.Source == "/etc/ssl/certs/ca-certificates.crt" || copy.Source == "/usr/share/zoneinfo"):
 		case copy.Source == copy.Path && rt.Base == "scratch" && (copy.Source == "/tmp" || createdDirectory(stage, copy.Source)):
 		case strings.HasPrefix(copy.Source, rt.WorkDir+"/") && rt.Context && strings.HasSuffix(copy.Source, ".yaml") && path.Base(copy.Path) == path.Base(copy.Source):
 			rt.Files = append(rt.Files, ScriptCopy{Source: strings.TrimPrefix(copy.Source, rt.WorkDir+"/"), Path: copy.Path})
@@ -211,6 +232,9 @@ func copyDestination(dir, dest string) (string, bool) {
 }
 
 var (
+	debianSlim    = regexp.MustCompile(`^debian:[a-z]+-slim$`)
+	officialGo    = regexp.MustCompile(`^(?:docker\.io/)?(?:library/)?golang:[\w.-]+(?:@sha256:[a-f0-9]{64})?$`)
+	banner        = regexp.MustCompile(`^echo +"[\w *.-]+"$`)
 	alpineGo      = regexp.MustCompile(`^(?:docker\.io/)?(?:library/)?golang:(?:[\w.-]+-)?alpine(?:\d+\.\d+)?(?:@sha256:[a-f0-9]{64})?$`)
 	alpineRuntime = regexp.MustCompile(`^alpine(?::[\w.-]+)?(?:@sha256:[a-f0-9]{64})?$`)
 	accountStep   = regexp.MustCompile(`^(?:set -[eux]+|(?:adduser|addgroup) [-\w ./]+|chown -R [\w-]+:[\w-]+ /[\w./-]+)$`)
@@ -219,13 +243,23 @@ var (
 	crossBuild    = regexp.MustCompile(`^cd +([\w./-]+) +&& +(xx-go +build(?: +[^&]+)?) +&& +xx-verify +([\w.-]+)$`)
 )
 
-func (rt *SourceRuntime) inventoryStep(c *instructions.RunCommand, dir string) bool {
+func (rt *SourceRuntime) inventoryStep(c *instructions.RunCommand, dir string, env scriptValues) bool {
 	if !c.PrependShell || len(c.FlagsUsed) != 0 || len(c.Files) != 0 || len(c.CmdLine) != 1 {
 		return false
 	}
 	for step := range strings.SplitSeq(c.CmdLine[0], "&&") {
 		for part := range strings.SplitSeq(step, ";") {
 			line := strings.TrimSpace(part)
+			if banner.MatchString(line) || line == `echo "user_allow_other" >> /etc/fuse.conf` {
+				continue
+			}
+			if strings.HasPrefix(line, "adduser ") || strings.HasPrefix(line, "addgroup ") {
+				for key, val := range env {
+					if plainName.MatchString(val) {
+						line = strings.ReplaceAll(line, `"${`+key+`}"`, val)
+					}
+				}
+			}
 			if accountStep.MatchString(line) {
 				if strings.HasPrefix(line, "chown ") && !strings.HasSuffix(line, " "+dir) {
 					return false
@@ -338,6 +372,9 @@ func makeEnvironment(commands []instructions.Command) bool {
 			return false
 		case *instructions.ArgCommand:
 			for _, arg := range c.Args {
+				if arg.Key == "CGO_ENABLED" && arg.Value != nil && *arg.Value == "0" {
+					continue
+				}
 				if arg.Value != nil || strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
 					return false
 				}
@@ -370,6 +407,9 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			return "", false
 		}
 		line := strings.TrimSpace(run.CmdLine[0])
+		if first, last, ok := strings.Cut(line, "&&"); ok && banner.MatchString(strings.TrimSpace(first)) {
+			line = strings.TrimSpace(last)
+		}
 		words := strings.Fields(line)
 		if len(words) == 2 && words[0] == "mkdir" && runtimePath(words[1]) && !conflictingPaths(source, words[1]) {
 			continue
@@ -378,17 +418,42 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			rt.CheckScript = strings.TrimPrefix(line, "./")
 			continue
 		}
-		dir, context, _ := buildInputs(stage.Commands[:i])
-		if dir == "" || dir == "/" || replacesGoRoot(stage.Commands[:i], dir) {
+		inputs := stage.Commands[:i]
+		if officialGo.MatchString(stage.BaseName) {
+			// Relative copies use the image's WORKDIR until the first
+			// Dockerfile WORKDIR, including when checking root overlays.
+			inputs = append([]instructions.Command{&instructions.WorkdirCommand{Path: "/go"}}, inputs...)
+		}
+		dir, context, _ := buildInputs(inputs)
+		if dir == "" || dir == "/" || replacesGoRoot(inputs, dir) {
 			return "", false
 		}
+		if line == "./"+path.Base(source)+" version" && source == dir+path.Base(source) && rt.CheckScript == "" {
+			rt.CheckScript = line
+			continue
+		}
 		rt.BuilderCommand, rt.WorkDir, rt.Context = i, path.Clean(dir), context
+		if len(words) == 3 && words[0] == "VERSION=${VERSION}" && words[1] == "make" && strings.HasSuffix(words[2], ".$ARCH") {
+			env := scriptEnv(lex, globals, stage.Commands[:i], scriptValues{"ARCH": "amd64"})
+			if env["ARCH"] != "amd64" || env["VERSION"] != "" {
+				return "", false
+			}
+			words = []string{"make", strings.TrimSuffix(words[2], "$ARCH") + "amd64"}
+		}
+		if line == "make" && source == dir+path.Base(source) {
+			env := scriptEnv(lex, globals, stage.Commands[:i], scriptValues{})
+			if env["CGO_ENABLED"] != "0" {
+				return "", false
+			}
+			words = []string{"make", path.Base(source)}
+			rt.DefaultMake = true
+		}
 		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && context && strings.HasPrefix(source, dir) {
 			if !makeEnvironment(stage.Commands[:i]) {
 				return "", false
 			}
 			rt.MakeTarget, rt.MakeOutput = words[1], strings.TrimPrefix(source, dir)
-			return "", path.Base(rt.Binary) == path.Base(source)
+			return "", true
 		}
 		var subdir string
 		if m := crossBuild.FindStringSubmatch(line); m != nil {

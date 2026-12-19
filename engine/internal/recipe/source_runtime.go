@@ -14,8 +14,9 @@ import (
 // reproduce. InventoryOnly plans deliberately omit other filesystem changes.
 type SourceRuntime struct {
 	InventoryOnly      bool         `json:"inventoryOnly,omitempty"` // The package inventory omits non-package filesystem changes.
-	MakeOutput         string       `json:"makeOutput,omitempty"`    // Relative path the Makefile must prove it produces.
-	SourcePaths        []string     `json:"sourcePaths,omitempty"`   // Same-path builder copies instead of a full checkout.
+	DefaultMake        bool         `json:"defaultMake,omitempty"`
+	MakeOutput         string       `json:"makeOutput,omitempty"`  // Relative path the Makefile must prove it produces.
+	SourcePaths        []string     `json:"sourcePaths,omitempty"` // Same-path builder copies instead of a full checkout.
 	CopyContext        string       `json:"copyContext,omitempty"`
 	CopyBinary         string       `json:"copyBinary,omitempty"`
 	CheckScript        string       `json:"checkScript,omitempty"`    // A subsequent local script wasn't executed.
@@ -263,7 +264,7 @@ func conflictingPaths(a, b string) bool {
 }
 
 func (rt *SourceRuntime) step(args []string) bool {
-	if len(args) == 4 && args[0] == "ln" && args[1] == "-sf" && args[2] == rt.Binary && runtimePath(args[3]) {
+	if len(args) == 4 && args[0] == "ln" && (args[1] == "-sf" || args[1] == "-s") && args[2] == rt.Binary && runtimePath(args[3]) {
 		if conflictingPaths(args[3], rt.Binary) {
 			return false
 		}

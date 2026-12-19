@@ -122,7 +122,13 @@ async function goBuild(
     const args =
       plan.buildArgs ??
       (plan.makeTarget !== undefined && makefile
-        ? makeGoBuild(decoder.decode(makefile), plan.makeTarget, plan.makeOutput, sources)
+        ? makeGoBuild(
+            decoder.decode(makefile),
+            plan.makeTarget,
+            plan.makeOutput,
+            sources,
+            plan.defaultMake,
+          )
         : undefined)
     if (plan.makeTarget !== undefined && !args) {
       throw new Error(`Could not verify the Go command and output for make ${plan.makeTarget}.`)
@@ -132,11 +138,14 @@ async function goBuild(
       selection = array(parse(decoder.decode(command))).map((arg) => string(arg))
     }
     if (args && selection && allowMetadata) {
-      const listing = await goTrace(files, target.entry, true, log, {
+      const { output: listing, downloaded } = await goTrace(files, target.entry, true, log, {
         directory: sdk.directory,
         selection,
         scanOnly: true,
       })
+      // The native shim inspects Git after go list. At the official image's
+      // GOPATH root, downloaded modules are untracked files inside the checkout.
+      const modified = revision?.modified === true || (plan.workDir === '/go' && downloaded)
       const metadata = JSON.stringify({
         args,
         goVersion: `go${sdk.version}`,
@@ -149,12 +158,12 @@ async function goBuild(
         command: plan.builderCommand ?? 0,
         ...(revision
           ? {
-              mainVersion: revision.tag + (revision.modified ? '+dirty' : ''),
+              mainVersion: revision.tag + (modified ? '+dirty' : ''),
               vcs: [
                 { key: 'vcs', value: 'git' },
                 { key: 'vcs.revision', value: revision.sha },
                 { key: 'vcs.time', value: revision.time },
-                { key: 'vcs.modified', value: String(revision.modified) },
+                { key: 'vcs.modified', value: String(modified) },
               ],
             }
           : {}),
@@ -164,7 +173,7 @@ async function goBuild(
       return { data, scanOnly: true }
     }
   }
-  const trace = await goTrace(files, target.entry, target.runtime !== undefined, log, {
+  const { output: trace } = await goTrace(files, target.entry, target.runtime !== undefined, log, {
     directory: sdk.directory,
     ...(revision ? { revision } : {}),
     ...(selection ? { selection } : {}),
@@ -335,7 +344,13 @@ async function run(request: BuildRequest): Promise<void> {
     // Generated assets belong to the Go build stage. A final COPY from
     // the build context still sees the original checkout.
     const sources = generated instanceof Map ? new Map([...files, ...generated]) : files
-    const release = hasGit ? await verifiedRelease(request, sha) : undefined
+    const release = hasGit
+      ? await verifiedRelease(
+          request,
+          sha,
+          target.runtime?.inventoryOnly === true ? time : undefined,
+        )
+      : undefined
     const commit =
       !release && hasGit && target.runtime?.inventoryOnly === true && !request.directory
         ? {
@@ -358,7 +373,7 @@ async function run(request: BuildRequest): Promise<void> {
       )
       // The driver supplied the resolved package and tags. A VERSION
       // reinspection of just the Dockerfile would discard them.
-      if (direct && dockerfile && !driver) {
+      if (direct && dockerfile && !driver && request.ref === release.tag) {
         target = targetFor(
           files,
           request.entry,

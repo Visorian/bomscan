@@ -77,7 +77,8 @@ func TestInspectGoVersionArgument(t *testing.T) {
 func TestInspectGoBuildArgsRequiresSupportedCommand(t *testing.T) {
 	for _, commands := range []string{
 		"RUN go build -o tool .",
-		"ARG CGO_ENABLED=0\nRUN go build -o tool .",
+		"ARG CGO_ENABLED\nRUN go build -o tool .",
+		"ARG CGO_ENABLED=1\nRUN go build -o tool .",
 		"ENV CGO_ENABLED=0\nRUN CGO_ENABLED=1 go build -o tool .",
 		"ENV GOARCH=arm64\nRUN CGO_ENABLED=0 go build -o tool .",
 		"ARG TARGETPLATFORM=linux/arm64\nRUN CGO_ENABLED=0 xx-go build -o tool .",

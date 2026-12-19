@@ -108,3 +108,35 @@ test('confirms the exact release ref and commit before stamping a main module', 
     globalThis.fetch = original
   }
 })
+
+test('uses only release tags pointing at the selected default-branch commit', async () => {
+  const sha = 'a'.repeat(40)
+  const time = '2026-03-22T09:30:55Z'
+  const original = globalThis.fetch
+  const request = {
+    repository: 'https://github.com/example/project',
+    directory: '',
+    entry: '',
+    ref: '',
+  }
+  const tags = [
+    { name: 'unstable', commit: { sha } },
+    { name: 'v2.0.0', commit: { sha: 'b'.repeat(40) } },
+  ]
+  globalThis.fetch = async (input) => {
+    assert.equal(
+      input instanceof Request ? input.url : String(input),
+      'https://api.github.com/repos/example/project/tags?per_page=100',
+    )
+    return Response.json(tags)
+  }
+  try {
+    assert.equal(await verifiedRelease(request, sha, time), null)
+    tags.push({ name: 'v1.2.3', commit: { sha } })
+    assert.deepEqual(await verifiedRelease(request, sha, time), { tag: 'v1.2.3', time })
+    tags.push({ name: 'v1.2.4', commit: { sha } })
+    await assert.rejects(verifiedRelease(request, sha, time))
+  } finally {
+    globalThis.fetch = original
+  }
+})

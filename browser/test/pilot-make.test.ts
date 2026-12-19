@@ -117,3 +117,49 @@ test('keeps literal tags without trimpath only when no linker expression is drop
   ])
   assert.equal(makeGoBuild(delegated.replace('-trimpath ', ''), 'serve'), undefined)
 })
+
+test('extracts package selection from a quoted list of literal tag groups', () => {
+  const recipe = `DB ?= pg mysql\nSRC ?= disk s3\nbuild:\n\tCGO_ENABLED=0 go build -a -o out/tool -ldflags="-s -w -X main.version=\${VERSION}" -tags "$(DB) $(SRC)" ./cmd/tool`
+  assert.deepEqual(makeGoBuild(recipe, 'build', 'out/tool'), [
+    'build',
+    '-tags=pg,mysql,disk,s3',
+    '-o',
+    'out/tool',
+    './cmd/tool',
+  ])
+  for (const bad of ['$(shell arbitrary)', 'pg -race', 'pg;cmd']) {
+    assert.equal(makeGoBuild(recipe.replace('pg mysql', bad), 'build', 'out/tool'), undefined)
+  }
+})
+
+test('matches omitted root package and validated architecture-specific linker settings', () => {
+  const root =
+    'build:\n\tCGO_ENABLED=0 go build -a --trimpath --installsuffix cgo --ldflags="-s" -o tool'
+  assert.deepEqual(makeGoBuild(root, 'build', 'tool'), ['build', '-trimpath', '-o', 'tool', '.'])
+  const arch = `LDFLAGS=-ldflags "-X \${PREFIX}.version=\${VERSION}"\nbuild.amd64:\n\tCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \${LDFLAGS} -o bin/tool example.org/app/cmd/tool`
+  assert.deepEqual(makeGoBuild(arch, 'build.amd64', 'bin/tool'), [
+    'build',
+    '-o',
+    'bin/tool',
+    'example.org/app/cmd/tool',
+  ])
+  assert.equal(makeGoBuild(arch.replace('-ldflags', '-tags'), 'build.amd64', 'bin/tool'), undefined)
+})
+
+test('accepts a default root build only for the selected module and an unambiguous default goal', () => {
+  const sources = new Map([['go.mod', new TextEncoder().encode('module example.org/tool\n')]])
+  const recipe =
+    'GO_OS := $(shell go env GOOS)\nifdef GOTAGS\nBUILDTAGS=-tags "$(GOTAGS)"\nendif\nLDFLAGS=--ldflags "-s -X main.version=$(TAG)"\n.PHONY: tool\ntool:\nifeq ($(GO_OS),windows)\n\tgo run resource.go\nendif\n\tgo build -v $(LDFLAGS) $(BUILDTAGS) $(BUILD_ARGS)\n'
+  assert.deepEqual(makeGoBuild(recipe, 'tool', 'tool', sources, true), ['build', '-o', 'tool', '.'])
+  for (const other of [
+    'other:\n',
+    'other group:\n',
+    'GO_OS := windows\n',
+    'GOTAGS=mobile\n',
+    'BUILD_ARGS=-tags=other\n',
+    '.DEFAULT_GOAL := other\n',
+  ]) {
+    assert.equal(makeGoBuild(other + recipe, 'tool', 'tool', sources, true), undefined)
+  }
+  assert.equal(makeGoBuild(recipe, 'tool', 'other', sources, true), undefined)
+})

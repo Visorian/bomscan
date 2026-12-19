@@ -234,3 +234,50 @@ ENTRYPOINT ["/srv/app"]`
 		}
 	}
 }
+
+func TestInventoryMakeSelections(t *testing.T) {
+	for _, tc := range []struct{ build, final, target string }{
+		{"ARG ARCH\nARG VERSION\nRUN VERSION=${VERSION} make build.$ARCH", "FROM scratch\nCOPY --from=build /src/service/out/tool /bin/tool", "build.amd64"},
+		{"RUN make build", "FROM scratch\nCOPY --from=build /usr/share/zoneinfo /usr/share/zoneinfo\nCOPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/\nCOPY --from=build /src/service/out/tool /bin/tool", "build"},
+		{"RUN make build", "FROM alpine\nRUN apk upgrade --no-cache && apk add --no-cache ca-certificates\nCOPY --from=build /src/service/out/tool /bin/tool\nRUN ln -s /bin/tool /tool", "build"},
+		{"ARG CGO_ENABLED=0\nRUN echo \"build\" && make\nRUN echo \"version\" && ./tool version", "FROM alpine\nARG APP_UID=1001\nRUN echo \"install\" && apk add --no-cache fuse3 && echo \"user_allow_other\" >> /etc/fuse.conf\nCOPY --from=build /src/service/tool /bin/\nRUN adduser -u \"${APP_UID}\" -D app", "tool"},
+	} {
+		h := inspectHints(t, inventoryBuilder+tc.build+"\n"+tc.final+"\nENTRYPOINT [\"/bin/tool\"]")
+		if h.Runtime == nil || h.Runtime.MakeTarget != tc.target || h.Runtime.Binary != "/bin/tool" {
+			t.Errorf("%s: %+v", tc.build, h.Runtime)
+		}
+	}
+}
+
+func TestInventoryOfficialGoWorkdir(t *testing.T) {
+	const input = `FROM golang:1.25.0 AS build
+ARG CGO_ENABLED=0
+ARG VERSION=dev
+COPY . .
+RUN go build -o /tool -ldflags="-s -X 'example.org/tool.Version=${VERSION}'" ./cmd/tool
+FROM debian:bookworm-slim
+COPY --from=build --chmod=755 /tool /usr/local/bin/tool
+ENTRYPOINT ["/usr/local/bin/tool"]`
+	rt := inspectHints(t, input).Runtime
+	if rt == nil || rt.WorkDir != "/go" || rt.Base != "debian:bookworm-slim" || !rt.Context {
+		t.Fatalf("missing Debian inventory %+v", rt)
+	}
+	for _, bad := range []string{strings.Replace(input, "golang:", "custom/golang:", 1), strings.Replace(input, "755", "644", 1), strings.Replace(input, "=0", "=1", 1)} {
+		if got := inspectHints(t, bad).Runtime; got != nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestInventoryDefaultGoRootRejectsOverlay(t *testing.T) {
+	const input = `FROM golang:1.26 AS build
+COPY . .
+COPY other/ .
+RUN CGO_ENABLED=0 go build -o /tool ./cmd/tool
+FROM debian:bookworm-slim
+COPY --from=build /tool /bin/tool
+ENTRYPOINT ["/bin/tool"]`
+	if got := inspectHints(t, input).Runtime; got != nil {
+		t.Errorf("accepted overlay at the builder's default WORKDIR: %+v", got)
+	}
+}

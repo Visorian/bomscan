@@ -23,6 +23,7 @@ export interface RuntimePlan {
   base: string
   inventoryOnly?: boolean
   implicitOutput?: boolean
+  defaultMake?: boolean
   makeOutput?: string
   sourcePaths?: string[]
   checkScript?: string
@@ -49,6 +50,7 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
     base: string(hint.get('base')),
     ...(hint.has('inventoryOnly') ? { inventoryOnly: boolean(hint.get('inventoryOnly')) } : {}),
     ...(hint.has('implicitOutput') ? { implicitOutput: boolean(hint.get('implicitOutput')) } : {}),
+    ...(hint.has('defaultMake') ? { defaultMake: boolean(hint.get('defaultMake')) } : {}),
     ...(hint.has('makeOutput') ? { makeOutput: string(hint.get('makeOutput')) } : {}),
     ...(hint.has('sourcePaths')
       ? { sourcePaths: array(hint.get('sourcePaths')).map((path) => string(path)) }
@@ -498,7 +500,7 @@ export async function assembleRuntime(
     let version: string | undefined
     if (plan.base.startsWith('gcr.io/distroless/')) {
       await distrolessBase(plan, inputs, vm, log)
-    } else if (plan.inventoryOnly === true && plan.base !== 'scratch') {
+    } else if (plan.inventoryOnly === true && plan.base.startsWith('alpine')) {
       const report = await dockerLibraryReport(plan.base, log)
       if (report.image !== 'alpine') {
         throw new Error('Expected an Alpine runtime.')
