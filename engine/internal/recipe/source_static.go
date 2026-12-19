@@ -1,6 +1,7 @@
 package recipe
 
 import (
+	"io/fs"
 	"path"
 	"regexp"
 	"strings"
@@ -9,7 +10,8 @@ import (
 )
 
 var (
-	nginxImage = regexp.MustCompile(`^(?:docker\.io/)?(?:library/)?nginx:(?:[\w.-]+-)?alpine[\w.-]*(?:@sha256:[a-f0-9]{64})?$`)
+	nginxImage  = regexp.MustCompile(`^(?:docker\.io/)?(?:library/)?nginx:(?:[\w.-]+-)?alpine[\w.-]*(?:@sha256:[a-f0-9]{64})?$`)
+	nginxConfig = regexp.MustCompile(`^/etc/nginx/(?:nginx|conf\.d/[\w.-]+)\.conf$`)
 	// A literal Nginx template written by a shell builtin can't install packages.
 	nginxTemplate = regexp.MustCompile(`^mkdir -p /etc/nginx/templates && echo '[^'\n]+' > /etc/nginx/templates/[a-zA-Z0-9_.-]+\.template$`)
 )
@@ -30,8 +32,18 @@ func staticBase(stages []instructions.Stage, builder int) string {
 	for _, cmd := range final.Commands {
 		switch c := cmd.(type) {
 		case *instructions.CopyCommand:
+			if !singleCopy(c) {
+				return ""
+			}
+			if c.From == "" && nginxConfig.MatchString(c.DestPath) {
+				src := strings.TrimPrefix(c.SourcePaths[0], "./")
+				if fs.ValidPath(src) && sourcePath.MatchString(src) && path.Ext(src) == ".conf" {
+					continue
+				}
+				return ""
+			}
 			from, ok := recipe.StageIndex(c.From)
-			if copied || !ok || from != builder || !singleCopy(c) || strings.TrimSuffix(c.DestPath, "/") != "/usr/share/nginx/html" {
+			if copied || !ok || from != builder || strings.TrimSuffix(c.DestPath, "/") != "/usr/share/nginx/html" {
 				return ""
 			}
 			src := strings.TrimSuffix(c.SourcePaths[0], "/")
@@ -39,7 +51,7 @@ func staticBase(stages []instructions.Stage, builder int) string {
 				return ""
 			}
 			switch path.Base(src) {
-			case "build", "dist", "out", "public":
+			case "build", "dist", "docs", "out", "public":
 				copied = true
 			default:
 				return ""
