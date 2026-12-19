@@ -13,31 +13,32 @@ import (
 // SourceRuntime describes the executable and package inputs the browser can
 // reproduce. InventoryOnly plans deliberately omit other filesystem changes.
 type SourceRuntime struct {
-	InventoryOnly      bool         `json:"inventoryOnly,omitempty"` // The package inventory omits non-package filesystem changes.
-	DefaultMake        bool         `json:"defaultMake,omitempty"`
-	MakeOutput         string       `json:"makeOutput,omitempty"`  // Relative path the Makefile must prove it produces.
-	SourcePaths        []string     `json:"sourcePaths,omitempty"` // Same-path builder copies instead of a full checkout.
-	CopyContext        string       `json:"copyContext,omitempty"`
-	CopyBinary         string       `json:"copyBinary,omitempty"`
-	CheckScript        string       `json:"checkScript,omitempty"`    // A subsequent local script wasn't executed.
-	ImplicitOutput     bool         `json:"implicitOutput,omitempty"` // The output name came from the COPY, not an explicit -o.
-	Prebuilt           string       `json:"prebuilt,omitempty"`
-	Builder            string       `json:"builder,omitempty"`
-	BuilderStage       int          `json:"builderStage,omitempty"`   // Index of the stage producing the binary.
-	BuilderCommand     int          `json:"builderCommand,omitempty"` // Index of the build RUN within that stage.
-	WorkDir            string       `json:"workDir,omitempty"`
-	MakeTarget         string       `json:"makeTarget,omitempty"`
-	BuildArgs          []string     `json:"buildArgs,omitempty"` // Direct Go argv starting with "build", for the scan-only shim.
-	Context            bool         `json:"context,omitempty"`   // The build copied the whole context and permits VCS stamping.
-	Base               string       `json:"base"`
-	Binary             string       `json:"binary"`
-	Capability         string       `json:"capability,omitempty"`
-	Files              []ScriptCopy `json:"files,omitempty"`
-	Packages           []string     `json:"packages"`
-	Upgrade            bool         `json:"upgrade"`
-	InstallBeforeCopy  bool         `json:"installBeforeCopy,omitempty"`
-	UpdateCertificates bool         `json:"updateCertificates,omitempty"`
-	Links              []SourceLink `json:"links"`
+	InventoryOnly      bool              `json:"inventoryOnly,omitempty"` // The package inventory omits non-package filesystem changes.
+	DefaultMake        bool              `json:"defaultMake,omitempty"`
+	MakeOutput         string            `json:"makeOutput,omitempty"`  // Relative path the Makefile must prove it produces.
+	SourcePaths        []string          `json:"sourcePaths,omitempty"` // Same-path builder copies instead of a full checkout.
+	CopyContext        string            `json:"copyContext,omitempty"`
+	CopyBinary         string            `json:"copyBinary,omitempty"`
+	CheckScript        string            `json:"checkScript,omitempty"`    // A subsequent local script wasn't executed.
+	ImplicitOutput     bool              `json:"implicitOutput,omitempty"` // The output name came from the COPY, not an explicit -o.
+	Prebuilt           string            `json:"prebuilt,omitempty"`
+	Builder            string            `json:"builder,omitempty"`
+	BuilderStage       int               `json:"builderStage,omitempty"`   // Index of the stage producing the binary.
+	BuilderCommand     int               `json:"builderCommand,omitempty"` // Index of the build RUN within that stage.
+	WorkDir            string            `json:"workDir,omitempty"`
+	MakeTarget         string            `json:"makeTarget,omitempty"`
+	BuildArgs          []string          `json:"buildArgs,omitempty"` // Direct Go argv starting with "build", for the scan-only shim.
+	Context            bool              `json:"context,omitempty"`   // The build copied the whole context and permits VCS stamping.
+	Base               string            `json:"base"`
+	Binary             string            `json:"binary"`
+	Capability         string            `json:"capability,omitempty"`
+	Files              []ScriptCopy      `json:"files,omitempty"`
+	Packages           []string          `json:"packages"`
+	Upgrade            bool              `json:"upgrade"`
+	InstallBeforeCopy  bool              `json:"installBeforeCopy,omitempty"`
+	UpdateCertificates bool              `json:"updateCertificates,omitempty"`
+	Links              []SourceLink      `json:"links"`
+	Downloads          []RuntimeDownload `json:"downloads,omitempty"`
 }
 
 type SourceLink struct {

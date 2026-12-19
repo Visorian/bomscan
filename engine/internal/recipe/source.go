@@ -27,7 +27,9 @@ type SourceHints struct {
 	GoDriver      *GoDriver         `json:"goDriver,omitempty"`
 	ModuleOutput  string            `json:"moduleOutput,omitempty"`
 	Runner        *RunnerPnpm       `json:"runner,omitempty"`
+	RunnerYarn    *RunnerYarn       `json:"runnerYarn,omitempty"`
 	StaticBase    string            `json:"staticBase,omitempty"`
+	StaticAlpine  *StaticAlpine     `json:"staticAlpine,omitempty"`
 	moduleRuntime *SourceRuntime
 }
 
@@ -117,8 +119,14 @@ func InspectSourceWithVersion(input io.Reader, version string) (*SourceHints, er
 	}
 	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
 	hints.Runner = sourceRunner(lex, args, stages)
+	if hints.Runner == nil {
+		hints.RunnerYarn = sourceRunnerYarn(lex, args, stages)
+	}
 	if scriptRuns == 1 && goBuilds == 0 {
 		hints.StaticBase = staticBase(stages, scriptStage)
+		if hints.StaticBase == "" {
+			hints.StaticAlpine = staticAlpine(lex, args, stages, scriptStage)
+		}
 	}
 	if scriptRuns == 1 {
 		hints.ScriptEnv = scriptEnv(lex, args, beforeScript, scriptValues{})

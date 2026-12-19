@@ -107,8 +107,19 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 			if wrapper != "" && c.PrependShell && len(c.FlagsUsed) == 0 && len(c.Files) == 0 && slices.Equal(c.CmdLine, []string{"chmod 755 " + wrapper}) {
 				continue
 			}
-			if rt.Base == "scratch" || !rt.inventoryStep(c, dir, scriptEnv(lex, globals, final.Commands[:i], scriptValues{})) {
+			if rt.Base == "scratch" {
 				return
+			}
+			env := scriptEnv(lex, globals, final.Commands[:i], scriptValues{"TARGETOS": "linux", "TARGETARCH": "amd64", "TARGETPLATFORM": "linux/amd64"})
+			saved := *rt
+			saved.Packages = slices.Clone(rt.Packages)
+			saved.Links = slices.Clone(rt.Links)
+			saved.Downloads = slices.Clone(rt.Downloads)
+			if !rt.inventoryStep(c, dir, env) {
+				*rt = saved
+				if !rt.applyInventoryExtendedRun(c, dir, env) {
+					return
+				}
 			}
 		case *instructions.VolumeCommand:
 			for _, volume := range c.Volumes {
@@ -172,6 +183,21 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	}
 	if wrapper != "" {
 		return
+	}
+	for _, dl := range rt.Downloads {
+		if conflictingPaths(rt.Binary, dl.Path) || (rt.CopyContext != "" && conflictingPaths(rt.CopyContext, dl.Path)) {
+			return
+		}
+		for _, copy := range extra {
+			if conflictingPaths(copy.Path, dl.Path) {
+				return
+			}
+		}
+		for _, link := range rt.Links {
+			if conflictingPaths(link.Path, dl.Path) {
+				return
+			}
+		}
 	}
 	if rt.Context && alpineGo.MatchString(stage.BaseName) {
 		rt.Context = installsGit(stage.Commands[:rt.BuilderCommand])
@@ -344,7 +370,7 @@ func inventorySources(commands []instructions.Command, dir string) []string {
 					continue
 				}
 				if !fs.ValidPath(src) || src == "." || !sourcePath.MatchString(src) ||
-					(dest != src && (dest != "." || path.Base(src) != src || path.Ext(src) == "")) {
+					(dest != src && (dest != "." || path.Base(src) != src || (path.Ext(src) == "" && src != "Makefile"))) {
 					return nil
 				}
 				module = module || src == "go.mod"
@@ -366,6 +392,7 @@ func inventorySources(commands []instructions.Command, dir string) []string {
 }
 
 func makeEnvironment(globals []instructions.ArgCommand, commands []instructions.Command) bool {
+	var targetOS, targetArch bool
 	for _, cmd := range commands {
 		switch c := cmd.(type) {
 		case *instructions.ShellCommand:
@@ -387,6 +414,11 @@ func makeEnvironment(globals []instructions.ArgCommand, commands []instructions.
 				if arg.Value != nil || strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
 					return false
 				}
+				if arg.Key == "TARGETOS" {
+					targetOS = true
+				} else if arg.Key == "TARGETARCH" {
+					targetArch = true
+				}
 			}
 		case *instructions.EnvCommand:
 			for _, pair := range c.Env {
@@ -397,6 +429,14 @@ func makeEnvironment(globals []instructions.ArgCommand, commands []instructions.
 					}
 				case "CGO_ENABLED":
 					if pair.Value != "0" {
+						return false
+					}
+				case "GOOS":
+					if pair.Value != "linux" && (!targetOS || (pair.Value != "$TARGETOS" && pair.Value != "${TARGETOS}")) {
+						return false
+					}
+				case "GOARCH":
+					if pair.Value != "amd64" && (!targetArch || (pair.Value != "$TARGETARCH" && pair.Value != "${TARGETARCH}")) {
 						return false
 					}
 				default:
@@ -418,6 +458,12 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 		line := strings.TrimSpace(run.CmdLine[0])
 		if first, last, ok := strings.Cut(line, "&&"); ok && banner.MatchString(strings.TrimSpace(first)) {
 			line = strings.TrimSpace(last)
+		}
+		if first, last, ok := strings.Cut(line, "&&"); ok && isMakeToolInstall(strings.TrimSpace(first)) {
+			rest := strings.TrimSpace(last)
+			if rest == "make" || strings.HasPrefix(rest, "make ") {
+				line = rest
+			}
 		}
 		words := strings.Fields(line)
 		if len(words) == 2 && words[0] == "mkdir" && runtimePath(words[1]) && !conflictingPaths(source, words[1]) {
@@ -457,9 +503,15 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			words = []string{"make", path.Base(source)}
 			rt.DefaultMake, rt.ImplicitOutput = true, true
 		}
-		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && context && strings.HasPrefix(source, dir) {
+		if len(words) == 2 && words[0] == "make" && plainName.MatchString(words[1]) && strings.HasPrefix(source, dir) {
 			if !makeEnvironment(globals, stage.Commands[:i]) {
 				return "", false
+			}
+			if !context {
+				rt.SourcePaths = inventorySources(stage.Commands[:i], dir)
+				if !slices.Contains(rt.SourcePaths, "Makefile") {
+					return "", false
+				}
 			}
 			rt.MakeTarget, rt.MakeOutput = words[1], strings.TrimPrefix(source, dir)
 			return "", true
