@@ -2,7 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { staticTarget } from '../pilot/distroless.ts'
-import { requestedSDK, selectSDK, responseFile } from '../pilot/go-sdk.ts'
+import { packageFlags, requestedSDK, selectSDK, responseFile } from '../pilot/go-sdk.ts'
 import { verifiedRelease } from '../pilot/repository.ts'
 import { targetFor } from '../pilot/target.ts'
 
@@ -41,6 +41,16 @@ test('uses the builder SDK or the project release file and fetches only the sele
     missing: true,
   })
   assert.throws(() => selectSDK({ default: '../bad', versions: ['../bad'] }))
+})
+
+test('keeps build tags and explicit module mode when planning a full Go build', () => {
+  const list = ['list', '-deps', '-json=Name', '-tags=netgo,sqlite', '-mod=readonly', './cmd/app']
+  assert.deepEqual(packageFlags(list, true), ['-mod=readonly', '-tags=netgo,sqlite'])
+  assert.deepEqual(packageFlags(['list', '-tags=feature', '.'], true), [
+    '-mod=vendor',
+    '-tags=feature',
+  ])
+  assert.deepEqual(packageFlags([], false), ['-mod=readonly'])
 })
 
 test('uses the response syntax of the compiler it invokes', () => {

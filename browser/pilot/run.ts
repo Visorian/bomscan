@@ -107,7 +107,9 @@ async function goBuild(
   // against the project and let the shared shim encode the scan input.
   const plan = target.runtime
   const makefile = sources.get('Makefile')
-  if (allowMetadata && plan?.workDir !== undefined) {
+  let selection: string[] | undefined
+  if (plan?.workDir !== undefined) {
+    const encode = new TextEncoder()
     const decoder = new TextDecoder()
     const args =
       plan.buildArgs ??
@@ -115,12 +117,14 @@ async function goBuild(
         ? makeGoBuild(decoder.decode(makefile), plan.makeTarget)
         : undefined)
     if (args) {
-      const encode = new TextEncoder()
       const command = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
-      const list = array(parse(decoder.decode(command))).map((arg) => string(arg))
+      selection = array(parse(decoder.decode(command))).map((arg) => string(arg))
+    }
+    if (args && selection && allowMetadata) {
       const listing = await goTrace(files, target.entry, true, log, {
         directory: sdk.directory,
-        list,
+        selection,
+        scanOnly: true,
       })
       const metadata = JSON.stringify({
         args,
@@ -152,6 +156,7 @@ async function goBuild(
   const trace = await goTrace(files, target.entry, target.runtime !== undefined, log, {
     directory: sdk.directory,
     ...(revision ? { revision } : {}),
+    ...(selection ? { selection } : {}),
   })
   const jobs = jobsFor(trace, files)
   // Large Go modules can contain hundreds of megabytes for other targets.
