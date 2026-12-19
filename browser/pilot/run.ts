@@ -84,6 +84,7 @@ async function goBuild(
   module: WebAssembly.Module,
   sources: ReadonlyMap<string, Uint8Array>,
   target: ReturnType<typeof targetFor>,
+  allowMetadata: boolean,
   revision?: GoRevision,
 ) {
   const files = new Map<string, Uint8Array>()
@@ -106,15 +107,13 @@ async function goBuild(
   // against the project and let the shared shim encode the scan input.
   const plan = target.runtime
   const makefile = sources.get('Makefile')
-  if (
-    !sdk.missing &&
-    !revision &&
-    plan?.makeTarget !== undefined &&
-    plan.workDir !== undefined &&
-    makefile
-  ) {
+  if (allowMetadata && plan?.workDir !== undefined) {
     const decoder = new TextDecoder()
-    const args = makeGoBuild(decoder.decode(makefile), plan.makeTarget)
+    const args =
+      plan.buildArgs ??
+      (plan.makeTarget !== undefined && makefile
+        ? makeGoBuild(decoder.decode(makefile), plan.makeTarget)
+        : undefined)
     if (args) {
       const encode = new TextEncoder()
       const command = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
@@ -128,10 +127,22 @@ async function goBuild(
         goVersion: `go${sdk.version}`,
         goos: 'linux',
         goarch: 'amd64',
+        goamd64: 'v1',
         cgoEnabled: '0',
         workDir: plan.workDir,
         stage: plan.builderStage ?? 0,
         command: plan.builderCommand ?? 0,
+        ...(revision
+          ? {
+              mainVersion: revision.tag + (revision.modified ? '+dirty' : ''),
+              vcs: [
+                { key: 'vcs', value: 'git' },
+                { key: 'vcs.revision', value: revision.sha },
+                { key: 'vcs.time', value: revision.time },
+                { key: 'vcs.modified', value: String(revision.modified) },
+              ],
+            }
+          : {}),
       })
       const data = await helper(module, 'go-elf', encode.encode(listing), metadata)
       log('Generated scan-only Go build information. No runnable executable was compiled.')
@@ -180,7 +191,7 @@ async function run(request: BuildRequest): Promise<void> {
       )
     }
   }
-  const target = targetFor(files, request.entry, recipe)
+  let target = targetFor(files, request.entry, recipe)
   if (target.images.length > 0) {
     log(`Dockerfile bases: ${target.images.join(', ')}`)
   }
@@ -217,7 +228,9 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
-  const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes)
+  const allowMetadata = request.scripts !== 'run'
+  const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
+  const scripts = !allowMetadata || (request.scripts !== 'skip' && !routes && !direct)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
   const generated =
@@ -230,7 +243,9 @@ async function run(request: BuildRequest): Promise<void> {
   if (go) {
     if (!(generated instanceof Map) && files.has('package.json')) {
       log(
-        'Using checked-in assets only. No frontend script ran. Generated UI files may be missing.',
+        direct && allowMetadata
+          ? 'Resolving Go packages from the checkout. Skipping frontend assets for the scan.'
+          : 'Using checked-in assets only. No frontend script ran. Generated UI files may be missing.',
       )
     }
     // Generated assets belong to the Go build stage. A final COPY from
@@ -241,11 +256,19 @@ async function run(request: BuildRequest): Promise<void> {
       log(
         `Verified Go release ${release.tag} at ${sha}${modified ? ' (modified build context)' : ''}`,
       )
+      if (direct && allowMetadata && dockerfile) {
+        target = targetFor(
+          files,
+          request.entry,
+          await helper(module, 'recipe', dockerfile, release.tag),
+        )
+      }
     }
     const output = await goBuild(
       module,
       sources,
       target,
+      allowMetadata,
       release ? { ...release, sha, modified } : undefined,
     )
     data = output.data
@@ -347,6 +370,9 @@ async function run(request: BuildRequest): Promise<void> {
       log(`Assembling ${plan.base} with the executable at ${plan.binary}`)
       const root = await assembleRuntime(plan, data, log)
       let description = `Runtime filesystem from ${plan.base} with ${plan.binary}.`
+      if (scanOnly) {
+        description += ' Contains scan-only Go build information. The application cannot run.'
+      }
       if (plan.upgrade || plan.packages.length > 0) {
         description += ' Alpine package scripts were disabled.'
       }
