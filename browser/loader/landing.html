@@ -293,12 +293,13 @@
         </div>
         <p id="catalog-detail">
           <span id="catalog-tools"></span> · Local Kubernetes images · Linux · 2 CPU cores · Median
-          of <span id="trials"></span> runs
+          of <span id="trials"></span> runs<br />
+          We kept earlier results unless Bomscan took less time and increased its lead.
         </p>
         <p id="cold-detail" hidden>
-          Both start with the same source, Dockerfile and empty caches. Docker builds an image for
-          Syft to scan. Bomscan reads the target filesystem directly. For CoreDNS, it gets the Go
-          dependencies without compiling the binary.
+          Both tools start with the original Dockerfile and empty caches. Docker builds an image for
+          Syft to scan. Bomscan scans the target filesystem directly. CoreDNS requires a prebuilt
+          binary. Both runs use the same binary and exclude compilation time.
         </p>
         <div id="charts"></div>
         <template id="chart">
@@ -312,7 +313,6 @@
           <span id="cold-tools"></span> · One cold run per tool and project on Linux with 24 CPUs,
           including downloads.
         </p>
-        <p>We kept earlier results unless Bomscan took less time and increased its lead.</p>
       </section>
 
       <section class="band setup" id="install" aria-labelledby="install-heading">

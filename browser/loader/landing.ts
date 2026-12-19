@@ -90,9 +90,9 @@ function plot(cold: boolean): void {
   element('cold-detail', HTMLElement).hidden = !cold
   element('cold-results', HTMLElement).hidden = !cold
   const cases = cold
-    ? source.cases.map(({ name, engine, bomscan, dockerSyft, packages }) => ({
+    ? source.cases.map(({ name, bomscan, dockerSyft, packages }) => ({
         name,
-        version: (engine ?? source.tools.bomscan).version,
+        version: source.tools.bomscan.version,
         packages,
         times: [bomscan.wallSeconds, dockerSyft.wallSeconds] as const,
       }))
