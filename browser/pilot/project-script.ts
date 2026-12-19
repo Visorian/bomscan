@@ -302,11 +302,15 @@ async function preparePnpm(
   const lock = await readPnpmLock(vm, project)
   // The separate module keeps pnpm graph handling out of every other build.
   const { pnpmInstall } = await import('./pnpm-install.js')
-  inputs.writeFile('pnpm', await pnpmTool(version))
-  const installed = await vm.exec('sh', [
-    '-ec',
-    'tar -xzf /archives/pnpm -C /tmp package/pnpm && ln -s /tmp/package/pnpm /bin/pnpm',
-  ])
+  // pnpm 11's ARM64 binary requires glibc. Its JS CLI runs on the Bun
+  // already installed as /bin/node in this musl build guest.
+  const distribution = version.startsWith('11.') ? 'cli' : 'standalone'
+  inputs.writeFile('pnpm', await pnpmTool(version, distribution))
+  const install =
+    distribution === 'cli'
+      ? 'mkdir /tmp/cli && tar -xzf /archives/pnpm -C /tmp/cli && ln -s /tmp/cli/package/bin/pnpm.mjs /bin/pnpm'
+      : 'tar -xzf /archives/pnpm -C /tmp package/pnpm && ln -s /tmp/package/pnpm /bin/pnpm'
+  const installed = await vm.exec('sh', ['-ec', install])
   if (installed.exitCode !== 0) {
     throw new Error(installed.stderr || 'Could not install pnpm.')
   }

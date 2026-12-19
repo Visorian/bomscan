@@ -3,7 +3,6 @@ import { parseRange, RangeSyntaxError } from '../../shared/version-range.ts'
 import { download } from './inputs.ts'
 import { packageAt, registryPin } from './javascript-npm.ts'
 
-const tool = '@pnpm/exe.linux-arm64-musl'
 const VERSION = /^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/u
 // Corepack's hash describes the pnpm package, not the standalone Linux executable.
 const MANAGER =
@@ -37,7 +36,11 @@ export function pnpmVersion(files: ReadonlyMap<string, Uint8Array>): string | un
   }
 }
 
-export async function pnpmTool(version: string): Promise<Uint8Array<ArrayBuffer>> {
+export async function pnpmTool(
+  version: string,
+  distribution: 'standalone' | 'cli' = 'standalone',
+): Promise<Uint8Array<ArrayBuffer>> {
+  const tool = distribution === 'cli' ? 'pnpm' : '@pnpm/exe.linux-arm64-musl'
   if (!VERSION.test(version)) {
     throw new Error('Expected an exact pnpm version.')
   }
