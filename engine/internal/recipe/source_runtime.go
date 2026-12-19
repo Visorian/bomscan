@@ -10,9 +10,15 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 )
 
-// SourceRuntime describes only the final filesystem changes the browser can
-// reproduce around a single executable. No RUN text crosses into the guest.
+// SourceRuntime describes the executable and package inputs the browser can
+// reproduce. InventoryOnly plans deliberately omit other filesystem changes.
 type SourceRuntime struct {
+	InventoryOnly      bool         `json:"inventoryOnly,omitempty"` // The package inventory omits non-package filesystem changes.
+	MakeOutput         string       `json:"makeOutput,omitempty"`    // Relative path the Makefile must prove it produces.
+	CopyContext        string       `json:"copyContext,omitempty"`
+	CopyBinary         string       `json:"copyBinary,omitempty"`
+	CheckScript        string       `json:"checkScript,omitempty"`    // A subsequent local script wasn't executed.
+	ImplicitOutput     bool         `json:"implicitOutput,omitempty"` // The output name came from the COPY, not an explicit -o.
 	Prebuilt           string       `json:"prebuilt,omitempty"`
 	Builder            string       `json:"builder,omitempty"`
 	BuilderStage       int          `json:"builderStage,omitempty"`   // Index of the stage producing the binary.
