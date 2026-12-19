@@ -52,6 +52,21 @@ COPY --from=build /out/.next/standalone /srv/
 	}
 }
 
+func TestRunnerNpmRemoval(t *testing.T) {
+	const input = `FROM node:alpine
+WORKDIR /app
+RUN npm install -g pnpm@12.0.0 && rm -rf /usr/local/bin/npm /usr/local/bin/npx
+RUN echo {} > package.json && pnpm add example
+`
+	if got := inspectHints(t, input).Runner; got == nil || got.RemoveNpm {
+		t.Fatalf("removing executable links should keep the npm package, got %+v", got)
+	}
+	remove := strings.Replace(input, "rm -rf", "rm -rf /usr/local/lib/node_modules/npm", 1)
+	if got := inspectHints(t, remove).Runner; got == nil || !got.RemoveNpm {
+		t.Fatalf("expected removal of the npm package, got %+v", got)
+	}
+}
+
 func TestRunnerWorkspaceRequiresOverridesExtraction(t *testing.T) {
 	const input = `FROM node:alpine
 WORKDIR /opt/service

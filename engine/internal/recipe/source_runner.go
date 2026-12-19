@@ -20,6 +20,7 @@ type RunnerPnpm struct {
 	WorkDir    string   `json:"workdir"`
 	Overrides  string   `json:"overrides,omitempty"`
 	Global     bool     `json:"global,omitempty"`
+	RemoveNpm  bool     `json:"removeNpm,omitempty"`
 	APK        []string `json:"apk,omitempty"`
 	Standalone bool     `json:"standalone,omitempty"`
 }
@@ -174,12 +175,14 @@ func (r *runnerInstall) step(args []string) bool {
 		if len(args) == 2 && args[1] == r.temporary && r.Overrides != "" {
 			return true
 		}
-		if len(args) < 3 || args[1] != "-rf" {
+		if !r.Global || len(args) < 3 || args[1] != "-rf" {
 			return false
 		}
 		for _, name := range args[2:] {
-			switch name {
-			case "/usr/local/lib/node_modules/npm", "/usr/local/bin/npm", "/usr/local/bin/npx":
+			switch strings.TrimSuffix(name, "/") {
+			case "/usr/local/lib/node_modules/npm":
+				r.RemoveNpm = true
+			case "/usr/local/bin/npm", "/usr/local/bin/npx":
 			default:
 				return false
 			}
