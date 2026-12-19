@@ -2,11 +2,13 @@ package shim
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"io"
 	"path/filepath"
 	"runtime/debug"
@@ -38,6 +40,8 @@ type GoBuild struct {
 	GoVersion   string
 	GOOS        string
 	GOARCH      string
+	GOAMD64     string
+	GOARM64     string
 	CGOEnabled  string
 	WorkDir     string
 	RunID       string
@@ -70,7 +74,7 @@ func GoBuildELF(in GoBuild, listing []byte) ([]byte, error) {
 	if !filepath.IsAbs(in.WorkDir) || in.RunID == "" {
 		return nil, errors.New("Go build requires a stage working directory and RUN identity")
 	}
-	mainPkg, deps, err := readGoList(listing)
+	mainPkg, deps, err := parsed.readGoList(listing)
 	if err != nil {
 		return nil, err
 	}
@@ -83,6 +87,8 @@ type parsedGoBuild struct {
 	chdir     string
 	tags      string
 	ldflags   string
+	gcflags   string
+	asmflags  string
 	buildVCS  string
 	trimpath  bool
 	listFlags []string
@@ -138,6 +144,10 @@ func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
 				res.chdir = val
 			case "tags":
 				res.tags = val
+			case "asmflags":
+				res.asmflags = val
+			case "gcflags":
+				res.gcflags = val
 			case "ldflags":
 				res.ldflags = val
 			case "buildvcs":
@@ -175,17 +185,31 @@ type goListModule struct {
 }
 
 type goListPkg struct {
-	ImportPath string        `json:"ImportPath"`
-	Name       string        `json:"Name"`
-	Module     *goListModule `json:"Module"`
-	Error      *struct {
+	ImportPath     string        `json:"ImportPath"`
+	Name           string        `json:"Name"`
+	DefaultGODEBUG string        `json:"DefaultGODEBUG"`
+	Module         *goListModule `json:"Module"`
+	Error          *struct {
 		Err string `json:"Err"`
 	} `json:"Error"`
 }
 
+func (parsed parsedGoBuild) namedFiles() bool {
+	for _, arg := range parsed.pkgArgs {
+		if !strings.HasSuffix(arg, ".go") {
+			return false
+		}
+	}
+	return len(parsed.pkgArgs) != 0
+}
+
 func (parsed parsedGoBuild) listArgs() []string {
 	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
-	listArgs = append(listArgs, "list", "-deps", "-json=ImportPath,Name,Module,Error")
+	fields := "-json=ImportPath,Name,Module,Error"
+	if parsed.namedFiles() {
+		fields += ",DefaultGODEBUG"
+	}
+	listArgs = append(listArgs, "list", "-deps", fields)
 	listArgs = append(listArgs, parsed.listFlags...)
 	if len(parsed.pkgArgs) == 0 {
 		listArgs = append(listArgs, ".")
@@ -195,7 +219,7 @@ func (parsed parsedGoBuild) listArgs() []string {
 	return listArgs
 }
 
-func readGoList(listOut []byte) (*goListPkg, []*debug.Module, error) {
+func (parsed parsedGoBuild) readGoList(listOut []byte) (*goListPkg, []*debug.Module, error) {
 	var mainPkg *goListPkg
 	depsByPath := make(map[string]*debug.Module)
 
@@ -241,13 +265,22 @@ func readGoList(listOut []byte) (*goListPkg, []*debug.Module, error) {
 		}
 	}
 
-	if mainPkg == nil || mainPkg.Module == nil || !mainPkg.Module.Main {
-		return nil, nil, errors.New("go list requires a main package in a main module")
+	if mainPkg == nil {
+		return nil, nil, errors.New("go list requires a main package")
 	}
-	delete(depsByPath, mainPkg.Module.Path)
+	// When invoked with .go files, cmd/go builds a synthetic package with
+	// no module. Imports from the enclosing module remain dependencies.
+	if mainPkg.Module != nil && mainPkg.Module.Main {
+		delete(depsByPath, mainPkg.Module.Path)
+	} else if mainPkg.Module != nil || mainPkg.ImportPath != "command-line-arguments" || !parsed.namedFiles() {
+		return nil, nil, errors.New("go list requires a main module or named Go files")
+	}
 
 	deps := make([]*debug.Module, 0, len(depsByPath))
 	for _, m := range depsByPath {
+		if mainPkg.Module == nil && m.Replace != nil && m.Replace.Version == "" {
+			m.Replace.Version = "(devel)"
+		}
 		deps = append(deps, m)
 	}
 	slices.SortFunc(deps, func(a, b *debug.Module) int {
@@ -259,10 +292,17 @@ func readGoList(listOut []byte) (*goListPkg, []*debug.Module, error) {
 
 func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Module, metaPath string) ([]byte, error) {
 	// Build debug.BuildInfo matching `go build` (including -trimpath omitting -ldflags).
-	mainVersion := "(devel)"
-	settings := []debug.BuildSetting{
-		{Key: "-buildmode", Value: "exe"},
-		{Key: "-compiler", Value: "gc"},
+	var main debug.Module
+	var settings []debug.BuildSetting
+	if mainPkg.Module == nil && parsed.asmflags != "" {
+		settings = append(settings, debug.BuildSetting{Key: "-asmflags", Value: parsed.asmflags})
+	}
+	settings = append(settings,
+		debug.BuildSetting{Key: "-buildmode", Value: "exe"},
+		debug.BuildSetting{Key: "-compiler", Value: "gc"},
+	)
+	if mainPkg.Module == nil && parsed.gcflags != "" {
+		settings = append(settings, debug.BuildSetting{Key: "-gcflags", Value: parsed.gcflags})
 	}
 	if parsed.ldflags != "" && !parsed.trimpath {
 		settings = append(settings, debug.BuildSetting{Key: "-ldflags", Value: parsed.ldflags})
@@ -273,26 +313,38 @@ func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Mo
 	if parsed.trimpath {
 		settings = append(settings, debug.BuildSetting{Key: "-trimpath", Value: "true"})
 	}
+	if mainPkg.DefaultGODEBUG != "" {
+		settings = append(settings, debug.BuildSetting{Key: "DefaultGODEBUG", Value: mainPkg.DefaultGODEBUG})
+	}
 	settings = append(settings,
 		debug.BuildSetting{Key: "CGO_ENABLED", Value: in.CGOEnabled},
 		debug.BuildSetting{Key: "GOARCH", Value: in.GOARCH},
 		debug.BuildSetting{Key: "GOOS", Value: in.GOOS},
 	)
-	if parsed.buildVCS != "false" {
-		if in.MainVersion != "" {
-			mainVersion = in.MainVersion
+	if mainPkg.Module == nil {
+		// Use the effective target tuning from go env, or Go's defaults
+		// for the browser driver when no tuning was requested.
+		switch in.GOARCH {
+		case "amd64":
+			settings = append(settings, debug.BuildSetting{Key: "GOAMD64", Value: cmp.Or(in.GOAMD64, "v1")})
+		case "arm64":
+			if in.GOARM64 != "" || version.Compare(in.GoVersion, "go1.23") >= 0 {
+				settings = append(settings, debug.BuildSetting{Key: "GOARM64", Value: cmp.Or(in.GOARM64, "v8.0")})
+			}
 		}
-		settings = append(settings, in.VCS...)
+	} else {
+		main = debug.Module{Path: mainPkg.Module.Path, Version: "(devel)"}
+		if parsed.buildVCS != "false" {
+			main.Version = cmp.Or(in.MainVersion, main.Version)
+			settings = append(settings, in.VCS...)
+		}
 	}
 	bi := &debug.BuildInfo{
 		GoVersion: in.GoVersion,
 		Path:      mainPkg.ImportPath,
-		Main: debug.Module{
-			Path:    mainPkg.Module.Path,
-			Version: mainVersion,
-		},
-		Deps:     deps,
-		Settings: settings,
+		Main:      main,
+		Deps:      deps,
+		Settings:  settings,
 	}
 
 	return encodeGoBuildInfoELF(bi, EngineMountPath, metaPath, in.GOARCH)

@@ -72,13 +72,16 @@ func TestGoStubWorkspaceMatchesBuild(t *testing.T) {
 		t.Fatalf("stub modules differ from go build:\n%s\nwant:\n%s", got, want)
 	}
 
-	// Resolve the workspace again through the pure API used by Go/Wasm.
-	in := GoBuild{
+	compareSharedGoStub(t, GoBuild{
 		Args:      append([]string{"build", "-trimpath"}, args[1:]...),
 		GoVersion: want.GoVersion,
 		GOOS:      "linux", GOARCH: "amd64", CGOEnabled: "0",
 		WorkDir: dir, RunID: RunID(1, 7),
-	}
+	})
+}
+
+func compareSharedGoStub(t *testing.T, in GoBuild) {
+	t.Helper()
 	listArgs, err := GoListArgs(in.Args)
 	if err != nil {
 		t.Fatal(err)
@@ -165,4 +168,55 @@ func TestEmitGoBuildInfoELFAndTrampolineExec(t *testing.T) {
 	if len(received) != 4 || received[0] != metaPath || received[1] != out || received[2] != "--flag" || received[3] != "value" {
 		t.Fatalf("trampoline argv = %v, want [%s %s --flag value]", received, metaPath, out)
 	}
+}
+
+func TestGoStubNamedFilesMatchBuild(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("GOAMD64", "v1")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv(EnvRunID, RunID(0, 3))
+	for name, content := range map[string]string{
+		"go.mod":     "module example.org/app\ngo 1.22\nrequire example.org/api v1.0.0\nreplace example.org/api => ./api\n",
+		"api/go.mod": "module example.org/api\ngo 1.22\n",
+		"api/api.go": "package api\nfunc Value() int { return 42 }\n",
+		"lib/lib.go": "package lib\nimport \"example.org/api\"\nfunc Answer() int { return api.Value() }\n",
+		"main.go":    "package main\nimport \"example.org/app/lib\"\nfunc main() { println(lib.Answer()) }\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := []string{"build", "-trimpath", "-o", "real", "main.go"}
+	if out, err := exec.Command("go", args...).CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	want, err := buildinfo.ReadFile("real")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args[3] = "stub"
+	if ok, err := tryGoBuildStub("go", args); err != nil || !ok {
+		t.Fatalf("go stub for named files: handled=%t err=%v", ok, err)
+	}
+	got, err := buildinfo.ReadFile("stub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("named-file build info differs from go build:\n%s\nwant:\n%s", got, want)
+	}
+	compareSharedGoStub(t, GoBuild{
+		Args:      args,
+		GoVersion: want.GoVersion,
+		GOOS:      "linux", GOARCH: "amd64", CGOEnabled: "0",
+		WorkDir: dir, RunID: RunID(0, 3),
+	})
 }

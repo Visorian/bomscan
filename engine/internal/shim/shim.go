@@ -180,7 +180,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	}
 
 	// Query real Go env for GOVERSION and target GOARCH.
-	envCmd := exec.Command(realGo, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED")
+	envCmd := exec.Command(realGo, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64")
 	envOut, err := envCmd.Output()
 	if err != nil {
 		return false, nil
@@ -189,6 +189,8 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		GoVersion  string `json:"GOVERSION"`
 		GOOS       string `json:"GOOS"`
 		GOARCH     string `json:"GOARCH"`
+		GOAMD64    string `json:"GOAMD64"`
+		GOARM64    string `json:"GOARM64"`
 		CGOEnabled string `json:"CGO_ENABLED"`
 	}
 	if json.Unmarshal(envOut, &goEnv) != nil {
@@ -199,6 +201,8 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		GoVersion:  goEnv.GoVersion,
 		GOOS:       goEnv.GOOS,
 		GOARCH:     goEnv.GOARCH,
+		GOAMD64:    goEnv.GOAMD64,
+		GOARM64:    goEnv.GOARM64,
 		CGOEnabled: goEnv.CGOEnabled,
 		RunID:      os.Getenv(EnvRunID),
 	}
@@ -213,11 +217,11 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		return false, nil
 	}
 
-	mainPkg, deps, err := readGoList(listOut)
+	mainPkg, deps, err := parsed.readGoList(listOut)
 	if err != nil {
 		return false, nil
 	}
-	if parsed.buildVCS != "false" {
+	if mainPkg.Module != nil && parsed.buildVCS != "false" {
 		in.MainVersion, in.VCS = detectMainVCS(mainPkg.Module.Dir)
 	}
 	in.WorkDir, err = os.Getwd()

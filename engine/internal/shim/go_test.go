@@ -65,3 +65,29 @@ func TestGoBuildELFRejectsUnresolvedPackages(t *testing.T) {
 		}
 	}
 }
+
+func TestGoBuildELFRequiresExplicitFilesWithoutAModule(t *testing.T) {
+	in := GoBuild{
+		Args:      []string{"build", "-o", "tool"},
+		GoVersion: "go1.25.0", GOOS: "linux", GOARCH: "amd64", CGOEnabled: "0",
+		WorkDir: "/src", RunID: RunID(1, 0),
+		MainVersion: "v1.0.0", VCS: []debug.BuildSetting{{Key: "vcs", Value: "git"}},
+	}
+	listing := []byte(`{"Name":"lib","Module":{"Path":"example.org/app","Main":true}}
+{"Name":"main","ImportPath":"command-line-arguments"}`)
+	if _, err := GoBuildELF(in, listing); err == nil {
+		t.Fatal("accepted a module-less package without file arguments")
+	}
+	in.Args = append(in.Args, "main.go", "helper.go")
+	data, err := GoBuildELF(in, listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := buildinfo.Read(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Main != (debug.Module{}) || len(info.Deps) != 1 || info.Deps[0].Path != "example.org/app" || slices.Contains(info.Settings, in.VCS[0]) {
+		t.Fatalf("named files incorrectly attributed to the enclosing module: %s", info)
+	}
+}
