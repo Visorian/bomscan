@@ -76,12 +76,15 @@ async function helper(
   }
 }
 
-async function goBuild(sources: ReadonlyMap<string, Uint8Array>, entry: string) {
+async function goBuild(
+  sources: ReadonlyMap<string, Uint8Array>,
+  target: ReturnType<typeof targetFor>,
+) {
   const files = new Map<string, Uint8Array>()
   for (const [path, bytes] of sources) {
     files.set(`/s/${path}`, bytes)
   }
-  const trace = await goTrace(files, entry, log)
+  const trace = await goTrace(files, target.entry, target.runtime !== undefined, log)
   const jobs = jobsFor(trace, files)
   // Large Go modules can contain hundreds of megabytes for other targets.
   // Leave only compiler inputs reachable while workers allocate their heaps.
@@ -125,17 +128,18 @@ async function run(request: BuildRequest): Promise<void> {
     !request.entry && scripts && hasProjectBuild(files, target.script)
       ? await projectBuild(files, executables, go, target, log, approve)
       : undefined
-  if (generated instanceof Map) {
-    for (const [path, bytes] of generated) {
-      files.set(path, bytes)
-    }
-  } else if (go && files.has('package.json')) {
-    log('Using checked-in assets only. No frontend script ran. Generated UI files may be missing.')
-  }
   let data: Uint8Array<ArrayBuffer>
   let scope: string
   if (go) {
-    data = await goBuild(files, target.entry)
+    if (!(generated instanceof Map) && files.has('package.json')) {
+      log(
+        'Using checked-in assets only. No frontend script ran. Generated UI files may be missing.',
+      )
+    }
+    // Generated assets belong to the Go build stage. A final COPY from
+    // the build context still sees the original checkout.
+    const sources = generated instanceof Map ? new Map([...files, ...generated]) : files
+    data = await goBuild(sources, target)
     scope = 'Scanned the Linux executable.'
     if (files.has('package.json') && !generated) {
       scope += ' No frontend build script ran.'

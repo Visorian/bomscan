@@ -25,11 +25,16 @@ function goEntry(path: string): string {
 
 // Use the target toolchain's package discovery, including filename suffixes,
 // build constraints and cgo exclusions. Other lines can be module diagnostics.
-export function mainPackage(listing: string): string {
+export function mainPackage(listing: string, requireSingle = false): string {
   const commands = new Set<string>()
   for (const dir of listing.split('\n')) {
     if (dir === '/s') {
-      return '.'
+      // A standalone build prefers the root. When replacing a missing
+      // Dockerfile input we need one unambiguous command.
+      if (!requireSingle) {
+        return '.'
+      }
+      commands.add('.')
     }
     if (dir.startsWith('/s/cmd/')) {
       commands.add(dir.slice(3))
@@ -95,7 +100,9 @@ export function targetFor(
   }
   const runtime = !entry && hints.has('runtime') ? fields(hints.get('runtime')) : undefined
   const prebuilt = runtime?.get('prebuilt')
-  const existing = typeof prebuilt === 'string' && files.has(prebuilt)
+  const existing =
+    typeof prebuilt === 'string' &&
+    (files.has(prebuilt) || [...files.keys()].some((path) => path.startsWith(`${prebuilt}/`)))
   return {
     language: 'Go',
     entry: requested ? goEntry(requested) : '',
