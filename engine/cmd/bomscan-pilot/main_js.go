@@ -55,10 +55,10 @@ func process(operation, name string, data []byte) ([]byte, error) {
 			return nil, err
 		}
 		data = buf.Bytes()
-	case "tar":
-		// Bundled assets and runtime filesystems arrive as plain tar archives.
+	case "tar", "runtime":
+		// Runtime archives also carry the base filesystem's numeric owners.
 	default:
 		return nil, fmt.Errorf("unknown pilot operation %q", operation)
 	}
-	return scanArtifact(data)
+	return scanArtifact(data, operation == "runtime")
 }

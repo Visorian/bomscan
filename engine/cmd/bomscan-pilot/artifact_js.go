@@ -20,8 +20,8 @@ import (
 // A pilot artifact represents the files copied to / in a FROM scratch build.
 // The native build attaches bundled JavaScript as an inline document. Sending
 // it as OCI layer evidence instead changes the component references.
-func scanArtifact(data []byte) ([]byte, error) {
-	files, err := readArtifact(data)
+func scanArtifact(data []byte, keepOwners bool) ([]byte, error) {
+	files, err := readArtifact(data, keepOwners)
 	if err != nil {
 		return nil, err
 	}
@@ -65,6 +65,8 @@ func walkKey(name string) string {
 type artifactFile struct {
 	kind    byte
 	mode    int64
+	uid     int
+	gid     int
 	link    string
 	content []byte
 }
@@ -76,7 +78,7 @@ type artifact struct {
 
 // Index the archive without extracting it. Symlinks are inert text, including
 // absolute targets such as /bin/busybox. No entry may be written through one.
-func readArtifact(data []byte) (*artifact, error) {
+func readArtifact(data []byte, keepOwners bool) (*artifact, error) {
 	files := make(map[string]*artifactFile)
 	raw := bytes.NewReader(data)
 	r := tar.NewReader(raw)
@@ -111,6 +113,11 @@ func readArtifact(data []byte) (*artifact, error) {
 			files[parent] = &artifactFile{kind: tar.TypeDir, mode: 0o755}
 		}
 		file := &artifactFile{kind: h.Typeflag, mode: h.Mode & 0o7777}
+		// A runtime base retains its numeric owners. COPY of host outputs
+		// normalizes them to root, regardless of the user running the build.
+		if keepOwners {
+			file.uid, file.gid = h.Uid, h.Gid
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
 		case tar.TypeReg:
@@ -146,14 +153,17 @@ func readArtifact(data []byte) (*artifact, error) {
 	return &artifact{names, files}, nil
 }
 
-// Match rootfs.Digest for COPY root/ /, including root ownership, special mode
+// Match rootfs.Digest, including numeric ownership, special mode
 // bits and the first path of each hardlink group in directory walk order.
 func (a *artifact) writeTar(out io.Writer, expandLinks bool) error {
 	w := tar.NewWriter(out)
 	first := make(map[*artifactFile]string)
 	for _, name := range a.names {
 		file := a.files[name]
-		h := tar.Header{Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode, ModTime: time.Unix(0, 0).UTC()}
+		h := tar.Header{
+			Name: name, Typeflag: file.kind, Linkname: file.link, Mode: file.mode,
+			Uid: file.uid, Gid: file.gid, ModTime: time.Unix(0, 0).UTC(),
+		}
 		content := file.content
 		if file.kind == tar.TypeReg && !expandLinks {
 			if target := first[file]; target != "" {
