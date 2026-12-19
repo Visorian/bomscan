@@ -34,6 +34,26 @@ func main() {
 func process(operation, name string, data []byte) ([]byte, error) {
 	var runtime *recipe.SourceRuntime
 	switch operation {
+	case "ignore":
+		matcher, err := recipe.ReadIgnore(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		var paths []string
+		if err := json.Unmarshal([]byte(name), &paths); err != nil {
+			return nil, err
+		}
+		ignored := []string{}
+		for _, path := range paths {
+			skip, err := matcher.MatchesOrParentMatches(path)
+			if err != nil {
+				return nil, err
+			}
+			if skip {
+				ignored = append(ignored, path)
+			}
+		}
+		return json.Marshal(ignored)
 	case "recipe":
 		hints, err := recipe.InspectSource(bytes.NewReader(data))
 		if err != nil {
