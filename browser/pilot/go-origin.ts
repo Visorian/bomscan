@@ -1,5 +1,5 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
-import { download } from './inputs.ts'
+import { buildCache, download } from './inputs.ts'
 
 const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
@@ -11,17 +11,14 @@ interface Source {
   path: string
   url: string
   blob: string
-  size: number
+  size?: number
+  request?: () => Promise<Response>
 }
 
-async function sourceResponse(url: string): Promise<Response> {
-  const response = await fetch(url, {
-    cache: 'force-cache',
-    credentials: 'omit',
-    redirect: 'error',
-  })
+async function tree(url: string, init?: RequestInit): Promise<Response> {
+  const response = await fetch(url, { ...init, credentials: 'omit', redirect: 'error' })
   if (!response.ok) {
-    throw new Error(`Module source failed with HTTP ${String(response.status)} at ${url}.`)
+    throw new Error(`Module tree failed with HTTP ${String(response.status)} at ${url}.`)
   }
   return response
 }
@@ -40,8 +37,9 @@ function source(item: unknown): { path: string; blob: string } | null {
 }
 
 async function github(repo: string, hash: string): Promise<Source[]> {
-  const response = await sourceResponse(
+  const response = await tree(
     `https://api.github.com/repos/${repo}/git/trees/${hash}?recursive=1`,
+    { cache: 'force-cache' },
   )
   const data = fields(await response.json())
   if (boolean(data.get('truncated'))) {
@@ -65,26 +63,141 @@ async function github(repo: string, hash: string): Promise<Source[]> {
   return list
 }
 
-// GitLab's public repository archive serves the commit in one request. Keep
-// LFS pointers as Git stores them. The Go bridge checks the commit and go.sum.
-async function gitlab(repo: string, hash: string): Promise<Uint8Array<ArrayBuffer>> {
-  const project = encodeURIComponent(repo)
-  const response = await sourceResponse(
-    `https://gitlab.com/api/v4/projects/${project}/repository/archive.tar.gz?sha=${hash}&include_lfs_blobs=false`,
-  )
-  if (!response.body) {
-    throw new Error('Empty GitLab archive.')
+async function gitlabQuery(repo: string, selection: string, metadata: boolean) {
+  const cache = metadata ? await buildCache() : null
+  const url = 'https://gitlab.com/api/graphql'
+  const request = JSON.stringify({
+    query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
+  })
+  // Cache immutable tree and size pages by the full query, including
+  // the project, commit and cursor or paths.
+  // download() already caches individual blobs after verification.
+  let key = ''
+  if (cache) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request))
+    const id = btoa(String.fromCodePoint(...new Uint8Array(digest)))
+    key = `${url}?sha256=${encodeURIComponent(id)}`
   }
-  const chunks: Uint8Array<ArrayBuffer>[] = []
-  let total = 0
-  for await (const chunk of response.body) {
-    total += chunk.byteLength
-    if (total > MAX_BYTES) {
-      throw new Error('GitLab archive exceeds 500 MiB.')
+  const hit = key ? await cache?.match(key) : undefined
+  const response =
+    hit ??
+    (await tree(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: request,
+    }))
+  const json: unknown = await response.json()
+  const body = fields(json)
+  if (body.has('errors')) {
+    throw new Error(string(fields(array(body.get('errors'))[0]).get('message')))
+  }
+  const project = fields(fields(body.get('data')).get('project'))
+  const repository = fields(project.get('repository'))
+  if (key && !hit) {
+    await cache?.put(key, Response.json(json)).catch(() => null)
+  }
+  return repository
+}
+
+// Listing a large module can exhaust the anonymous REST quota before the
+// first file is read. Reserve REST for blobs above the GraphQL size limit.
+async function gitlab(repo: string, hash: string): Promise<Source[]> {
+  const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(repo)}/repository`
+  const list: Source[] = []
+  const cursors = new Set<string>()
+  let cursor: string | null = null
+  for (let page = 1; page <= 1000; page++) {
+    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor for the next page.
+    const result = await gitlabQuery(
+      repo,
+      `tree(ref:"${hash}",recursive:true){blobs(first:100,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+      true,
+    )
+    const blobs = fields(fields(result.get('tree')).get('blobs'))
+    for (const entry of array(blobs.get('nodes'))) {
+      const file = source(entry)
+      if (file) {
+        list.push({ ...file, url: `${base}/blobs/${file.blob}/raw` })
+      }
     }
-    chunks.push(chunk)
+    const info = fields(blobs.get('pageInfo'))
+    if (!boolean(info.get('hasNextPage'))) {
+      return list
+    }
+    cursor = string(info.get('endCursor'))
+    if (!cursor || cursors.has(cursor)) {
+      throw new Error('Invalid GitLab tree pagination.')
+    }
+    cursors.add(cursor)
   }
-  return new Uint8Array(await new Blob(chunks).arrayBuffer())
+  throw new Error('GitLab module exceeds 1,000 tree pages.')
+}
+
+async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
+  async function blobs(files: Source[], field: string) {
+    const paths = JSON.stringify(files.map((file) => file.path))
+    const result = await gitlabQuery(
+      repo,
+      `blobs(ref:"${hash}",paths:${paths}){nodes{path ${field}}}`,
+      field === 'size',
+    )
+    return new Map(
+      array(fields(result.get('blobs')).get('nodes')).map((item) => {
+        const entry = fields(item)
+        return [string(entry.get('path')), string(entry.get(field))]
+      }),
+    )
+  }
+  // GitLab truncates individual files at 10 MiB and limits a query to 20 MiB.
+  // Read larger files directly by blob ID. Only run a batch on a cache miss.
+  function batch(files: Source[]) {
+    let pending: Promise<Map<string, string>> | undefined
+    async function read(path: string) {
+      pending ??= blobs(files, 'base64EncodedBlob')
+      const contents = await pending
+      const data = atob(string(contents.get(path)))
+      contents.delete(path)
+      const bytes = new Uint8Array(data.length)
+      for (let i = 0; i < data.length; i++) {
+        bytes[i] = data.codePointAt(i) ?? 0
+      }
+      return new Response(bytes)
+    }
+    for (const file of files) {
+      file.request = async () => await read(file.path)
+    }
+  }
+  async function group(files: Source[]) {
+    if (files.length === 0) {
+      return
+    }
+    const sizes = await blobs(files, 'size')
+    let chunk: Source[] = []
+    let total = 0
+    for (const file of files) {
+      const size = Number(sizes.get(file.path))
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw new Error('Invalid GitLab file size.')
+      }
+      file.size = size
+      if (size > 10 * 1024 ** 2) {
+        continue
+      }
+      if (total + size > 20 * 1024 ** 2) {
+        batch(chunk)
+        total = 0
+        chunk = []
+      }
+      chunk.push(file)
+      total += size
+    }
+    batch(chunk)
+  }
+  // 90 paths keep a blob query below the public complexity limit of 200.
+  for (let i = 0; i < unique.length; i += 90) {
+    // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
+    await group(unique.slice(i, i + 90))
+  }
 }
 
 /** The module proxy supplies the Git commit. cmd/go creates a canonical module
@@ -94,7 +207,7 @@ export async function readOrigin(
   hash: string,
   subdir: string,
   log: (message: string) => void,
-): Promise<[string, Uint8Array][] | Uint8Array<ArrayBuffer>> {
+): Promise<[string, Uint8Array][]> {
   const origin = ORIGIN.exec(url)?.groups
   const repo = origin?.['repo']?.replace(SUFFIX, '')
   const lab = origin?.['host'] === 'gitlab.com'
@@ -107,11 +220,7 @@ export async function readOrigin(
   ) {
     throw new Error('Expected a public GitHub or GitLab module at a full commit hash.')
   }
-  if (lab) {
-    log(`Reading GitLab archive for ${repo}`)
-    return await gitlab(repo, hash)
-  }
-  const files = await github(repo, hash)
+  const files = lab ? await gitlab(repo, hash) : await github(repo, hash)
   const prefix = subdir ? `${subdir}/` : ''
   // A monorepo's nested modules can exceed the size limit by themselves.
   // cmd/go omits these files from the ZIP. Skip downloading them too.
@@ -136,7 +245,7 @@ export async function readOrigin(
       selected.push(license)
     }
   }
-  if (selected.reduce((total, file) => total + file.size, 0) > MAX_BYTES) {
+  if (selected.reduce((total, file) => total + (file.size ?? 0), 0) > MAX_BYTES) {
     throw new Error('Module exceeds 500 MiB.')
   }
   const report = (count: number): void => {
@@ -146,6 +255,10 @@ export async function readOrigin(
   // Repeated paths in generated SDKs often share a Git object. Download and
   // verify it once, but keep all paths in Go's module checksum and size limit.
   const groups = Map.groupBy(selected, (file) => `${file.blob}:${String(file.size)}`)
+  if (lab) {
+    const unique = [...groups.values()].flatMap((group) => group.slice(0, 1))
+    await gitlabBatches(repo, hash, unique)
+  }
   const queue = groups.values()
   let total = 0
   const result: [string, Uint8Array][] = []
@@ -157,7 +270,7 @@ export async function readOrigin(
         return
       }
       // oxlint-disable-next-line no-await-in-loop -- bound simultaneous module downloads.
-      const bytes = await download(file)
+      const bytes = await download(file, file.request)
       total += bytes.length * group.length
       if (total > MAX_BYTES) {
         throw new Error('Module exceeds 500 MiB.')
@@ -171,7 +284,7 @@ export async function readOrigin(
     }
   }
   try {
-    await Promise.all(Array.from({ length: Math.min(groups.size, 32) }, next))
+    await Promise.all(Array.from({ length: Math.min(groups.size, lab ? 12 : 32) }, next))
   } finally {
     stopped = true
   }
