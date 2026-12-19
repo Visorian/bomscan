@@ -24,6 +24,7 @@ export interface RuntimePlan {
   inventoryOnly?: boolean
   implicitOutput?: boolean
   makeOutput?: string
+  sourcePaths?: string[]
   checkScript?: string
   copyContext?: string
   copyBinary?: string
@@ -49,6 +50,9 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
     ...(hint.has('inventoryOnly') ? { inventoryOnly: boolean(hint.get('inventoryOnly')) } : {}),
     ...(hint.has('implicitOutput') ? { implicitOutput: boolean(hint.get('implicitOutput')) } : {}),
     ...(hint.has('makeOutput') ? { makeOutput: string(hint.get('makeOutput')) } : {}),
+    ...(hint.has('sourcePaths')
+      ? { sourcePaths: array(hint.get('sourcePaths')).map((path) => string(path)) }
+      : {}),
     ...(hint.has('checkScript') ? { checkScript: string(hint.get('checkScript')) } : {}),
     ...(hint.has('copyContext') ? { copyContext: string(hint.get('copyContext')) } : {}),
     ...(hint.has('copyBinary') ? { copyBinary: string(hint.get('copyBinary')) } : {}),

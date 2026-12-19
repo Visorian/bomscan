@@ -95,11 +95,16 @@ async function goBuild(
   allowMetadata: boolean,
   revision?: GoRevision,
 ) {
+  const plan = target.runtime
   const files = new Map<string, Uint8Array>()
   for (const [path, bytes] of sources) {
-    files.set(`/s/${path}`, bytes)
+    if (
+      !plan?.sourcePaths ||
+      plan.sourcePaths.some((src) => path === src || path.startsWith(`${src}/`))
+    ) {
+      files.set(`/s/${path}`, bytes)
+    }
   }
-  const plan = target.runtime
   const requested =
     plan?.inventoryOnly === true && plan.builder !== undefined
       ? await inventorySDK(plan.builder, log)
@@ -127,6 +132,9 @@ async function goBuild(
       (plan.makeTarget !== undefined && makefile
         ? makeGoBuild(decoder.decode(makefile), plan.makeTarget, plan.makeOutput, sources)
         : undefined)
+    if (plan.makeTarget !== undefined && !args) {
+      throw new Error(`Could not verify the Go command and output for make ${plan.makeTarget}.`)
+    }
     if (args) {
       const command = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
       selection = array(parse(decoder.decode(command))).map((arg) => string(arg))
@@ -197,25 +205,14 @@ async function run(request: BuildRequest): Promise<void> {
   const module = await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
   const dockerfile = files.get('Dockerfile')
   let recipe: Uint8Array | undefined
+  let driver: ReadonlyMap<string, unknown> | undefined
   if (dockerfile) {
     log(`Dockerfile · sha256:${await sha256(dockerfile.slice())}`)
     try {
       recipe = await helper(module, 'recipe', dockerfile)
       const hints = fields(parse(new TextDecoder().decode(recipe)))
       if (hints.has('goDriver') && !request.entry) {
-        const driver = fields(hints.get('goDriver'))
-        const source = string(driver.get('source'))
-        const script = files.get(source)
-        const mod = files.get('go.mod')
-        if (script && mod && !files.has(string(driver.get('prebuilt')))) {
-          const decoder = new TextDecoder()
-          recipe = await helper(
-            module,
-            'recipe-files',
-            dockerfile,
-            JSON.stringify({ [source]: decoder.decode(script), 'go.mod': decoder.decode(mod) }),
-          )
-        }
+        driver = fields(hints.get('goDriver'))
       }
     } catch (error) {
       log(
@@ -231,7 +228,7 @@ async function run(request: BuildRequest): Promise<void> {
   // A builder that copies the checkout sees any excluded tracked files as deletions.
   let hasGit = target.runtime !== undefined && target.runtime.builder === undefined
   let modified = false
-  if (target.runtime?.builder !== undefined || target.runner) {
+  if (driver || target.runtime?.builder !== undefined || target.runner) {
     const ignore = files.get('Dockerfile.dockerignore') ?? files.get('.dockerignore')
     const omitted = ignore
       ? array(
@@ -247,10 +244,6 @@ async function run(request: BuildRequest): Promise<void> {
           ),
         ).map((path) => string(path))
       : []
-    hasGit =
-      target.runtime?.context === true &&
-      !omitted.includes('.git') &&
-      !omitted.includes('.git/HEAD')
     for (const path of omitted) {
       if (files.delete(path)) {
         executables.delete(path)
@@ -260,6 +253,29 @@ async function run(request: BuildRequest): Promise<void> {
     if (modified) {
       log(`Excluded ${String(omitted.length)} paths using Docker ignore rules`)
     }
+    if (driver && dockerfile) {
+      const source = string(driver.get('source'))
+      const script = files.get(source)
+      const mod = files.get('go.mod')
+      if (!script || !mod || files.has(string(driver.get('prebuilt')))) {
+        throw new Error('Cannot select the Go build driver from the Docker build context.')
+      }
+      const decoder = new TextDecoder()
+      const resolved = await helper(
+        module,
+        'recipe-files',
+        dockerfile,
+        JSON.stringify({ [source]: decoder.decode(script), 'go.mod': decoder.decode(mod) }),
+      )
+      target = targetFor(files, request.entry, resolved)
+      if (!target.runtime?.buildArgs) {
+        throw new Error('Could not verify the Go driver package and build tags.')
+      }
+    }
+    hasGit =
+      target.runtime?.context === true &&
+      !omitted.includes('.git') &&
+      !omitted.includes('.git/HEAD')
   }
   const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
@@ -334,7 +350,9 @@ async function run(request: BuildRequest): Promise<void> {
       log(
         `Verified Go release ${release.tag} at ${sha}${modified ? ' (modified build context)' : ''}`,
       )
-      if (direct && dockerfile) {
+      // The driver supplied the resolved package and tags. A VERSION
+      // reinspection of just the Dockerfile would discard them.
+      if (direct && dockerfile && !driver) {
         target = targetFor(
           files,
           request.entry,
