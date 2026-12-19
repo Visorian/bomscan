@@ -24,6 +24,7 @@ type SourceHints struct {
 	ScriptCopies  []ScriptCopy      `json:"scriptCopies,omitempty"`
 	ScriptOutputs []string          `json:"scriptOutputs,omitempty"`
 	Runtime       *SourceRuntime    `json:"runtime,omitempty"`
+	GoDriver      *GoDriver         `json:"goDriver,omitempty"`
 	Runner        *RunnerPnpm       `json:"runner,omitempty"`
 	StaticBase    string            `json:"staticBase,omitempty"`
 }
