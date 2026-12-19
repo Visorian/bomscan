@@ -1,4 +1,4 @@
-/** Compare the actual Wasm cataloger with a native FROM scratch build of the same files. */
+/** Compare the Wasm cataloger with native directory scans of local test files. */
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
@@ -15,6 +15,7 @@ import {
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { engineVersion } from '../../tools/engine-version.ts'
 import { buildScanner } from './pilot-wasm.ts'
 
 declare class Go {
@@ -86,12 +87,11 @@ function runtime(root: string) {
 const missingCapability = /missing capability target/u
 const throughSymlink = /build output "bin\/sh" is not a directory/u
 const temp = mkdtempSync('/tmp/bomscan-parity-test.')
+const native = join(temp, 'native')
 async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' | 'runtime') {
   const operation = fixture === 'executable' ? 'executable' : 'tar'
-  const context = join(temp, fixture)
-  const root = join(context, 'root')
-  mkdirSync(root, { recursive: true })
-  writeFileSync(join(context, 'Dockerfile'), 'FROM scratch\nCOPY root/ /\n')
+  const root = join(temp, fixture)
+  mkdirSync(root)
   let input: Uint8Array
   if (fixture === 'runtime') {
     input = runtime(root)
@@ -124,13 +124,14 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
     copyFileSync(cli, join(root, 'tool'))
     input = readFileSync(cli)
   }
-  const out = join(temp, `${fixture}-out`)
-  execFileSync(cli, ['build', '--cache', join(temp, 'cache'), '--output', out, context])
-  const expected = readFileSync(join(out, 'sbom.cdx.json'), 'utf8')
+  // The host uid and gid in the fixture map to root in an isolated user namespace.
+  const expected = execFileSync('unshare', ['--map-root-user', native, root, engineVersion(repo)], {
+    encoding: 'utf8',
+  })
   const actual = await scan(module, operation, operation === 'tar' ? 'dist.tar' : 'tool', input)
   if (fixture === 'runtime') {
     assert.ok(expected.includes('pkg:apk/alpine/busybox@1.38.0-r9'))
-    // Runtime owners belong to the base. COPY from the host instead resets them to root.
+    // Runtime owners belong to the base. Ordinary build outputs use root ownership.
     const owned = execFileSync('tar', [
       '-cf',
       '-',
@@ -175,6 +176,13 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
 }
 
 try {
+  const cwd = join(repo, 'engine')
+  execFileSync('go', ['build', '-o', native, './cmd/bomscan-pilot/testdata/native'], { cwd })
+  execFileSync(
+    'go',
+    ['test', '-exec', join(goroot, 'lib/wasm/go_js_wasm_exec'), './cmd/bomscan-pilot'],
+    { cwd, env: { ...process.env, GOOS: 'js', GOARCH: 'wasm', CGO_ENABLED: '0' } },
+  )
   buildScanner(temp)
   const module = await WebAssembly.compile(readFileSync(join(temp, 'pilot.wasm')))
   await check(module, 'tar')

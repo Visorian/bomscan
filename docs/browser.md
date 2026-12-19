@@ -158,7 +158,7 @@ If the Dockerfile copies a prebuilt executable, build it first with the project'
 
 Compare the complete CycloneDX files byte for byte. Matching package names and versions alone cannot establish parity. A browser artifact scan may omit runtime packages or include dependencies the final stage leaves out.
 
-The following Linux check tests the scanner with three synthetic fixtures for an executable, a JavaScript archive and a filesystem with links and installed packages. It requires the same user namespace support as a local Bomscan build.
+The following Linux check compares the Wasm scanner with the native directory cataloger on an executable, a JavaScript archive and a filesystem with links and installed packages. It uses a user namespace for ownership and never creates a Dockerfile. It also checks that a later copy takes precedence over an earlier install when Bomscan assigns component IDs. These scanner checks cannot establish parity for a project build.
 
 ```nu
 bun run build:engine
