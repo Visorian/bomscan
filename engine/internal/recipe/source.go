@@ -5,6 +5,7 @@ import (
 	"io"
 	"io/fs"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -40,21 +41,23 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 		return nil, fmt.Errorf("Dockerfile has no FROM instruction")
 	}
 
-	// Only ARG before the first FROM sets defaults for stage bases.
+	// Match the pilot's Linux/amd64 target. Some builds pass ARCH instead
+	// of TARGETARCH. Infer it only when explicitly declared without a value.
 	lex := shell.NewLex(doc.EscapeToken)
-	var defaults []string
+	env := scriptValues{"TARGETOS": "linux", "TARGETARCH": "amd64", "TARGETPLATFORM": "linux/amd64"}
 	for _, cmd := range args {
 		for _, arg := range cmd.Args {
 			if arg.Value != nil {
-				value, _, err := lex.ProcessWord(*arg.Value, shell.EnvsFromSlice(defaults))
+				value, _, err := lex.ProcessWord(*arg.Value, env)
 				if err != nil {
 					return nil, err
 				}
-				defaults = append(defaults, arg.Key+"="+value)
+				env[arg.Key] = value
+			} else if _, set := env[arg.Key]; !set && arg.Key == "ARCH" {
+				env[arg.Key] = "amd64"
 			}
 		}
 	}
-	env := shell.EnvsFromSlice(defaults)
 	images := []string{}
 	aliases := map[string]bool{}
 	seen := map[string]bool{}
@@ -82,8 +85,8 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 		}
 		for j, cmd := range stage.Commands {
 			for _, argv := range buildCommands(cmd) {
-				if entry, _, ok := goBuild(argv); ok {
-					goEntries[entry] = true
+				if build, ok := goBuild(argv); ok {
+					goEntries[build.entry] = true
 					goBuilds++
 				}
 				if script := buildScript(argv); script != "" {
@@ -194,45 +197,62 @@ func buildScript(argv []string) string {
 	return ""
 }
 
-func goBuild(argv []string) (entry, output string, recognized bool) {
-	if len(argv) < 2 || argv[0] != "go" || argv[1] != "build" {
-		return "", "", false
+type goCommand struct {
+	entry, output string
+	skipVCS       bool
+}
+
+func goBuild(argv []string) (goCommand, bool) {
+	if len(argv) < 2 || (argv[0] != "go" && argv[0] != "xx-go") || argv[1] != "build" {
+		return goCommand{}, false
 	}
+	var cmd goCommand
 	args := argv[2:]
 	for len(args) > 0 && strings.HasPrefix(args[0], "-") {
 		flag, value, inline := strings.Cut(args[0], "=")
 		args = args[1:]
 		switch flag {
-		case "-a", "-v", "-x", "-race", "-trimpath", "-buildvcs":
+		case "-a", "-v", "-x", "-race", "-trimpath":
+		case "-buildvcs":
+			cmd.skipVCS = false
+			if value != "" && value != "auto" {
+				enabled, err := strconv.ParseBool(value)
+				if err != nil {
+					return goCommand{}, true
+				}
+				cmd.skipVCS = !enabled
+			}
 		case "-o", "-p", "-tags", "-ldflags", "-gcflags", "-asmflags", "-mod", "-installsuffix":
 			if !inline {
 				if len(args) == 0 {
-					return "", "", true
+					return goCommand{}, true
 				}
 				value, args = args[0], args[1:]
 			}
 			if flag == "-o" {
-				if output != "" {
-					return "", "", true
+				if cmd.output != "" {
+					return goCommand{}, true
 				}
-				output = value
+				cmd.output = value
 			}
 		default:
-			return "", "", true
+			return goCommand{}, true
 		}
 	}
 	if len(args) == 0 {
-		return ".", output, true
+		cmd.entry = "."
+		return cmd, true
 	}
 	arg := args[0]
 	path := strings.TrimPrefix(arg, "./")
 	if len(args) != 1 || !sourcePath.MatchString(path) || !fs.ValidPath(path) || strings.Contains(path, "...") {
-		return "", "", true
+		return goCommand{}, true
 	}
 	if arg == "." || strings.HasPrefix(arg, "./") || strings.HasSuffix(arg, ".go") {
-		return arg, output, true
+		cmd.entry = arg
+		return cmd, true
 	}
-	return "", "", true
+	return goCommand{}, true
 }
 
 func jsEntry(args []string) string {

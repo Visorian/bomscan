@@ -19,6 +19,7 @@ func inspectHints(t *testing.T, dockerfile string) *SourceHints {
 func TestInspectGoRuntime(t *testing.T) {
 	hints := inspectHints(t, `FROM golang:alpine AS builder
 ARG VERSION=dev
+COPY . /app
 WORKDIR /app
 RUN npm ci && npm run package && \
     licenses report ./... > notices.txt && \
@@ -31,11 +32,32 @@ EXPOSE 80
 HEALTHCHECK CMD ["/bin/tool", "ready"]
 ENTRYPOINT ["/bin/tool"]`)
 	want := &SourceRuntime{
-		Base: "alpine:latest", Binary: "/bin/tool", Upgrade: true, Packages: []string{"tzdata", "ca-certificates"},
+		Builder: "golang:alpine", Context: true, Base: "alpine:latest",
+		Binary: "/bin/tool", Upgrade: true, Packages: []string{"tzdata", "ca-certificates"},
 		Links: []SourceLink{{Path: "/usr/bin/alias", Target: "/bin/tool"}, {Path: "/usr/local/bin/alias", Target: "/bin/tool"}},
 	}
 	if hints.Script != "package" || hints.GoEntry != "." || !reflect.DeepEqual(hints.Runtime, want) {
 		t.Fatalf("got script %q, entry %q, runtime %+v", hints.Script, hints.GoEntry, hints.Runtime)
+	}
+}
+
+func TestInspectGoBuildContext(t *testing.T) {
+	for _, tc := range []struct {
+		name, commands string
+		context        bool
+	}{
+		{"working directory", "COPY ./ ./\nRUN go build -o /out .", true},
+		{"other directory", "COPY . /other\nRUN go build -o /out .", false},
+		{"selected files", "COPY src .\nRUN go build -o /out .", false},
+		{"disabled stamping", "COPY . .\nRUN go build -buildvcs=false -o /out .", false},
+		{"single file", "COPY . .\nRUN go build -o /out main.go", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := inspectHints(t, "FROM golang AS builder\nWORKDIR /app\n"+tc.commands+"\nFROM scratch\nCOPY --from=builder /out /out").Runtime
+			if got == nil || got.Context != tc.context {
+				t.Fatalf("unexpected context in %+v", got)
+			}
+		})
 	}
 }
 
@@ -58,6 +80,62 @@ ENTRYPOINT ["/server"]`)
 	}
 }
 
+func TestInspectCrossBuild(t *testing.T) {
+	const dockerfile = `ARG TOOLCHAIN=1.25
+FROM golang:${TOOLCHAIN}-alpine AS builder
+WORKDIR /workspace
+RUN xx-go build -trimpath -a -o cli main.go
+FROM alpine:3.22
+RUN apk --no-cache add ca-certificates && update-ca-certificates
+COPY --from=builder /workspace/cli /usr/local/bin/
+ENTRYPOINT ["cli"]`
+	hints := inspectHints(t, dockerfile)
+	want := &SourceRuntime{
+		Builder: "golang:1.25-alpine", Base: "alpine:3.22", Binary: "/usr/local/bin/cli",
+		Packages: []string{"ca-certificates"}, InstallBeforeCopy: true, UpdateCertificates: true, Links: []SourceLink{},
+	}
+	if hints.GoEntry != "main.go" || !reflect.DeepEqual(hints.Runtime, want) {
+		t.Fatalf("unexpected hints %+v, runtime %+v", hints, hints.Runtime)
+	}
+	for _, invalid := range []string{
+		strings.Replace(dockerfile, "WORKDIR /workspace", "WORKDIR /other", 1),
+		strings.Replace(dockerfile, "ca-certificates &&", "tzdata &&", 1),
+		strings.Replace(dockerfile, "update-ca-certificates", "update-ca-certificates --fresh", 1),
+	} {
+		if got := inspectHints(t, invalid).Runtime; got != nil {
+			t.Errorf("unexpected runtime %+v for %q", got, invalid)
+		}
+	}
+}
+
+func TestInspectGoMakeTarget(t *testing.T) {
+	const dockerfile = `ARG ARCH
+FROM golang:1.24.4 AS builder
+WORKDIR /src
+COPY go.mod .
+RUN go mod download
+COPY Makefile Makefile
+RUN make api
+FROM gcr.io/distroless/static:latest-$ARCH
+COPY --from=builder /src/api /
+ENTRYPOINT ["/api"]`
+	hints := inspectHints(t, dockerfile)
+	rt := hints.Runtime
+	if rt == nil || rt.Builder != "golang:1.24.4" || rt.Prebuilt != "" || rt.Binary != "/api" || rt.Base != "gcr.io/distroless/static:latest-amd64" {
+		t.Fatalf("unexpected make runtime %+v", rt)
+	}
+	for _, invalid := range []string{
+		strings.Replace(dockerfile, "make api", "make build", 1),
+		strings.Replace(dockerfile, "COPY Makefile Makefile", "", 1),
+		strings.Replace(dockerfile, "RUN go mod download", "", 1),
+		strings.Replace(dockerfile, `ENTRYPOINT ["/api"]`, `ENTRYPOINT ["/other"]`, 1),
+	} {
+		if got := inspectHints(t, invalid).Runtime; got != nil {
+			t.Errorf("unexpected runtime %+v for %q", got, invalid)
+		}
+	}
+}
+
 func TestInspectRuntimeRequiresSupportedSteps(t *testing.T) {
 	const builder = "FROM golang AS build\nRUN go build -o=/out ./cmd/server\n"
 	const copyBinary = "COPY --from=build /out /server"
@@ -72,14 +150,14 @@ func TestInspectRuntimeRequiresSupportedSteps(t *testing.T) {
 		"FROM debian AS base\nCOPY server /server\nFROM scratch\nCOPY --from=base /server /server\nENTRYPOINT [\"/other\"]",
 		builder + "FROM build\n" + copyBinary,
 		builder + "FROM scratch\n" + copyBinary + "\nRUN apk add test",
-		builder + "FROM alpine\nRUN apk add tzdata\n" + copyBinary,
+		builder + "FROM alpine\nRUN apk upgrade\n" + copyBinary + "\nRUN apk add tzdata",
 		builder + "FROM alpine\nCOPY --from=other /out /server",
 		builder + "FROM alpine\nCOPY --from=0 /other /server",
 		builder + "FROM alpine\nCOPY --from=0 --chmod=755 /out /server",
 		builder + "FROM alpine\nCOPY --from=0 /out ../server",
 		builder + "FROM alpine\nCOPY --from=0 /out /.",
 		builder + "FROM alpine\nCOPY --from=0 /out /..",
-		builder + "FROM alpine\nCOPY --from=0 /out /",
+		builder + "FROM alpine\nCOPY --from=0 /out /bin/../",
 		builder + "FROM alpine\nCOPY --from=0 /out /bin/$NAME",
 		builder + "RUN mv /different /out\nFROM alpine\n" + copyBinary,
 		builder + "RUN go build -o /out ./cmd/other\nFROM alpine\n" + copyBinary,
