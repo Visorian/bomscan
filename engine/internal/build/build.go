@@ -1108,6 +1108,18 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	case *instructions.HealthCheckCommand:
 		// Runtime health checks do not change the filesystem being cataloged.
 		return s, false, nil
+	case *instructions.VolumeCommand:
+		// BuildKit records runtime mounts without creating or hiding build files.
+		if s.Config.Volumes == nil {
+			s.Config.Volumes = make(map[string]struct{})
+		}
+		for _, volume := range c.Volumes {
+			if volume == "" {
+				return s, false, errors.New("VOLUME path cannot be empty")
+			}
+			s.Config.Volumes[volume] = struct{}{}
+		}
+		return s, false, nil
 	case *instructions.StopSignalCommand:
 		if err := recipe.ValidateStopSignal(c.Signal); err != nil {
 			return s, false, err
@@ -1138,6 +1150,10 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		return s, false, nil
 	case *instructions.CopyCommand:
+		mode, err := recipe.CopyMode(c.Chmod)
+		if err != nil {
+			return s, false, err
+		}
 		fromStage := -1
 		var planned *rootfs.CopyPlan
 		uid, gid := 0, 0
@@ -1158,7 +1174,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		ignoreOwnership := !e.options.Strict && trailingCopy
 		if c.Chown != "" {
-			if err := recipe.ValidateUser(c.Chown); err != nil {
+			if err := recipe.ValidateCopyOwner(c.Chown, c.Link); err != nil {
 				return s, false, err
 			}
 			if ignoreOwnership {
@@ -1171,7 +1187,11 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if strings.HasSuffix(c.DestPath, "/") || c.DestPath == "." || c.DestPath == "./" {
 			dest += "/"
 		}
-		if fromStage >= 0 && allowHardlinkCopy {
+		// BuildKit's dispatchCopy merges a fresh layer for --link, ignoring
+		// prior destination symlinks. With --chmod it uses the current
+		// filesystem instead, even when --link is also present.
+		linked := c.Link && mode == nil
+		if fromStage >= 0 && allowHardlinkCopy && !linked && mode == nil {
 			srcLayers := slices.Clone(e.states[fromStage].Layers)
 			dstLayers := slices.Clone(s.Layers)
 			directUpper = func(upperDir string) error {
@@ -1200,14 +1220,18 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 					return fmt.Errorf("resolve COPY --chown %q: %w", c.Chown, err)
 				}
 			}
+			opts := rootfs.CopyOptions{UID: uid, GID: gid, Mode: mode, Link: linked}
 			if planned != nil {
-				return planned.Copy(ctx, root, dest, uid, gid)
+				return planned.Copy(ctx, root, dest, opts)
 			}
 			source, err := e.stageRoot(fromStage)
 			if err != nil {
 				return err
 			}
-			return rootfs.Copy(ctx, source, root, c.SourcePaths, dest, uid, gid, nil)
+			return rootfs.Copy(ctx, source, root, c.SourcePaths, dest, opts, nil)
+		}
+		if linked {
+			directUpper = mutate
 		}
 	case *instructions.RunCommand:
 		keyData += "\n" + runMarker

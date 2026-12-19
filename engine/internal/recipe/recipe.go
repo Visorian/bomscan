@@ -92,12 +92,12 @@ func validateNode(node *parser.Node) error {
 	case "from":
 		allowed = map[string]bool{"platform": true}
 	case "copy":
-		allowed = map[string]bool{"from": true, "chown": true}
+		allowed = map[string]bool{"from": true, "chown": true, "link": true, "chmod": true}
 	case "run":
 		allowed = map[string]bool{"mount": true}
 	case "healthcheck":
 		allowed = map[string]bool{"interval": true, "timeout": true, "start-period": true, "start-interval": true, "retries": true}
-	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "shell", "stopsignal":
+	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "shell", "stopsignal", "volume":
 	default:
 		return at(node.Location(), "unsupported instruction %s", strings.ToUpper(name))
 	}
@@ -122,8 +122,17 @@ func validateCommand(command instructions.Command, escapeToken rune) error {
 		return ValidateMounts(command)
 	case *instructions.CopyCommand:
 		if command.Chown != "" && !strings.Contains(command.Chown, "$") {
-			if err := ValidateUser(command.Chown); err != nil {
+			if err := ValidateCopyOwner(command.Chown, command.Link); err != nil {
 				return at(command.Location(), "COPY --chown: %v", err)
+			}
+		}
+		if command.Chmod != "" && !strings.Contains(command.Chmod, "$") {
+			word, _, err := shell.NewLex(escapeToken).ProcessWord(command.Chmod, nil)
+			if err != nil {
+				return at(command.Location(), "COPY --chmod: %v", err)
+			}
+			if _, err := CopyMode(word); err != nil {
+				return at(command.Location(), "%v", err)
 			}
 		}
 	case *instructions.UserCommand:
@@ -186,6 +195,39 @@ func ValidateMounts(command *instructions.RunCommand) error {
 		}
 	}
 	return nil
+}
+
+// ValidateCopyOwner rejects named owners when --link has no filesystem to resolve them against.
+func ValidateCopyOwner(value string, link bool) error {
+	if err := ValidateUser(value); err != nil {
+		return err
+	}
+	if link && strings.Trim(value, "0123456789:") != "" {
+		return fmt.Errorf("--link requires numeric user and group IDs, got %q", value)
+	}
+	return nil
+}
+
+// CopyMode converts Dockerfile octal modes to Go's separate permission and special bits.
+func CopyMode(value string) (*os.FileMode, error) {
+	if value == "" {
+		return nil, nil
+	}
+	bits, err := strconv.ParseUint(value, 8, 12)
+	if err != nil {
+		return nil, fmt.Errorf("COPY --chmod requires an octal mode from 0 to 07777, got %q", value)
+	}
+	mode := os.FileMode(bits).Perm()
+	if bits&04000 != 0 {
+		mode |= os.ModeSetuid
+	}
+	if bits&02000 != 0 {
+		mode |= os.ModeSetgid
+	}
+	if bits&01000 != 0 {
+		mode |= os.ModeSticky
+	}
+	return &mode, nil
 }
 
 func ValidateUser(value string) error {
