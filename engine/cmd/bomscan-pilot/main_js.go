@@ -3,7 +3,6 @@
 package main
 
 import (
-	"archive/tar"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -92,21 +91,9 @@ func process(operation, name string, data []byte) ([]byte, error) {
 		}
 		return json.Marshal(hints)
 	case "executable":
-		// The cataloger reads a tar stream. The Go artifact itself stays a
-		// standalone Linux executable, without a synthetic container config.
-		var buf bytes.Buffer
-		buf.Grow(len(data) + 2048)
-		w := tar.NewWriter(&buf)
-		if err := w.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data))}); err != nil {
-			return nil, err
-		}
-		if _, err := w.Write(data); err != nil {
-			return nil, err
-		}
-		if err := w.Close(); err != nil {
-			return nil, err
-		}
-		data = buf.Bytes()
+		// Index the executable directly without copying large binaries into a
+		// second tar buffer before streaming to the cataloger.
+		return scanExecutable(name, data)
 	case "tar":
 	case "runtime":
 		// The guest tar retains owners, but cannot transport file capabilities.

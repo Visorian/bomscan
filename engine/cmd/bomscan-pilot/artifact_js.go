@@ -31,6 +31,32 @@ func scanArtifact(data []byte, runtime *runtimeInput) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanIndexedArtifact(files, runtime)
+}
+
+func scanExecutable(rawName string, data []byte) ([]byte, error) {
+	name := strings.TrimPrefix(rawName, "./")
+	if !fs.ValidPath(name) || name == "." || strings.IndexByte(name, 0) >= 0 {
+		return nil, fmt.Errorf("invalid build output %q", rawName)
+	}
+	files := map[string]*artifactFile{
+		name: {kind: tar.TypeReg, mode: 0o755, content: data},
+	}
+	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
+		files[parent] = &artifactFile{kind: tar.TypeDir, mode: 0o755}
+	}
+	names := make([]string, 0, len(files))
+	for entry := range files {
+		names = append(names, walkKey(entry))
+	}
+	slices.Sort(names)
+	for i, key := range names {
+		names[i] = strings.ReplaceAll(key, "\x00", "/")
+	}
+	return scanIndexedArtifact(&artifact{names: names, files: files}, nil)
+}
+
+func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error) {
 	if runtime != nil && runtime.Capability != "" {
 		binary := files.files[strings.TrimPrefix(runtime.Binary, "/")]
 		if binary == nil || binary.kind != tar.TypeReg {

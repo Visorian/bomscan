@@ -23,6 +23,8 @@ const (
 	maxJavaArchiveBytes  = 64 << 20
 )
 
+var streamLargeELF = runtime.GOOS == "js"
+
 type fileKind uint8
 
 const (
@@ -439,17 +441,20 @@ func ScanLayerTar(ctx context.Context, rc io.Reader) (*LayerSummary, error) {
 				continue
 			}
 			isExec := mode&0o111 != 0
-			// A browser worker has no temporary filesystem. Bound the allocation
-			// before trusting a size from the tar header.
-			if runtime.GOOS == "js" && h.Size > 160<<20 {
-				return nil, fmt.Errorf("%s exceeds the browser executable limit of 160 MiB", leadingPath)
-			}
-			if runtime.GOOS == "js" || h.Size <= maxInMemELFBytes {
+			if h.Size <= maxInMemELFBytes {
 				buf := make([]byte, h.Size)
 				copy(buf[:4], magic[:])
 				if _, err := io.ReadFull(tr, buf[4:]); err == nil {
 					summary.Findings = append(summary.Findings, inspectELF(leadingPath, bytes.NewReader(buf), h.Size, isExec)...)
 				}
+			} else if streamLargeELF {
+				// A browser worker has no temporary filesystem. Stream large ELF
+				// entries in bounded memory instead of buffering the full file.
+				findings, err := inspectELFStream(ctx, leadingPath, io.MultiReader(bytes.NewReader(magic[:]), tr), h.Size, isExec)
+				if err != nil {
+					return nil, err
+				}
+				summary.Findings = append(summary.Findings, findings...)
 			} else {
 				// Spool large ELF binaries (>16 MiB) to a disposable temp file for O(1) section seeks.
 				tmp, err := os.CreateTemp("", "bomscan-elf-*")
