@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 
 import { fields, parse } from '../../shared/json.ts'
 import { prepareDriver } from './go-driver.ts'
+import { prepareCertificates } from './pilot-ca.ts'
 import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
 import { buildScanner, wasm } from './pilot-wasm.ts'
 
@@ -72,10 +73,13 @@ async function notices(): Promise<void> {
     }),
   )
   const dashboard = await readFile(join(browser, 'NOTICE.md'), 'utf8')
-  const runtime = await runtimeNotices(licenses)
+  const [runtime, certificates] = await Promise.all([
+    runtimeNotices(licenses),
+    prepareCertificates(out),
+  ])
   await writeFile(
     join(licenses, 'NOTICE.md'),
-    `${dashboard}\n${runtime}\n## Browser Go modules\n\n${rows.join('\n')}\n`,
+    `${dashboard}\n${runtime}\n${certificates}\n## Browser Go modules\n\n${rows.join('\n')}\n`,
   )
 }
 
