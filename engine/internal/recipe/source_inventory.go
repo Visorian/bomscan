@@ -331,7 +331,7 @@ func makeEnvironment(commands []instructions.Command) bool {
 			return false
 		case *instructions.ArgCommand:
 			for _, arg := range c.Args {
-				if strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
+				if arg.Value != nil || strings.HasPrefix(arg.Key, "GO") || strings.HasPrefix(arg.Key, "CGO_") || arg.Key == "MAKEFLAGS" {
 					return false
 				}
 			}
@@ -347,9 +347,8 @@ func makeEnvironment(commands []instructions.Command) bool {
 						return false
 					}
 				default:
-					if strings.HasPrefix(pair.Key, "GO") || strings.HasPrefix(pair.Key, "CGO_") || pair.Key == "MAKEFLAGS" {
-						return false
-					}
+					// Any exported value can override a Make ?= default.
+					return false
 				}
 			}
 		}
@@ -373,7 +372,7 @@ func (rt *SourceRuntime) inventoryBuild(lex *shell.Lex, globals []instructions.A
 			continue
 		}
 		dir, context, _ := buildInputs(stage.Commands[:i])
-		if dir == "" || dir == "/" {
+		if dir == "" || dir == "/" || replacesGoRoot(stage.Commands[:i], dir) {
 			return "", false
 		}
 		rt.BuilderCommand, rt.WorkDir, rt.Context = i, path.Clean(dir), context

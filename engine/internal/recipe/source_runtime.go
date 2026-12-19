@@ -152,6 +152,9 @@ func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, i
 				continue
 			}
 			dir, context, canMake := buildInputs(stage.Commands[:i])
+			if replacesGoRoot(stage.Commands[:i], dir) {
+				return false
+			}
 			rt.BuilderCommand = i
 			if dir != "" {
 				rt.WorkDir = path.Clean(dir)
@@ -159,7 +162,7 @@ func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, i
 			if infer {
 				// Don't evaluate Makefile recipes. Require a literal make target
 				// matching the source path and check the final entry point above.
-				if !canMake || len(commands) != 1 || len(last) != 2 || last[0] != "make" ||
+				if !canMake || !makeEnvironment(stage.Commands[:i]) || len(commands) != 1 || len(last) != 2 || last[0] != "make" ||
 					!plainName.MatchString(last[1]) || dir+last[1] != file {
 					return false
 				}
@@ -177,6 +180,37 @@ func (rt *SourceRuntime) producesBinary(stage instructions.Stage, file string, i
 			return dir != "" && dir+strings.TrimPrefix(build.output, "./") == file
 		default:
 			return false
+		}
+	}
+	return false
+}
+
+// Directory COPY merges its contents into the destination, even after an
+// earlier COPY of the checkout. The browser does not remap module roots.
+func replacesGoRoot(commands []instructions.Command, dir string) bool {
+	work := "/"
+	root := path.Clean("/" + dir)
+	for _, cmd := range commands {
+		switch c := cmd.(type) {
+		case *instructions.WorkdirCommand:
+			work = c.Path
+		case *instructions.CopyCommand:
+			dest := c.DestPath
+			if !path.IsAbs(dest) {
+				dest = path.Join(work, dest)
+			}
+			if path.Clean(dest) == root {
+				for _, raw := range c.SourcePaths {
+					src := path.Clean(raw)
+					if src != "." && (src != path.Base(src) || path.Ext(src) == "" && src != "Makefile") {
+						return true
+					}
+				}
+			}
+			if path.Clean(dest) == path.Join(root, "go.mod") &&
+				(len(c.SourcePaths) != 1 || path.Clean(c.SourcePaths[0]) != "go.mod" || c.From != "") {
+				return true
+			}
 		}
 	}
 	return false

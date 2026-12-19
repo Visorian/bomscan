@@ -168,9 +168,17 @@ FROM alpine
 WORKDIR /srv
 COPY --from=build /src/service/dist/app /srv/app
 ENTRYPOINT ["/srv/app"]`
-	for _, env := range []string{"ENV GOFLAGS=-tags=enterprise", "ARG GOFLAGS=-tags=custom", "ENV GOOS=windows", "SHELL [\"bash\", \"-c\"]"} {
+	for _, env := range []string{"ENV GOFLAGS=-tags=enterprise", "ARG GOFLAGS=-tags=custom", "ENV GOOS=windows", "SHELL [\"bash\", \"-c\"]", "ENV TAGS=enterprise", "ARG TAGS=enterprise"} {
 		if got := inspectHints(t, inventoryBuilder+env+"\n"+makeRuntime).Runtime; got != nil {
 			t.Errorf("accepted %q: %+v", env, got)
+		}
+	}
+	for _, final := range []string{runtime, strings.Replace(runtime, "WORKDIR /srv\n", "", 1)} {
+		for _, cp := range []string{"COPY backend/ .", "COPY . .\nCOPY backend/ .", "COPY . .\nCOPY backend /src/service"} {
+			recipe := strings.Replace(inventoryBuilder, "COPY . .", cp, 1) + run + final
+			if got := inspectHints(t, recipe).Runtime; got != nil {
+				t.Errorf("accepted remapped build root %q: %+v", cp, got)
+			}
 		}
 	}
 }
