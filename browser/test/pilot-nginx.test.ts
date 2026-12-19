@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
 import { array, fields, parse } from '../../shared/json.ts'
-import { dockerLibraryReport } from '../pilot/nginx-report.ts'
+import { dockerLibraryManifest, dockerLibraryReport } from '../pilot/nginx-report.ts'
 import { alpineInventory, alpinePackages } from '../pilot/nginx.ts'
 
 const raw = 'https://raw.githubusercontent.com/docker-library/repo-info'
@@ -122,6 +122,22 @@ test('old index pins require the corresponding platform config across asynchrono
     assert.equal(info.index, index)
     assert.equal(info.manifest, manifest)
     assert.equal(info.remote, remote)
+  })
+})
+
+test('reads only the selected builder architecture without waiting for package metadata', async () => {
+  const builder = remote
+    .replaceAll('nginx:stable-alpine', 'golang:1.26')
+    .replaceAll('pull nginx@', 'pull golang@')
+    .replace(manifest, `${manifest}\nENV GOLANG_VERSION=1.26.12`)
+    .replace(arm64, `${arm64}\nENV GOLANG_VERSION=1.26.10`)
+  const data = new Map([[`${raw}/master/repos/golang/remote/1.26.md`, builder]])
+  await withReports(data, async () => {
+    const report = await dockerLibraryManifest(`golang:1.26@${manifest}`, log)
+    assert.equal(report.image, 'golang')
+    assert.equal(report.remote, builder)
+    assert.ok(report.amd64.includes('ENV GOLANG_VERSION=1.26.12'))
+    assert.ok(!report.amd64.includes('ENV GOLANG_VERSION=1.26.10'))
   })
 })
 
