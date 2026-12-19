@@ -1,4 +1,5 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
+import type { RunnerPlan } from './runner.ts'
 import { runtimePlan } from './runtime.ts'
 import type { RuntimePlan } from './runtime.ts'
 
@@ -57,6 +58,21 @@ export interface ScriptSettings {
   outputs?: string[]
 }
 
+function runnerPlan(value: unknown): RunnerPlan {
+  const plan = fields(value)
+  return {
+    base: string(plan.get('base')),
+    apk: array(plan.get('apk') ?? []).map((name) => string(name)),
+    version: string(plan.get('version')),
+    workdir: string(plan.get('workdir')),
+    packages: array(plan.get('packages')).map((name) => string(name)),
+    global: plan.get('global') === true,
+    removeNpm: plan.get('removeNpm') === true,
+    standalone: plan.get('standalone') === true,
+    ...(plan.has('overrides') ? { overrides: string(plan.get('overrides')) } : {}),
+  }
+}
+
 function scriptSettings(hints: ReadonlyMap<string, unknown>): ScriptSettings {
   const script = hints.get('script')
   if (typeof script !== 'string') {
@@ -88,6 +104,7 @@ export function targetFor(
   entry: string
   images: string[]
   runtime?: RuntimePlan
+  runner?: RunnerPlan
 } {
   const hints = recipe ? fields(parse(decoder.decode(recipe))) : new Map<string, unknown>()
   const images = array(hints.get('images') ?? []).map((image) => string(image))
@@ -96,7 +113,12 @@ export function targetFor(
   const js = string(hints.get('jsEntry') ?? '')
   const requested = entry || (go && js ? '' : go || js)
   if (requested ? SCRIPT.test(requested) : !files.has('go.mod')) {
-    return { language: 'JavaScript', entry: requested, ...settings }
+    return {
+      language: 'JavaScript',
+      entry: requested,
+      ...settings,
+      ...(!entry && hints.has('runner') ? { runner: runnerPlan(hints.get('runner')) } : {}),
+    }
   }
   const runtime = !entry && hints.has('runtime') ? fields(hints.get('runtime')) : undefined
   const prebuilt = runtime?.get('prebuilt')

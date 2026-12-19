@@ -1,0 +1,221 @@
+import { createKernel, fetchRoutes, MemoryFs } from 'unkernel/web'
+
+import { fields, optional, parse, string } from '../../shared/json.ts'
+import { download } from './inputs.ts'
+import { PACKAGE, registryPin } from './javascript-npm.ts'
+import { pnpmTool } from './pnpm-tool.ts'
+import { guestRegistry, runnerRegistry } from './runner-registry.ts'
+
+export interface RunnerPnpm {
+  version: string
+  packages: string[]
+  workdir: string
+  overrides?: string
+  global?: boolean
+}
+
+const versionPattern = /^\d+\.\d+\.\d+$/u
+const rangePattern = /^[~^]?[a-z\d][a-z\d.+-]*$/iu
+const workdirPattern = /^\/(?:[\w+-][\w.+-]*(?:\/[\w+-][\w.+-]*)*)?$/u
+const overrides = /^overrides:[ \t]*\r?\n(?:[ \t][^\n]*(?:\n|$)|\r?\n)*/mu
+const newline = /\r?\n/u
+const bareReturn = /\r(?!\n)/u
+const mapping = /^ +['"]?[@\w.\-+/>= <^~]+['"]?: +['"]?[~^]?[\da-zA-Z.+-]+['"]? *$/u
+const unsafePath = /[\p{Cc}\\]/u
+const optionalTool = '@pnpm/exe.linux-x64-musl'
+
+// Select only the top-level overrides copied to a fresh runner workspace.
+// Do not expose repository .npmrc, pnpm hooks, registries or other settings.
+export function runnerWorkspace(bytes: Uint8Array): string {
+  const block = overrides.exec(new TextDecoder().decode(bytes))?.[0]
+  if (
+    block === undefined ||
+    block.length > 64 * 1024 ||
+    bareReturn.test(block) ||
+    block
+      .split(newline)
+      .slice(1)
+      .some(
+        (line) => line.trim() !== '' && !line.trimStart().startsWith('#') && !mapping.test(line),
+      )
+  ) {
+    throw new Error('Unsupported pnpm runner overrides.')
+  }
+  return block
+}
+
+function specifier(value: string) {
+  const position = value.lastIndexOf('@')
+  return (
+    value.length < 300 &&
+    (position <= 0
+      ? PACKAGE.test(value)
+      : PACKAGE.test(value.slice(0, position)) && rangePattern.test(value.slice(position + 1)))
+  )
+}
+
+// npm install -g on the target adds the published distribution and its
+// platform-specific optional package. The arm64 tool used to resolve packages
+// in the guest is never included in the target inventory.
+async function globalPnpm(inputs: MemoryFs, version: string) {
+  async function add(name: string, id: string, target: string) {
+    if (!versionPattern.test(id)) {
+      throw new Error('Expected an exact pnpm runner release.')
+    }
+    const response = await fetch(`https://registry.npmjs.org/${name}/${id}`, {
+      credentials: 'omit',
+      redirect: 'error',
+    })
+    if (!response.ok) {
+      throw new Error(`Could not read ${name} version ${id} from npm.`)
+    }
+    const release = fields(parse(await response.text()))
+    if (release.get('name') !== name || release.get('version') !== id) {
+      throw new Error('Unexpected global pnpm runner release.')
+    }
+    const hash = string(fields(release.get('dist')).get('integrity'))
+    inputs.writeFile(target, await download(registryPin(name, id, hash)))
+    return release
+  }
+  const main = await add('pnpm', version, 'global')
+  const target = optional(main.get('optionalDependencies'), fields)?.get(optionalTool)
+  if (target !== undefined) {
+    await add(optionalTool, string(target), 'optional')
+  }
+}
+
+const setup = `
+tar -xzf /archives/libs -C /
+tar -xzf /archives/pnpm -C /tmp package/pnpm
+ln -s /tmp/package/pnpm /bin/pnpm
+mkdir -p "$1"
+echo '{}' > "$1/package.json"
+if [ -f /archives/overrides ]; then cp /archives/overrides "$1/pnpm-workspace.yaml"; fi
+if [ -f /archives/global ]; then
+  root=/tmp/root/usr/local/lib/node_modules/pnpm
+  mkdir -p "$root"
+  tar -xzf /archives/global -C "$root" --strip-components=1
+  if [ -f /archives/optional ]; then
+    root="$root/node_modules/${optionalTool}"
+    mkdir -p "$root"
+    tar -xzf /archives/optional -C "$root" --strip-components=1
+  fi
+fi
+`
+
+/** Resolve only the final stage's explicit add to an empty workspace. This
+ * guest never runs a project or dependency script. Its output is the actual
+ * package manifests in the installed tree, including vendored subpackages. */
+export async function runnerPnpm(
+  plan: RunnerPnpm,
+  files: ReadonlyMap<string, Uint8Array>,
+  log: (message: string) => void,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (
+    !versionPattern.test(plan.version) ||
+    !workdirPattern.test(plan.workdir) ||
+    plan.packages.length === 0 ||
+    plan.packages.length > 64 ||
+    !plan.packages.every(specifier)
+  ) {
+    throw new Error('Unsupported runner package arguments.')
+  }
+  const inputs = new MemoryFs()
+  if (plan.overrides !== undefined) {
+    const bytes = files.get(plan.overrides)
+    if (!bytes) {
+      throw new Error('Missing pnpm runner overrides.')
+    }
+    inputs.writeFile('overrides', runnerWorkspace(bytes))
+  }
+  log(`Installing final-stage dependencies with pnpm ${plan.version} for Linux x64 musl`)
+  const [tool, libraries] = await Promise.all([
+    pnpmTool(plan.version),
+    fetch('./runtime-libs.tar.gz'),
+    plan.global === true ? globalPnpm(inputs, plan.version) : undefined,
+  ])
+  if (!libraries.ok) {
+    throw new Error('Could not load the guest runtime libraries.')
+  }
+  inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
+  inputs.writeFile('pnpm', tool)
+  const vm = await createKernel({
+    kernel: new URL('unkernel.wasm', location.href).href,
+    net: fetchRoutes(undefined, { 'npm.invalid': runnerRegistry(log) }),
+    memoryMiB: 2048,
+    mounts: { '/archives': { fs: inputs, readOnly: true } },
+  })
+  try {
+    const root = '/tmp/root'
+    const dir = plan.workdir === '/' ? '' : plan.workdir
+    const cwd = `${root}${dir}`
+    const prepared = await vm.exec('sh', ['-ec', setup, 'runner', cwd])
+    if (prepared.exitCode !== 0) {
+      throw new Error(prepared.stderr || 'Could not prepare pnpm runner.')
+    }
+    log(`Resolving ${String(plan.packages.length)} runner dependencies in the isolated guest`)
+    const result = await vm.exec(
+      '/bin/pnpm',
+      [
+        'add',
+        '--ignore-scripts',
+        '--os=linux',
+        '--cpu=x64',
+        '--libc=musl',
+        `--registry=${guestRegistry}`,
+        '--config.fetch-retries=0',
+        '--config.fetch-timeout=120000',
+        ...plan.packages,
+      ],
+      {
+        cwd,
+        env: {
+          HOME: '/tmp',
+          PATH: '/bin:/usr/bin',
+          CI: 'true',
+          NO_COLOR: '1',
+          NODE_ENV: 'production',
+          PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+        },
+      },
+    )
+    if (result.exitCode !== 0) {
+      throw new Error(`Runner install failed. ${(result.stdout + result.stderr).slice(-600)}`)
+    }
+    const found = await vm.exec('find', ['.', '-type', 'f', '-name', 'package.json', '-print0'], {
+      cwd: root,
+      maxBuffer: 2 * 1024 ** 2,
+    })
+    // The empty workspace manifest only seeds the install. It is not a
+    // project manifest copied by a later Dockerfile stage.
+    const paths = found.stdout
+      .split('\0')
+      .filter((path) => path !== '' && path !== `.${dir}/package.json`)
+      .toSorted()
+    if (
+      found.exitCode !== 0 ||
+      paths.length === 0 ||
+      paths.length > 10000 ||
+      paths.some((path) => unsafePath.test(path))
+    ) {
+      throw new Error('Invalid runner manifest list.')
+    }
+    log(`Scanning ${String(paths.length)} installed runner manifests`)
+    const tar = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
+      cwd: root,
+      input: `${paths.join('\n')}\n`,
+      encoding: 'buffer',
+      maxBuffer: 32 * 1024 ** 2,
+    })
+    if (
+      tar.exitCode !== 0 ||
+      tar.stdout.length === 0 ||
+      !(tar.stdout.buffer instanceof ArrayBuffer)
+    ) {
+      throw new Error('Could not archive runner manifests.')
+    }
+    return new Uint8Array(tar.stdout.buffer, tar.stdout.byteOffset, tar.stdout.byteLength)
+  } finally {
+    await vm.stop()
+  }
+}
