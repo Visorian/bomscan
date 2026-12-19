@@ -117,3 +117,43 @@ test('rejects workspaces, links, nonregistry sources and missing or malformed SH
     assert.throws(() => npmInstall(lock({ 'node_modules/lib': entry })), unsupportedPackage)
   }
 })
+
+test('uses the pinned parent archive for declared bundled packages and links their commands', () => {
+  const plan = npmInstall(
+    lock({
+      'node_modules/wrapper': { ...pkg, bundleDependencies: ['@cli/tool'] },
+      'node_modules/wrapper/node_modules/@cli/tool': {
+        inBundle: true,
+        version: '2.0.0',
+        bin: 'bin/run',
+      },
+      'node_modules/wrapper/node_modules/extra': pkg,
+    }),
+  )
+  assert.deepEqual(
+    plan.map(({ path }) => path),
+    ['node_modules/wrapper', 'node_modules/wrapper/node_modules/extra'],
+  )
+  assert.deepEqual(plan[0]?.bins, [
+    { path: 'node_modules/wrapper/node_modules/.bin/tool', target: '../@cli/tool/bin/run' },
+  ])
+})
+
+const invalidBundle = /bundled package/u
+test('rejects bundle claims outside an installed parent or with a separate source', () => {
+  const child = { version: '1.0.0', inBundle: true }
+  const parent = { ...pkg, bundleDependencies: ['tool'] }
+  const nested = 'node_modules/wrapper/node_modules/tool'
+  for (const packages of [
+    { 'node_modules/tool': child },
+    { [nested]: child },
+    { 'node_modules/wrapper': { ...pkg, bundleDependencies: ['other'] }, [nested]: child },
+    { 'node_modules/wrapper': parent, [nested]: { ...child, resolved: 'file:../../other' } },
+  ]) {
+    assert.throws(() => npmInstall(lock(packages)), invalidBundle)
+  }
+  assert.throws(
+    () => npmInstall(lock({ 'node_modules/wrapper': parent, [nested]: { version: '1.0.0' } })),
+    unsupportedPackage,
+  )
+})

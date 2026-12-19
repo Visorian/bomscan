@@ -89,7 +89,7 @@ export function npmInstall(files: ReadonlyMap<string, Uint8Array>): Installation
     throw new Error('Expected npm package-lock.json v2 or v3.')
   }
   const packages = fields(lock.get('packages'))
-  const plan: Installation[] = []
+  const plan = new Map<string, Installation>()
   const skipped = new Set<string>()
   const linked = new Set<string>()
   for (const path of [...packages.keys()].toSorted()) {
@@ -111,11 +111,28 @@ export function npmInstall(files: ReadonlyMap<string, Uint8Array>): Installation
       skipped.add(path)
       continue
     }
-    plan.push({
+    // npm already packed these files under the parent's node_modules. Only
+    // reuse a verified archive when both sides of the lock agree on the child.
+    if (pkg.get('inBundle') === true) {
+      const owner = plan.get(parent)
+      const names = owner && fields(packages.get(parent)).get('bundleDependencies')
+      if (
+        !owner ||
+        !Array.isArray(names) ||
+        !names.includes(name) ||
+        pkg.has('resolved') ||
+        pkg.has('integrity')
+      ) {
+        throw new Error(`Invalid npm bundled package: ${path}.`)
+      }
+      owner.bins.push(...binaryLinks(path, name, pkg.get('bin'), linked))
+      continue
+    }
+    plan.set(path, {
       path,
       pin: pinFor(pkg, name),
       bins: binaryLinks(path, name, pkg.get('bin'), linked),
     })
   }
-  return plan
+  return [...plan.values()]
 }
