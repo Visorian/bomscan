@@ -430,17 +430,5 @@ function alert(options: {
   }
 }
 
-export {
-  alert,
-  build,
-  defaultEvidence,
-  defaultInstalls,
-  digestOf,
-  LODASH,
-  lodash,
-  net,
-  npm,
-  openssl,
-  SERVICES,
-}
-export type { Advisory, Built, EvidenceSpec, FindingsDocument, Installed, Scenario }
+export { alert, build, defaultEvidence, defaultInstalls, digestOf, net, npm, SERVICES }
+export type { Built, EvidenceSpec, FindingsDocument, Installed, Scenario }

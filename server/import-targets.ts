@@ -873,7 +873,6 @@ async function deleteImportedTarget(
 
 export {
   deleteImportedTarget,
-  getImportedTarget,
   importKind,
   importTarget,
   listImportedTargets,
@@ -883,12 +882,9 @@ export {
   validateTargetName,
 }
 export type {
-  ImportDependencies,
   ImportedImageSummary,
   ImportedTargetSummary,
-  ImportItem,
   ImportKind,
   ImportRequest,
-  ImportResult,
   OciSbomRunner,
 }

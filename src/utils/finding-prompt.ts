@@ -170,11 +170,4 @@ function findingPrompt(finding: FeedFinding, repositories: readonly FeedReposito
   })
 }
 
-export {
-  fillPrompt,
-  findingPrompt,
-  findingsPrompt,
-  investigationPrompt,
-  promptFindings,
-  promptScope,
-}
+export { fillPrompt, findingPrompt, findingsPrompt, investigationPrompt, promptFindings }

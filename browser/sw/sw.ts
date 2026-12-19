@@ -8,7 +8,7 @@ declare const self: ServiceWorkerGlobalScope
 const DASHBOARD = new URL('demo.html', self.registration.scope).pathname
 const OK = 200
 
-export async function isolated(request: Request): Promise<Response> {
+async function isolated(request: Request): Promise<Response> {
   const response = await fetch(request)
   if (response.type === 'opaqueredirect' || response.status !== OK) {
     return response

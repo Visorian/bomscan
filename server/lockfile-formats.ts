@@ -63,4 +63,3 @@ function isBunContext(path: string): boolean {
 }
 
 export { isBunContext, lockfileSupport }
-export type { LockfileSupport }

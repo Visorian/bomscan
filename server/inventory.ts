@@ -660,11 +660,4 @@ async function inventories(
 }
 
 export { advisoryIndex, identityOf, inventories, originOf, pathsOf, repositoryInventory }
-export type {
-  DriftEntry,
-  InventoryPackage,
-  Origin,
-  RepositoryInventory,
-  ServiceComparison,
-  VersionAdvisories,
-}
+export type { InventoryPackage, Origin, RepositoryInventory, ServiceComparison, VersionAdvisories }

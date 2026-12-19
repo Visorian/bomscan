@@ -226,5 +226,5 @@ function hitsOf<T extends Candidate>(
   )
 }
 
-export { filterCandidates, hitsOf, parseQuery, RANGE_ECOSYSTEMS, SearchError }
-export type { Candidate, SearchHit, SearchQuery, SearchResult }
+export { filterCandidates, hitsOf, parseQuery }
+export type { Candidate, SearchResult }

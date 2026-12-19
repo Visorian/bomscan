@@ -382,5 +382,5 @@ async function serveApi(
   return true
 }
 
-export { isLocalRequest, isSameOriginJsonRequest, serveApi }
+export { isLocalRequest, serveApi }
 export type { Services }

@@ -246,4 +246,4 @@ async function runReport(env: Env, services: Services = {}): Promise<RunResult> 
 }
 
 export { command, runReport }
-export type { Env, RunResult, Services }
+export type { RunResult }

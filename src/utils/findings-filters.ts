@@ -352,7 +352,6 @@ export {
   scopeLabels,
   scopesOf,
   searchFindings,
-  serviceKey,
   severityCounts,
 }
-export type { Facet, Facets, FindingCounts, FixState, Option, Picks, ScopeState }
+export type { Facet, Facets, FindingCounts, Option, Picks }

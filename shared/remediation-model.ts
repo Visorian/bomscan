@@ -107,5 +107,5 @@ function parseRemediation(value: unknown): Remediation {
   }
 }
 
-export { parseRemediation, remediationStates }
+export { parseRemediation }
 export type { Remediation, RemediationBranch, RemediationState, RemediationStep }

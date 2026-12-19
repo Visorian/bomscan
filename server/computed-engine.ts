@@ -789,10 +789,4 @@ export {
   runtimeChoice,
   toolIdentities,
 }
-export type {
-  ComputedEngine,
-  DependencyCacheConfig,
-  EffectiveGoProxyDepCache,
-  GoProxyCacheMode,
-  ToolIdentities,
-}
+export type { ComputedEngine, EffectiveGoProxyDepCache, ToolIdentities }

@@ -269,4 +269,4 @@ function useImports(onChanged?: () => void): ImportsState {
 }
 
 export { downloadSbom, FILE_EXTENSION, parseImportedTargetsResponse, useImports }
-export type { ImportFormSubmission, ImportsState }
+export type { ImportsState }

@@ -180,4 +180,4 @@ function parseUpdate(value: unknown, revision: number): SettingsUpdate {
 }
 
 export { parseUpdate }
-export type { GitHubUpdate, SecretChange, SelectionUpdate, SettingsUpdate }
+export type { GitHubUpdate, SecretChange, SettingsUpdate }

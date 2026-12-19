@@ -149,7 +149,6 @@ export {
   nodeRuntimeVersion,
   normalizedName,
   normalizedVersion,
-  OS_ECOSYSTEMS,
   packageKey,
 }
 export type { PackageIdentity }

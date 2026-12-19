@@ -229,5 +229,5 @@ function gitHub(
   }
 }
 
-export { gitHub, GitHubError }
-export type { GitHub, Publisher, SarifState }
+export { gitHub }
+export type { Publisher, SarifState }

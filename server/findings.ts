@@ -620,5 +620,5 @@ async function repositoryFindings(
   }
 }
 
-export { matchInputs, matchRepository, matchState, repositoryFindings, storedRepositories }
-export type { AuditIgnore, MatchState, MatchSummary, RepositoryFindings, StoredFinding, Unresolved }
+export { matchInputs, matchRepository, repositoryFindings, storedRepositories }
+export type { MatchState, StoredFinding }

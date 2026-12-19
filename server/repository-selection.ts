@@ -67,4 +67,3 @@ async function selectedRepositories(
 }
 
 export { resolveSelection, selectedRepositories, selects }
-export type { ResolvedSelection }

@@ -402,5 +402,5 @@ function findingsOf(osv: unknown, locate: Locate): Finding[] {
   return findingsOfAll([{ locate, osv }])
 }
 
-export { advisoryUrl, findingKey, findingsOf, findingsOfAll, parseRanges }
+export { advisoryUrl, findingKey, findingsOf, parseRanges }
 export type { AffectedRange, Finding, FindingLocation, PackageIdentity, RangeEvent, Severity }

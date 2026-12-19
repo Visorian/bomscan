@@ -173,5 +173,5 @@ async function refreshSecurityBranch(
   }))
 }
 
-export { calledFor, refreshSecurityBranch, SECURITY_BRANCH, securityFixLockfiles }
+export { calledFor, refreshSecurityBranch, SECURITY_BRANCH }
 export type { SecurityBranchReport }

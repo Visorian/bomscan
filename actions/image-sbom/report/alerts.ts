@@ -156,5 +156,5 @@ function matchAlert(alert: DependabotAlert, target: MatchTarget): AlertMatch {
   return { kind: 'match' }
 }
 
-export { dependabotCovers, matchAlert, parseAlert, rangeHolds }
-export type { AlertMatch, AlertState, DependabotAlert, MatchTarget }
+export { dependabotCovers, matchAlert, parseAlert }
+export type { DependabotAlert }

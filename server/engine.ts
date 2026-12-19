@@ -758,25 +758,5 @@ async function collectOciSboms(
   }
 }
 
-export {
-  collectInventory,
-  collectInventoryBatch,
-  collectOciSboms,
-  engineEnvironment,
-  parseReceipt,
-  parseSbomReceipt,
-}
-export type {
-  BatchBuildTarget,
-  BatchInventoryRequest,
-  EngineLimits,
-  EnginePaths,
-  InventoryReceipt,
-  InventoryRequest,
-  InventoryResult,
-  OciSbomItem,
-  OciSbomReceipt,
-  OciSbomReceiptItem,
-  OciSbomRequest,
-  OciSbomResult,
-}
+export { collectInventory, collectInventoryBatch, collectOciSboms, engineEnvironment, parseReceipt }
+export type { InventoryResult, OciSbomItem, OciSbomReceipt, OciSbomRequest, OciSbomResult }
