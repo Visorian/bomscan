@@ -180,7 +180,7 @@ function octal(header: Uint8Array, start: number, length: number) {
   return Number.parseInt(value, 8)
 }
 
-// npm uses ustar, with occasional per-file pax headers. Only write regular
+// npm publishes ustar and GNU tar files, with occasional pax headers. Only write regular
 // files below the package root. Links are synthesized from the lock graph.
 function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
   let offset = 0
@@ -194,8 +194,10 @@ function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
     const length = octal(header, 124, 12)
     const payload = bytes.subarray(offset + 512, offset + 512 + length)
     offset += 512 + Math.ceil(length / 512) * 512
+    const magic = text(header, 257, 8)
+    const gnu = magic === 'ustar  '
     if (
-      text(header, 257, 6) !== 'ustar' ||
+      (magic !== 'ustar' && !gnu) ||
       checksum !== octal(header, 148, 8) ||
       offset > bytes.length
     ) {
@@ -206,7 +208,8 @@ function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
       extended = PAX_PATH.exec(decoder.decode(payload))?.[1]
       continue
     }
-    const prefix = text(header, 345, 155)
+    // GNU uses the ustar prefix area for timestamps and other metadata.
+    const prefix = gnu ? '' : text(header, 345, 155)
     const raw = extended ?? (prefix ? `${prefix}/` : '') + text(header, 0, 100)
     const path = raw.replaceAll('/./', '/')
     extended = undefined

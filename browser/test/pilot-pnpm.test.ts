@@ -7,7 +7,7 @@ import { MemoryFs } from 'unkernel/web'
 
 import { pnpmInstall } from '../pilot/pnpm-install.ts'
 
-function entry(path: string, text: string, type = '0') {
+function entry(path: string, text: string, type = '0', magic = 'ustar') {
   const data = Buffer.from(text)
   const header = Buffer.alloc(512)
   header.write(path)
@@ -15,7 +15,10 @@ function entry(path: string, text: string, type = '0') {
   header.write(data.length.toString(8).padStart(11, '0'), 124)
   header.fill(32, 148, 156)
   header.write(type, 156)
-  header.write('ustar', 257)
+  header.write(magic, 257)
+  if (magic === 'ustar  ') {
+    header.write('00000000001', 345)
+  }
   header.write(
     header
       .reduce((sum, byte) => sum + byte, 0)
@@ -196,6 +199,31 @@ function onePlugin(data: Uint8Array) {
     snapshots: { 'plugin@1.0.0': {} },
   }
 }
+
+test('reads GNU tar files without interpreting their access time as a ustar path prefix', async () => {
+  const source = project()
+  const file = entry('package/bin/tool.js', 'script', '0', 'ustar  ')
+  const plugin = archive('plugin', 'bin/tool.js', file)
+  await install(source, onePlugin(plugin), new Map([[pluginURL, plugin]]))
+  const target = local(source.readlink('node_modules/plugin'))
+  assert.equal(source.readText(`${target}/bin/tool.js`), 'script')
+})
+
+const invalidArchive = /Invalid npm tar archive/u
+test('rejects unknown tar signatures and damaged GNU headers even with a matching lockfile', async () => {
+  const unknown = archive('plugin', 'bin/tool.js', entry('package/file', 'data', '0', 'ustar x'))
+  await assert.rejects(
+    install(project(), onePlugin(unknown), new Map([[pluginURL, unknown]])),
+    invalidArchive,
+  )
+  const damaged = entry('package/bin/tool.js', 'script', '0', 'ustar  ')
+  damaged[0] = 65
+  const corrupt = archive('plugin', 'bin/tool.js', damaged)
+  await assert.rejects(
+    install(project(), onePlugin(corrupt), new Map([[pluginURL, corrupt]])),
+    invalidArchive,
+  )
+})
 
 test('rejects tampered archives, symlinks, path traversal and executable escapes', async () => {
   const valid = archive('plugin')
