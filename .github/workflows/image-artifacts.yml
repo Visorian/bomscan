@@ -38,7 +38,7 @@ jobs:
       # https://download.bell-sw.com/pki/cosign-bellsoft.pub.
       - name: Collect and upload the SBOMs
         id: sboms
-        uses: ./actions/image-sbom
+        uses: $/actions/image-sbom
         with:
           images: >-
             [{"service": "docker-cli", "sbom": "generated", "reference":
