@@ -25,6 +25,7 @@ type SourceHints struct {
 	ScriptOutputs []string          `json:"scriptOutputs,omitempty"`
 	Runtime       *SourceRuntime    `json:"runtime,omitempty"`
 	Runner        *RunnerPnpm       `json:"runner,omitempty"`
+	StaticBase    string            `json:"staticBase,omitempty"`
 }
 
 // InspectSource extracts build hints without executing shell commands or requiring
@@ -113,6 +114,9 @@ func InspectSourceWithVersion(input io.Reader, version string) (*SourceHints, er
 	}
 	hints := &SourceHints{Images: images, GoEntry: goEntries.only(), JSEntry: jsEntries.only(), Script: scripts.only()}
 	hints.Runner = sourceRunner(lex, args, stages)
+	if scriptRuns == 1 && goBuilds == 0 {
+		hints.StaticBase = staticBase(stages, scriptStage)
+	}
 	if scriptRuns == 1 {
 		hints.ScriptEnv = scriptEnv(lex, args, beforeScript, scriptValues{})
 		dir, copies := scriptCopies(beforeScript)
