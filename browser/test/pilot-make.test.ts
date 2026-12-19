@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import { makeGoBuild } from '../pilot/go-make.ts'
 
 const direct = 'CGO_ENABLED=0 go build -trimpath -o $@ ./cmd/serve'
-const delegated = `ARCH?=amd64
+const delegated = `export OTHER_TOOL=enabled
+ARCH?=amd64
 OS ?= linux
 BIN ?= default
 DIR ?= out
@@ -60,5 +61,47 @@ test('declines ambiguous recipes and unsupported command expansion', () => {
     `${delegated.trimEnd()}\n\t${direct}`,
   ]) {
     assert.equal(makeGoBuild(source, 'serve'), undefined, source)
+  }
+})
+
+const tagged = `export CGO_ENABLED=0
+MAIN := .
+TAGS := no_template,fast_path
+BIN := $(if $(filter $(shell go env GOOS), windows), out/tool.exe, out/tool)
+REV := $(shell git rev-parse HEAD)
+
+clear:
+\t@echo Output: \${BIN}
+\trm -rf out/ cover.out
+compile: clear
+\t@echo Revision: $(REV)
+\tgo build -tags='\${TAGS}' -trimpath -ldflags '-s -w -X "main.version=\${REV}"' -o \${BIN} \${MAIN}
+`
+
+test('selects literal tags and the Linux output copied from the build stage', () => {
+  const expected = ['build', '-tags=no_template,fast_path', '-trimpath', '-o', 'out/tool', '.']
+  assert.deepEqual(makeGoBuild(tagged, 'compile', 'out/tool', new Map()), expected)
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/other', new Map()), undefined)
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/tool'), undefined)
+  const files = new Map([['out/main.go', new Uint8Array()]])
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/tool', files), undefined)
+})
+
+test('declines dynamic selection, unknown prerequisites and incompatible environments', () => {
+  for (const source of [
+    `export GOFLAGS=-race\n${tagged}`,
+    tagged.replace('export CGO_ENABLED=0', 'ifdef FEATURE\nexport CGO_ENABLED=0\nendif'),
+    tagged.replace('shell go env GOOS', 'shell uname'),
+    tagged.replace('no_template,fast_path', '$(shell whoami)'),
+    tagged.replace('no_template,fast_path', 'flag,-run'),
+    tagged.replace('-trimpath', '-trimpath -tags=other'),
+    tagged.replace('export CGO_ENABLED=0', 'CGO_ENABLED=0'),
+    tagged.replace('export CGO_ENABLED=0', 'export CGO_ENABLED=1'),
+    tagged.replace('rm -rf out/ cover.out', 'go generate ./...'),
+    tagged.replace('rm -rf out/ cover.out', 'rm -rf ../src/'),
+    tagged.replace('compile: clear', 'compile: generate'),
+    tagged.replace('@echo Revision: $(REV)', '@echo Revision: $(shell arbitrary)'),
+  ]) {
+    assert.equal(makeGoBuild(source, 'compile', 'out/tool', new Map()), undefined, source)
   }
 })
