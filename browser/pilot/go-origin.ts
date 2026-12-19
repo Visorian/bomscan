@@ -1,5 +1,5 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
-import { buildCache, download } from './inputs.ts'
+import { buildCache, download, inputKey } from './inputs.ts'
 
 const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
@@ -17,6 +17,11 @@ interface Source {
 
 async function tree(url: string, init?: RequestInit): Promise<Response> {
   const response = await fetch(url, { ...init, credentials: 'omit', redirect: 'error' })
+  if (response.status === 429) {
+    throw new Error(
+      `${new URL(url).hostname} rate-limited the module lookup (HTTP 429). Retry after the limit resets. Verified files stay cached.`,
+    )
+  }
   if (!response.ok) {
     throw new Error(`Module tree failed with HTTP ${String(response.status)} at ${url}.`)
   }
@@ -167,13 +172,19 @@ async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
       file.request = async () => await read(file.path)
     }
   }
-  async function group(files: Source[]) {
-    if (files.length === 0) {
-      return
-    }
+  // Blob IDs survive renames and revisions. Exclude hits from both queries.
+  // download() still verifies each cached file against the new commit's tree.
+  const cache = await buildCache()
+  const cached = new Set((await cache?.keys())?.map((key) => key.url))
+  const missing = unique.filter((file) => !cached.has(inputKey(file)))
+  let chunk: Source[] = []
+  let total = 0
+  // 90 paths keep a blob query below the public complexity limit of 200.
+  // Data batches can span size pages when large files split an earlier page.
+  for (let i = 0; i < missing.length; i += 90) {
+    const files = missing.slice(i, i + 90)
+    // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
     const sizes = await blobs(files, 'size')
-    let chunk: Source[] = []
-    let total = 0
     for (const file of files) {
       const size = Number(sizes.get(file.path))
       if (!Number.isSafeInteger(size) || size < 0) {
@@ -183,7 +194,7 @@ async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
       if (size > 10 * 1024 ** 2) {
         continue
       }
-      if (total + size > 20 * 1024 ** 2) {
+      if (chunk.length === 90 || total + size > 20 * 1024 ** 2) {
         batch(chunk)
         total = 0
         chunk = []
@@ -191,13 +202,8 @@ async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
       chunk.push(file)
       total += size
     }
-    batch(chunk)
   }
-  // 90 paths keep a blob query below the public complexity limit of 200.
-  for (let i = 0; i < unique.length; i += 90) {
-    // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
-    await group(unique.slice(i, i + 90))
-  }
+  batch(chunk)
 }
 
 /** The module proxy supplies the Git commit. cmd/go creates a canonical module
