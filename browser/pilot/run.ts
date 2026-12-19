@@ -1,12 +1,14 @@
-import { array, fields, parse } from '../../shared/json.ts'
+import { array, fields, parse, string } from '../../shared/json.ts'
 import { compileGo } from './go-build.ts'
 import { goTrace } from './go-driver.ts'
 import { jobsFor } from './go-plan.ts'
+import { requestedSDK, selectSDK } from './go-sdk.ts'
+import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
 import { buildJS, nextRoutes } from './javascript.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
-import { checkout } from './repository.ts'
+import { checkout, verifiedRelease } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
 import { assembleRuntime } from './runtime.ts'
 import { targetFor } from './target.ts'
@@ -50,7 +52,7 @@ function log(message: string): void {
 /** Only the build worker sees the Go bridge. Each call releases its Wasm heap on exit. */
 async function helper(
   module: WebAssembly.Module,
-  operation: 'recipe' | 'tar' | 'executable' | 'runtime',
+  operation: 'ignore' | 'recipe' | 'tar' | 'executable' | 'runtime',
   buildInput: Uint8Array,
   artifact = '',
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -80,12 +82,28 @@ async function helper(
 async function goBuild(
   sources: ReadonlyMap<string, Uint8Array>,
   target: ReturnType<typeof targetFor>,
+  revision?: GoRevision,
 ) {
   const files = new Map<string, Uint8Array>()
   for (const [path, bytes] of sources) {
     files.set(`/s/${path}`, bytes)
   }
-  const trace = await goTrace(files, target.entry, target.runtime !== undefined, log)
+  const requested = requestedSDK(sources, target.runtime?.builder)
+  const manifest = await fetch('./go-versions.json')
+  if (!manifest.ok) {
+    throw new Error('Cannot read the Go SDK manifest.')
+  }
+  const sdk = selectSDK(await manifest.json(), requested)
+  if (sdk.missing) {
+    log(
+      `Go ${requested ?? ''} is unavailable. The standard library may differ from the project build.`,
+    )
+  }
+  log(`Using Go ${sdk.version} for Linux amd64`)
+  const trace = await goTrace(files, target.entry, target.runtime !== undefined, log, {
+    directory: sdk.directory,
+    ...(revision ? { revision } : {}),
+  })
   const jobs = jobsFor(trace, files)
   // Large Go modules can contain hundreds of megabytes for other targets.
   // Leave only compiler inputs reachable while workers allocate their heaps.
@@ -98,7 +116,13 @@ async function goBuild(
     }
   }
   log(`Prepared ${String(jobs.length)} jobs in the browser`)
-  return await compileGo(jobs, files, log)
+  return await compileGo(
+    jobs,
+    files,
+    log,
+    sdk.directory,
+    Number(sdk.version.slice(2, sdk.version.lastIndexOf('.'))),
+  )
 }
 
 async function run(request: BuildRequest): Promise<void> {
@@ -121,6 +145,37 @@ async function run(request: BuildRequest): Promise<void> {
   if (target.images.length > 0) {
     log(`Dockerfile bases: ${target.images.join(', ')}`)
   }
+  // Local prebuilds see the checkout before Docker applies its ignore rules.
+  // A builder that copies the checkout sees any excluded tracked files as deletions.
+  let hasGit = target.runtime !== undefined && target.runtime.builder === undefined
+  let modified = false
+  if (target.runtime?.context === true) {
+    const ignore = files.get('Dockerfile.dockerignore') ?? files.get('.dockerignore')
+    const omitted = ignore
+      ? array(
+          parse(
+            new TextDecoder().decode(
+              await helper(
+                module,
+                'ignore',
+                ignore,
+                JSON.stringify(['.git', '.git/HEAD', ...files.keys()]),
+              ),
+            ),
+          ),
+        ).map((path) => string(path))
+      : []
+    hasGit = !omitted.includes('.git') && !omitted.includes('.git/HEAD')
+    for (const path of omitted) {
+      if (files.delete(path)) {
+        executables.delete(path)
+        modified = true
+      }
+    }
+    if (modified) {
+      log(`Excluded ${String(omitted.length)} paths using Docker ignore rules`)
+    }
+  }
   const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
   const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes)
@@ -141,7 +196,13 @@ async function run(request: BuildRequest): Promise<void> {
     // Generated assets belong to the Go build stage. A final COPY from
     // the build context still sees the original checkout.
     const sources = generated instanceof Map ? new Map([...files, ...generated]) : files
-    data = await goBuild(sources, target)
+    const release = hasGit ? await verifiedRelease(request, sha) : undefined
+    if (release) {
+      log(
+        `Verified Go release ${release.tag} at ${sha}${modified ? ' (modified build context)' : ''}`,
+      )
+    }
+    data = await goBuild(sources, target, release ? { ...release, sha, modified } : undefined)
     scope = 'Scanned the Linux executable.'
     if (files.has('package.json') && !generated) {
       scope += ' No frontend build script ran.'
@@ -176,18 +237,23 @@ async function run(request: BuildRequest): Promise<void> {
     path: string,
     description: string,
     operation: 'executable' | 'tar' | 'runtime',
+    artifact = bytes,
   ) {
     log(`Scanning ${path} with Bomscan`)
     const input = operation === 'runtime' ? JSON.stringify(target.runtime) : path
     const json = await helper(module, operation, bytes, input)
     return {
-      artifact: new File([operation === 'runtime' ? data : bytes], path, {
+      artifact: new File([artifact], path, {
         type: 'application/octet-stream',
       }),
       components: array(fields(parse(new TextDecoder().decode(json))).get('components')).length,
-      sbom: new File([json], `${operation === 'tar' ? path.slice(0, -4) : path}.cdx.json`, {
-        type: 'application/json',
-      }),
+      sbom: new File(
+        [json],
+        `${path.endsWith('.tar') && operation !== 'executable' ? path.slice(0, -4) : path}.cdx.json`,
+        {
+          type: 'application/json',
+        },
+      ),
       scope: description,
     }
   }
@@ -198,7 +264,7 @@ async function run(request: BuildRequest): Promise<void> {
   if (runtime?.base.startsWith('gcr.io/distroless/') === true || runtime?.base === 'scratch') {
     const root = await assembleRuntime(runtime, data, log, { files, executables })
     const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. Only the executable and CycloneDX are kept.`
-    const result = await inventory(root, filename, description, 'runtime')
+    const result = await inventory(root, filename, description, 'runtime', data)
     postMessage({ outputs: [result], sha })
     return
   }
@@ -226,7 +292,7 @@ async function run(request: BuildRequest): Promise<void> {
       }
       const path = `${name}.rootfs.tar`
       try {
-        outputs.unshift(await inventory(root, path, description, 'tar'))
+        outputs.unshift(await inventory(root, path, description, 'runtime'))
       } catch (error) {
         log(`Runtime scan failed. ${error instanceof Error ? error.message : String(error)}`)
         outputs.unshift({

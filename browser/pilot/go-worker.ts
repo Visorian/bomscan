@@ -3,6 +3,7 @@
 import type { Work } from './go-build.ts'
 import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
+import { responseFile } from './go-sdk.ts'
 import { runTool } from './go-tool.ts'
 
 declare const process: { cwd: () => string }
@@ -10,6 +11,14 @@ declare function importScripts(url: string): void
 declare function postMessage(data: unknown, transfer: Transferable[]): void
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+
+const params = new URL(location.href).searchParams
+const minor = Number(params.get('minor'))
+const sdk = params.get('sdk')
+if (sdk === null || !/^\.\/(?:go\/1\.\d+\.\d+\/)?$/u.test(sdk)) {
+  throw new Error('Invalid Go worker SDK path.')
+}
+importScripts(`${sdk}wasm_exec.js`)
 
 // Response files avoid the small argv area wasm_exec.js reserves near the
 // start of linear memory. Packages like runtime have hundreds of source files.
@@ -34,9 +43,11 @@ async function run({ job, modules, source }: Work): Promise<Uint8Array<ArrayBuff
       throw new Error('Missing Go compiler tool.')
     }
     cwd = directory
-    files.set('/args', file(encoder.encode(args.map((arg) => JSON.stringify(arg)).join('\n'))))
+    files.set('/args', file(encoder.encode(responseFile(args, minor))))
+    // Older versions of pack read argv directly and ignore response files.
+    const argv = minor < 27 && tool === 'pack' ? [tool, ...args] : [tool, '@/args']
     // oxlint-disable-next-line no-await-in-loop -- asm, compile and pack share output files in that order.
-    const status = await runTool(module, [tool, '@/args'], env ?? {})
+    const status = await runTool(module, argv, env ?? {})
     if (status !== 0) {
       throw new Error(`${tool} exited ${String(status)}. ${output}`)
     }
@@ -48,7 +59,6 @@ async function run({ job, modules, source }: Work): Promise<Uint8Array<ArrayBuff
   return result.data.slice(0, result.size)
 }
 
-importScripts('./wasm_exec.js')
 async function respond(work: Work): Promise<void> {
   try {
     const bytes = await run(work)

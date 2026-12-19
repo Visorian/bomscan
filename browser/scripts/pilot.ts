@@ -6,10 +6,9 @@ import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { fields, parse } from '../../shared/json.ts'
-import { prepareDriver } from './go-driver.ts'
 import { prepareCertificates } from './pilot-ca.ts'
 import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
-import { buildScanner, wasm } from './pilot-wasm.ts'
+import { buildScanner, buildToolchains } from './pilot-wasm.ts'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 const repository = join(browser, '..')
@@ -39,10 +38,7 @@ if (createHash('sha256').update(kernel).digest('hex') !== pins.get('kernelSha256
 }
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'licenses/unkernel'), { recursive: true })
-const root = execFileSync('go', ['env', 'GOROOT'], { cwd, encoding: 'utf8' }).trim()
-for (const tool of ['asm', 'compile', 'pack', 'link']) {
-  wasm(out, tool, `cmd/${tool}`)
-}
+buildToolchains(out)
 buildScanner(out)
 // The shared notices cover both browser catalogers and the pilot’s Dockerfile parser.
 async function notices(): Promise<void> {
@@ -84,7 +80,6 @@ async function notices(): Promise<void> {
 }
 
 await Promise.all([
-  prepareDriver(out, root),
   prepareLibraries(out),
   ...['main', 'run', 'go-worker', 'pnpm-install', 'source-inventory'].map(async (name) => {
     await bundle(name)
@@ -102,7 +97,6 @@ await Promise.all([
   }),
   notices(),
   copyFile(join(browser, 'public/favicon.svg'), join(out, 'favicon.svg')),
-  copyFile(join(root, 'lib/wasm/wasm_exec.js'), join(out, 'wasm_exec.js')),
   writeFile(join(out, 'unkernel.wasm'), kernel),
 ])
 process.stdout.write('Built the browser compiler pilot in browser/dist/pilot/index.html\n')

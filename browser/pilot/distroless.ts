@@ -6,7 +6,7 @@ import { sha256 } from './inputs.ts'
 import type { RuntimePlan } from './runtime.ts'
 
 const registry = 'projects/distroless/locations/us/repositories/gcr.io'
-const reference = /^gcr\.io\/distroless\/(static(?:-debian\d+)?)(?::(nonroot|latest))?$/u
+const reference = /^gcr\.io\/distroless\/(static(?:-debian\d+)?)(?::(nonroot|latest)(?:-amd64)?)?$/u
 const digest = /^sha256:[a-f\d]{64}$/u
 const commit = /^[a-f\d]{40}$/u
 const versions = /\("(debian\d+)", "([a-z]+)", "(\d+)"\)/gu

@@ -1,0 +1,83 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { staticTarget } from '../pilot/distroless.ts'
+import { requestedSDK, selectSDK, responseFile } from '../pilot/go-sdk.ts'
+import { verifiedRelease } from '../pilot/repository.ts'
+import { targetFor } from '../pilot/target.ts'
+
+const encode = (text: string) => new TextEncoder().encode(text)
+const files = new Map([['go.mod', encode('module example.org/app\n')]])
+test('maps an amd64 Distroless tag to its index and rejects other architectures', () => {
+  const plan = {
+    base: 'gcr.io/distroless/static:latest-amd64',
+    packages: [],
+    links: [],
+    binary: '/app',
+    upgrade: false,
+  }
+  assert.deepEqual(staticTarget(plan), { image: 'static', tag: 'latest' })
+  assert.throws(() => staticTarget({ ...plan, base: 'gcr.io/distroless/static:latest-arm64' }))
+})
+
+test('retains the single named Go file from a build instruction', () => {
+  const recipe = encode(JSON.stringify({ goEntry: 'main.go' }))
+  assert.equal(targetFor(files, '', recipe).entry, './main.go')
+  assert.throws(() => targetFor(files, '../bad.go', recipe))
+})
+
+test('uses the builder SDK or the project release file and fetches only the selected directory', () => {
+  const releases = { default: '1.28.1', versions: ['1.28.1', '1.26.9', '1.26.11', '1.23.3'] }
+  const project = new Map([['.go-version', encode('go1.26.9\n')]])
+  assert.equal(requestedSDK(project, 'golang:1.26-alpine'), '1.26')
+  assert.equal(requestedSDK(project, 'golang:alpine'), undefined)
+  assert.equal(requestedSDK(project, 'docker.io/library/golang:1.23.3'), '1.23.3')
+  assert.equal(requestedSDK(project), '1.26.9')
+  assert.equal(selectSDK(releases, '1.26').directory, './go/1.26.11/')
+  assert.equal(selectSDK(releases, '1.26.9').directory, './go/1.26.9/')
+  assert.deepEqual(selectSDK(releases, '1.26.7'), {
+    version: '1.28.1',
+    directory: './',
+    missing: true,
+  })
+  assert.throws(() => selectSDK({ default: '../bad', versions: ['../bad'] }))
+})
+
+test('uses the response syntax of the compiler it invokes', () => {
+  const values = ['-p', 'a b', String.raw`a\b`, 'a\nb']
+  assert.equal(
+    responseFile(values, 25),
+    String.raw`-p
+a b
+a\\b
+a\nb`,
+  )
+  assert.equal(responseFile(values, 27), values.map((value) => JSON.stringify(value)).join('\n'))
+})
+
+test('confirms the exact release ref and commit before stamping a main module', async () => {
+  const original = globalThis.fetch
+  const sha = 'a'.repeat(40)
+  const time = '2026-03-22T09:30:55Z'
+  const request = {
+    repository: 'https://github.com/example/project',
+    directory: '',
+    ref: 'v1.2.3',
+    entry: '',
+  }
+  globalThis.fetch = async (input) => {
+    assert.equal(
+      input instanceof Request ? input.url : String(input),
+      'https://api.github.com/repos/example/project/commits/refs%2Ftags%2Fv1.2.3?per_page=1',
+    )
+    return Response.json({ sha, commit: { committer: { date: time } } })
+  }
+  try {
+    assert.deepEqual(await verifiedRelease(request, sha), { tag: request.ref, time })
+    assert.equal(await verifiedRelease({ ...request, ref: 'feature' }, sha), null)
+    assert.equal(await verifiedRelease({ ...request, directory: 'nested' }, sha), null)
+    await assert.rejects(verifiedRelease(request, 'b'.repeat(40)))
+  } finally {
+    globalThis.fetch = original
+  }
+})
