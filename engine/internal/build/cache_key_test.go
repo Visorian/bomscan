@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Visorian/bomscan/engine/internal/recipe"
+	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 )
@@ -56,10 +57,11 @@ RUN make check
 	lex := shell.NewLex(parsed.EscapeToken)
 	s := clone(base)
 	steps := []struct {
-		name                 string
-		trailingCopy, goStub bool
-		noShims              bool
-		want                 string
+		name         string
+		trailingCopy bool
+		goStubID     string
+		noShims      bool
+		want         string
 	}{
 		{name: "ARG", want: "cd774105f03ced91bed54c531507d82726e72f1bdfee79dec5d5fc0e485f52ae"},
 		{name: "ENV", want: "06b7548dff5ee994b25a3f09ab223edd84b00d2d299199fe4f87bf10c166243d"},
@@ -68,20 +70,31 @@ RUN make check
 		{name: "COPY --chown with primary group", want: "6ae84d6c18480be501bee6cb247d92f5bc10bfa12d5ea48bb8f8d010f7a85c9c"},
 		{name: "trailing COPY --chown", trailingCopy: true, want: "b7e02f49e16d416ded9190b39032edaa6de2eb6ba8f8584712d98ab018739fab"},
 		{name: "RUN with shims", want: "d7ff7802557e3f4feeac4b77c48104c9d5339f2330408582cf57e3aa383ccf5b"},
-		{name: "RUN with Go stub", goStub: true, want: "ff5a66b1b8e80bb995bbab2bd1b2c99c8e80224986e27058f8b6c215aa89bd2a"},
-		{name: "RUN without shims", noShims: true, want: "f899bc53ca67dd89982627a765aa5e4c14efc1a769c82818f902d72e060a5790"},
+		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "313f3eac7f209c2a5a1b43cab063896b1efc9dee793c855ce1034fb25eb2bcab"},
+		{name: "RUN without shims", noShims: true, want: "03602acc7c5be2ad33b70b84e2aa6ca7335e20a3241cdf5a9835c3e1f4f8861f"},
 	}
 	if len(steps) != len(commands) {
 		t.Fatalf("%d steps for %d commands", len(steps), len(commands))
 	}
 	for i, step := range steps {
 		e.options.NoShims = step.noShims
-		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStub, true)
+		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStubID, true)
 		if err != nil && !errors.Is(err, errWarmMiss) {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if next.Key != step.want {
 			t.Errorf("%s: snapshot key = %s, want %s", step.name, next.Key, step.want)
+		}
+		if step.goStubID != "" {
+			// Moving this RUN to a different stage changes the recipe path in
+			// the ELF, even if the command and its parent snapshot are identical.
+			moved, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, shim.RunID(2, i), true)
+			if !errors.Is(err, errWarmMiss) {
+				t.Fatalf("moved %s: %v", step.name, err)
+			}
+			if moved.Key == next.Key {
+				t.Fatal("identical commands from different stages share a Go stub snapshot")
+			}
 		}
 		s = next
 	}

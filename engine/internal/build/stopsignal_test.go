@@ -12,7 +12,7 @@ import (
 )
 
 func (e *engine) step(ctx context.Context, lex *shell.Lex, s state, command instructions.Command) (state, bool, error) {
-	return e.stepWithSlice(ctx, lex, s, command, false, false, true)
+	return e.stepWithSlice(ctx, lex, s, command, false, "", true)
 }
 
 func TestStopSignalStepRecordsConfigAndValidatesExpansion(t *testing.T) {

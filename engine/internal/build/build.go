@@ -517,7 +517,10 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 				continue
 			}
 			trailingCopy := e.slice != nil && e.slice.trailingCopy[index][cmdIdx]
-			allowGoStub := e.slice != nil && e.slice.cmdAllowGoStub[index][cmdIdx]
+			var goStubID string
+			if e.slice != nil && e.slice.cmdAllowGoStub[index][cmdIdx] {
+				goStubID = shim.RunID(index, cmdIdx)
+			}
 			allowHardlinkCopy := true
 			if cc, ok := command.(*instructions.CopyCommand); ok && cc.From != "" {
 				if fromIdx, ok := e.recipe.StageIndex(cc.From); ok {
@@ -540,7 +543,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 				}
 			}
 			started := time.Now()
-			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, allowGoStub, allowHardlinkCopy)
+			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, goStubID, allowHardlinkCopy)
 			if err != nil {
 				if errors.Is(err, errWarmMiss) {
 					return stageOutput{}, errWarmMiss
@@ -1010,7 +1013,7 @@ func pathsOverlap(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy, allowGoStub, allowHardlinkCopy bool) (_ state, missed bool, err error) {
+func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
 	expand := func(value string) (string, error) { return expandWord(lex, value, e.env(s)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
@@ -1210,8 +1213,8 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		keyData += "\n" + runMarker
 		if !e.options.Strict && !e.options.NoShims {
 			keyData += "\n" + sbomShimMarker
-			if allowGoStub {
-				keyData += ":gostub-v2"
+			if goStubID != "" {
+				keyData += ":gostub-v3:" + goStubID
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
@@ -1229,7 +1232,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				}
 			}
 		}
-		mutate = func(root string) error { return e.run(ctx, root, s, c, allowGoStub) }
+		mutate = func(root string) error { return e.run(ctx, root, s, c, goStubID) }
 	default:
 		return s, false, fmt.Errorf("unsupported command %s", command.Name())
 	}
@@ -1447,7 +1450,7 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, allowGoStub bool) error {
+func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, goStubID string) error {
 	spec := kernel.RunSpec{
 		Root:       root,
 		WorkingDir: s.Config.WorkingDir,
@@ -1482,11 +1485,11 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 				kernel.Mount{Source: shimStateDir, Target: shim.StateMountDir, ReadOnly: false},
 			)
 			spec.Env = prependPathEnv(spec.Env, shim.MountDir)
-			if runID, idErr := newCommitID(); idErr == nil {
-				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
-			}
-			if hasGo && allowGoStub {
+			if hasGo && goStubID != "" {
+				spec.Env = setEnv(spec.Env, shim.EnvRunID, goStubID, false)
 				spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
+			} else if runID, idErr := newCommitID(); idErr == nil {
+				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
 			}
 		}
 		if !hasEnv(spec.Env, "NEXT_TELEMETRY_DISABLED") {
