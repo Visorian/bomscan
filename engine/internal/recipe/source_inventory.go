@@ -22,13 +22,19 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 		(final.BaseName != "scratch" && !alpineRuntime.MatchString(final.BaseName)) {
 		return
 	}
-	var entry string
+	var entry, wrapper string
 	for _, cmd := range final.Commands {
 		if c, ok := cmd.(*instructions.EntrypointCommand); ok {
-			if entry != "" || c.PrependShell || len(c.CmdLine) != 1 {
+			if entry != "" || c.PrependShell || len(c.CmdLine) == 0 || len(c.CmdLine) > 2 {
 				return
 			}
-			entry = c.CmdLine[0]
+			entry = c.CmdLine[len(c.CmdLine)-1]
+			if len(c.CmdLine) == 2 {
+				wrapper = c.CmdLine[0]
+				if !runtimePath(wrapper) || !strings.HasSuffix(wrapper, ".sh") || !runtimePath(entry) {
+					return
+				}
+			}
 		}
 	}
 	if !runtimePath(entry) && !plainName.MatchString(entry) {
@@ -39,15 +45,22 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	var source string
 	var extra []ScriptCopy
 	builder := -1
-	for _, cmd := range final.Commands {
+	for i, cmd := range final.Commands {
 		switch c := cmd.(type) {
 		case *instructions.CopyCommand:
 			index, ok := recipe.StageIndex(c.From)
-			if !ok || index >= last || (builder != -1 && builder != index) || !singleCopy(c) || !runtimePath(c.SourcePaths[0]) {
+			if !ok || index >= last || (builder != -1 && builder != index) || !singleCopy(c) {
 				return
 			}
 			builder = index
 			src := c.SourcePaths[0]
+			if strings.Contains(src, "$") {
+				env := scriptEnv(lex, globals, final.Commands[:i], scriptValues{"TARGETARCH": "amd64"})
+				src = expandArch(src, env)
+			}
+			if !runtimePath(src) {
+				return
+			}
 			dest, directory := copyDestination(dir, c.DestPath)
 			if dest == "" {
 				return
@@ -70,8 +83,17 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 				return
 			}
 		case *instructions.RunCommand:
+			if wrapper != "" && c.PrependShell && len(c.FlagsUsed) == 0 && len(c.Files) == 0 && slices.Equal(c.CmdLine, []string{"chmod 755 " + wrapper}) {
+				continue
+			}
 			if rt.Base == "scratch" || !rt.inventoryStep(c, dir) {
 				return
+			}
+		case *instructions.VolumeCommand:
+			for _, volume := range c.Volumes {
+				if !runtimePath(volume) || !runtimePath(entry) || conflictingPaths(volume, entry) || (wrapper != "" && conflictingPaths(volume, wrapper)) {
+					return
+				}
 			}
 		case *instructions.EnvCommand:
 			for _, kv := range c.Env {
@@ -93,9 +115,14 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 	}
 	stage := stages[builder]
 	rt.Builder, rt.BuilderStage = stage.BaseName, builder
-	goEntry, ok := rt.inventoryBuild(lex, globals, stage, source, version)
-	if !ok || (h.GoEntry != "" && h.GoEntry != goEntry) {
-		return
+	driver := rt.conditionalDriver(lex, globals, stage, source)
+	var goEntry string
+	if driver == nil {
+		var ok bool
+		goEntry, ok = rt.inventoryBuild(lex, globals, stage, source, version)
+		if !ok || wrapper != "" || (h.GoEntry != "" && h.GoEntry != goEntry) {
+			return
+		}
 	}
 	for i, copy := range extra {
 		if !runtimePath(copy.Path) || conflictingPaths(rt.Binary, copy.Path) {
@@ -107,6 +134,9 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 			}
 		}
 		switch {
+		case copy.Path == wrapper && strings.HasPrefix(copy.Source, rt.WorkDir+"/") && strings.HasSuffix(copy.Source, ".sh"):
+			rt.Files = append(rt.Files, ScriptCopy{Source: strings.TrimPrefix(copy.Source, rt.WorkDir+"/"), Path: copy.Path})
+			wrapper = ""
 		case copy.Source == rt.WorkDir && rt.Context && rt.CopyContext == "" && strings.HasPrefix(source, rt.WorkDir+"/"):
 			rt.CopyContext = copy.Path
 			rt.CopyBinary = path.Join(copy.Path, strings.TrimPrefix(source, rt.WorkDir+"/"))
@@ -118,8 +148,15 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 			return
 		}
 	}
+	if wrapper != "" {
+		return
+	}
 	if rt.Context && alpineGo.MatchString(stage.BaseName) {
 		rt.Context = installsGit(stage.Commands[:rt.BuilderCommand])
+	}
+	if driver != nil {
+		h.GoDriver = driver
+		return
 	}
 	h.Runtime, h.GoEntry = rt, goEntry
 }

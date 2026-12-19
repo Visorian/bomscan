@@ -82,6 +82,16 @@ func process(operation, name string, data []byte) ([]byte, error) {
 			return nil, err
 		}
 		return json.Marshal(hints)
+	case "recipe-files":
+		var files map[string]string
+		if err := json.Unmarshal([]byte(name), &files); err != nil {
+			return nil, err
+		}
+		hints, err := recipe.InspectSourceFiles(bytes.NewReader(data), files)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(hints)
 	case "executable":
 		// The cataloger reads a tar stream. The Go artifact itself stays a
 		// standalone Linux executable, without a synthetic container config.
