@@ -1,0 +1,119 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { makeGoBuild } from '../pilot/go-make.ts'
+
+const direct = 'CGO_ENABLED=0 go build -trimpath -o $@ ./cmd/serve'
+const delegated = `export OTHER_TOOL=enabled
+ARCH?=amd64
+OS ?= linux
+BIN ?= default
+DIR ?= out
+serve:
+\tDIR=. BIN=$@ $(MAKE) binary
+.PHONY: binary
+binary: $(SOURCES)
+\t@mkdir -p $(DIR)
+\tGOARCH=$(ARCH) GOOS=$(OS) CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags "$(FLAGS)" -o "$(DIR)/$(BIN)" example.org/app/cmd/serve
+`
+
+test('resolves direct and delegated Make targets without evaluating linker variables', () => {
+  assert.deepEqual(makeGoBuild(`serve:\n\t@${direct}\n`, 'serve'), [
+    'build',
+    '-trimpath',
+    '-o',
+    'serve',
+    './cmd/serve',
+  ])
+  assert.deepEqual(makeGoBuild(delegated, 'serve'), [
+    'build',
+    '-mod=readonly',
+    '-trimpath',
+    '-o',
+    './serve',
+    'example.org/app/cmd/serve',
+  ])
+})
+
+test('declines ambiguous recipes and unsupported command expansion', () => {
+  for (const source of [
+    `${delegated}serve:\n\t$(MAKE) other\n`,
+    `${delegated}binary other:\n\techo duplicate\n`,
+    `ifdef ENABLE\n${delegated}endif\n`,
+    `${delegated}ifdef ENABLE\n\trm serve\nendif\n`,
+    `include local.mk\n${delegated}`,
+    `${delegated}ARCH := arm64\n`,
+    delegated.replace('$(MAKE) binary', '$(MAKE) serve'),
+    delegated.replace('DIR=.', 'DIR=../escape'),
+    delegated.replace('BIN=$@', 'BIN=wrong-command'),
+    delegated.replace('BIN=$@', 'BIN=$(shell whoami)'),
+    delegated.replace('$(FLAGS)', '`whoami`'),
+    delegated.replace('amd64', 'arm64'),
+    delegated.replace('$(DIR)/$(BIN)', '$(UNKNOWN)/tool'),
+    delegated.replace('@mkdir', 'echo unsafe\n\t@mkdir'),
+    delegated.replace('-trimpath', '-race'),
+    delegated.replace('CGO_ENABLED=0', 'CGO_ENABLED=1'),
+    delegated.replace('CGO_ENABLED=0', ''),
+    delegated.replace(' -o ', ' -o extra -o '),
+    delegated.replace('example.org/app/cmd/serve', './cmd/...'),
+    delegated.replace('example.org/app/cmd/serve', './cmd/a ./cmd/b'),
+    `${delegated.trimEnd()} && echo unexpected`,
+    `${delegated.trimEnd()}\n\t${direct}`,
+  ]) {
+    assert.equal(makeGoBuild(source, 'serve'), undefined, source)
+  }
+})
+
+const tagged = `export CGO_ENABLED=0
+MAIN := .
+TAGS := no_template,fast_path
+BIN := $(if $(filter $(shell go env GOOS), windows), out/tool.exe, out/tool)
+REV := $(shell git rev-parse HEAD)
+
+clear:
+\t@echo Output: \${BIN}
+\trm -rf out/ cover.out
+compile: clear
+\t@echo Revision: $(REV)
+\tgo build -tags='\${TAGS}' -trimpath -ldflags '-s -w -X "main.version=\${REV}"' -o \${BIN} \${MAIN}
+`
+
+test('selects literal tags and the Linux output copied from the build stage', () => {
+  const expected = ['build', '-tags=no_template,fast_path', '-trimpath', '-o', 'out/tool', '.']
+  assert.deepEqual(makeGoBuild(tagged, 'compile', 'out/tool', new Map()), expected)
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/other', new Map()), undefined)
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/tool'), undefined)
+  const files = new Map([['out/main.go', new Uint8Array()]])
+  assert.equal(makeGoBuild(tagged, 'compile', 'out/tool', files), undefined)
+})
+
+test('declines dynamic selection, unknown prerequisites and incompatible environments', () => {
+  for (const source of [
+    `export GOFLAGS=-race\n${tagged}`,
+    tagged.replace('export CGO_ENABLED=0', 'ifdef FEATURE\nexport CGO_ENABLED=0\nendif'),
+    tagged.replace('shell go env GOOS', 'shell uname'),
+    tagged.replace('no_template,fast_path', '$(shell whoami)'),
+    tagged.replace('no_template,fast_path', 'flag,-run'),
+    tagged.replace('-trimpath', '-trimpath -tags=other'),
+    tagged.replace('export CGO_ENABLED=0', 'CGO_ENABLED=0'),
+    tagged.replace('export CGO_ENABLED=0', 'export CGO_ENABLED=1'),
+    tagged.replace('rm -rf out/ cover.out', 'go generate ./...'),
+    tagged.replace('rm -rf out/ cover.out', 'rm -rf ../src/'),
+    tagged.replace('compile: clear', 'compile: generate'),
+    tagged.replace('@echo Revision: $(REV)', '@echo Revision: $(shell arbitrary)'),
+  ]) {
+    assert.equal(makeGoBuild(source, 'compile', 'out/tool', new Map()), undefined, source)
+  }
+})
+
+test('keeps literal tags without trimpath only when no linker expression is dropped', () => {
+  const cmd = 'build:\n\tCGO_ENABLED=0 go build -tags=enterprise -o dist/app .\n'
+  assert.deepEqual(makeGoBuild(cmd, 'build', 'dist/app'), [
+    'build',
+    '-tags=enterprise',
+    '-o',
+    'dist/app',
+    '.',
+  ])
+  assert.equal(makeGoBuild(delegated.replace('-trimpath ', ''), 'serve'), undefined)
+})

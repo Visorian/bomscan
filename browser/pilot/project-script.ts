@@ -1,0 +1,449 @@
+import { createKernel, MemoryFs } from 'unkernel/web'
+import type { KernelHandle } from 'unkernel/web'
+
+import { fields, optional, parse } from '../../shared/json.ts'
+import { buildFiles, preload } from './build-files.ts'
+import { download } from './inputs.ts'
+import { packageAt } from './javascript-npm.ts'
+import { stageFonts } from './next-fonts.ts'
+import { npmInstall } from './npm-install.ts'
+import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
+import type { ScriptSettings } from './target.ts'
+
+const bun = {
+  url: 'https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.2.tgz',
+  sha512:
+    '+Sm6y+lSiSFBOtXmnekp5Q6n1tUKlyv71FCPWBc61Cgb14T5eBs8SN/nh4MUCOKzONkI3O+as3MGUgikS4aCBQ==',
+}
+type Files = ReadonlyMap<string, Uint8Array>
+type Log = (message: string) => void
+const project = '/tmp/project'
+const MiB = 1024 ** 2
+const archiveMiB = 512
+
+export function hasProjectBuild(files: Files, name = 'build'): boolean {
+  const pkg = packageAt(files, 'package.json')
+  const script = optional(pkg.get('scripts'), fields)?.get(name)
+  if (typeof script !== 'string' || !script.trim()) {
+    return false
+  }
+  const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
+  return (
+    files.has('package-lock.json') ||
+    pnpmVersion(files) !== undefined ||
+    (!pkg.has('workspaces') &&
+      sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
+  )
+}
+
+export async function archives(files: Files, log: Log, signal?: AbortSignal): Promise<MemoryFs> {
+  const install = files.has('package-lock.json') ? npmInstall(files) : []
+  if (install.length > 0) {
+    log(`Reading ${String(install.length)} locked packages for the build guest`)
+  }
+  const inputs = new MemoryFs()
+  const queue = install.entries()
+  let count = 0
+  let size = 0
+  async function fetchPackage() {
+    for (const [index, { pin }] of queue) {
+      // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry downloads.
+      const bytes = await download(pin, undefined, signal)
+      size += bytes.length
+      if (size > 192 * MiB) {
+        throw new Error('Locked package downloads exceed 192 MiB.')
+      }
+      inputs.writeFile(String(index), bytes)
+      count++
+      if (count % 25 === 0 || count === install.length) {
+        log(`Verified ${String(count)} / ${String(install.length)} packages`)
+      }
+    }
+  }
+  async function tools() {
+    const response = await fetch('./runtime-libs.tar.gz', { signal: signal ?? null })
+    if (!response.ok) {
+      throw new Error('Could not load the guest runtime libraries.')
+    }
+    inputs.writeFile('libs', new Uint8Array(await response.arrayBuffer()))
+    inputs.writeFile('bun', await download(bun, undefined, signal))
+  }
+  await Promise.all([
+    tools(),
+    ...Array.from({ length: Math.min(install.length, 10) }, fetchPackage),
+  ])
+  inputs.writeFile(
+    'packages',
+    install.map(({ path }, index) => `${String(index)} ${path}\n`).join(''),
+  )
+  inputs.writeFile(
+    'bins',
+    install.flatMap(({ bins }) => bins.map(({ path, target }) => `${path} ${target}\n`)).join(''),
+  )
+  return inputs
+}
+
+// No project content is interpolated into this script. Package installs never
+// run lifecycle hooks. Only the isolated guest executes the project's build.
+export const setup = `
+tar -xzf /archives/libs -C /
+tar -xzf /archives/bun -C /tmp package/bin/bun
+ln -s /tmp/package/bin/bun /bin/bun
+ln -s /tmp/package/bin/bun /bin/node
+ln -s /bin/env /usr/bin/env
+ln -s /lib/ld-musl-aarch64.so.1 /usr/bin/ldd
+cd /tmp
+mkdir -p node_modules
+while read -r index path; do
+  mkdir -p "$path"
+  tar -xzf "/archives/$index" -C "$path" --strip-components=1
+done < /archives/packages
+while read -r path target; do
+  mkdir -p "\${path%/*}"
+  ln -s "$target" "$path"
+  chmod +x "$path"
+done < /archives/bins
+`
+
+const UNSAFE = /[\p{Cc}\\]/u
+const PRIVATE_PATH = /(?:^|\/)(?:\.|node_modules(?:\/|$))/u
+const GO_INPUT = /(?:^|\/)(?:go\.(?:mod|sum|work)|vendor\/)|\.(?:go|syso|s|h)$/iu
+
+// Traced packages can use relative directory links. Only accept leading
+// parent steps inside the deployment tree, never a path through another link.
+function deploymentTarget(
+  path: string,
+  value: string,
+  trees: readonly string[],
+): string | undefined {
+  const root = trees.find((tree) => path.startsWith(`${tree}/`))
+  if (root === undefined || UNSAFE.test(value) || value.startsWith('/')) {
+    return undefined
+  }
+  const dir = path
+    .slice(root.length + 1)
+    .split('/')
+    .slice(0, -1)
+  let descending = false
+  for (const part of value.split('/')) {
+    if (part === '..') {
+      if (descending || dir.pop() === undefined) {
+        return undefined
+      }
+    } else if (part && part !== '.') {
+      descending = true
+      dir.push(part)
+    }
+  }
+  const target = `${root}/${dir.join('/')}`
+  return descending && !path.startsWith(`${target}/`) ? target : undefined
+}
+
+// Never follow a guest symlink. A frontend build must not rewrite Go's
+// package graph or introduce symlinks into the Go compiler inputs.
+export function generatedFiles(
+  source: MemoryFs,
+  files: Files,
+  go: boolean,
+  outputs: readonly string[] = [],
+): { files: Set<string>; links: string[]; size: number } {
+  const output = new Set<string>()
+  const candidates = new Map<string, string>()
+  const maxMiB = go ? 192 : archiveMiB
+  const maxFiles = go ? 10000 : 50000
+  // A new deployment directory may contain its own hidden files and bundled
+  // dependencies. Never widen the export for an existing workspace or Go.
+  const inputs = !go && outputs.length > 0 ? [...files.keys()] : []
+  const trees = go
+    ? []
+    : outputs.filter(
+        (root) => !files.has(root) && !inputs.some((key) => key.startsWith(`${root}/`)),
+      )
+  const dirs = ['']
+  let size = 0
+  while (dirs.length > 0) {
+    const dir = dirs.pop() ?? ''
+    for (const { name, type } of source.readdir(dir)) {
+      if (UNSAFE.test(name)) {
+        continue
+      }
+      const path = dir + name
+      if (
+        PRIVATE_PATH.test(path) &&
+        !trees.some(
+          (root) =>
+            path === root ||
+            path.startsWith(`${root}/`) ||
+            (type === 'dir' && root.startsWith(`${path}/`)),
+        )
+      ) {
+        continue
+      }
+      if (type === 'dir') {
+        dirs.push(`${path}/`)
+      } else if (type === 'symlink' && trees.length > 0) {
+        const target = deploymentTarget(path, source.readlink(path), trees)
+        if (target !== undefined) {
+          candidates.set(path, target)
+        }
+      } else if (type === 'file' && !(go && GO_INPUT.test(path))) {
+        // MemoryFs.readFile copies the contents. The guest tar command only
+        // needs paths, so read bytes here only for same-size input comparisons.
+        const length = source.getattr(path).size
+        if (length === undefined) {
+          throw new Error(`Missing file size for ${path}.`)
+        }
+        const before = files.get(path)
+        if (
+          before?.length === length &&
+          source.readFile(path).every((byte, i) => before[i] === byte)
+        ) {
+          continue
+        }
+        size += length
+        output.add(path)
+      }
+      if (size > maxMiB * MiB) {
+        throw new Error(`Build output exceeds ${String(maxMiB)} MiB.`)
+      }
+      if (output.size + candidates.size > maxFiles) {
+        throw new Error(
+          `Build output exceeds ${maxFiles.toLocaleString('en-US')} files including links.`,
+        )
+      }
+    }
+  }
+  if (output.size === 0) {
+    throw new Error('The build script did not create any exportable files.')
+  }
+  // Only actual files and their implicit parent directories exist in the
+  // archive. Links to other links or to omitted paths cannot qualify.
+  const links: string[] = []
+  if (candidates.size > 0) {
+    const targets = new Set<string>()
+    for (const path of output) {
+      let part = path
+      while (part && !targets.has(part)) {
+        targets.add(part)
+        part = part.slice(0, Math.max(0, part.lastIndexOf('/')))
+      }
+    }
+    for (const [path, target] of candidates) {
+      if (targets.has(target)) {
+        links.push(path)
+      }
+    }
+  }
+  return { files: output, links, size }
+}
+
+async function pack(vm: KernelHandle, outputs: readonly string[]) {
+  const archive = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
+    cwd: project,
+    input: outputs.map((path) => `./${path}\n`).join(''),
+    encoding: 'buffer',
+    maxBuffer: archiveMiB * MiB,
+  })
+  const { stdout } = archive
+  if (archive.exitCode !== 0 || stdout.length === 0 || !(stdout.buffer instanceof ArrayBuffer)) {
+    throw new Error('Could not package build script outputs.')
+  }
+  return new Uint8Array(stdout.buffer, stdout.byteOffset, stdout.byteLength)
+}
+
+// Parse the lock in the guest with its existing YAML implementation. Keep the
+// large workspace dependency tree on the mounted filesystem, outside tmpfs.
+export async function readPnpmLock(
+  vm: KernelHandle,
+  root: string,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const lock = await vm.exec(
+    '/bin/bun',
+    [
+      '-e',
+      'console.log(JSON.stringify(Bun.YAML.parse(await Bun.file(process.env.LOCKFILE).text())))',
+    ],
+    {
+      cwd: '/tmp',
+      env: {
+        BUN_JSC_useJIT: 'false',
+        BUN_INSTALL_AUTO: 'disable',
+        LOCKFILE: `${root}/pnpm-lock.yaml`,
+      },
+      ...(signal ? { signal } : {}),
+      maxBuffer: 16 * 1024 ** 2,
+    },
+  )
+  if (lock.exitCode !== 0) {
+    throw new Error(`Could not read the pnpm lockfile. ${lock.stderr.slice(-500)}`)
+  }
+  return parse(lock.stdout)
+}
+
+export async function installBundlePackages(
+  vm: KernelHandle,
+  source: MemoryFs,
+  root: string,
+  log: Log,
+): Promise<void> {
+  const { pnpmInstall } = await import('./pnpm-install.js')
+  await pnpmInstall(await readPnpmLock(vm, root), source, log, root)
+}
+
+async function preparePnpm(
+  vm: KernelHandle,
+  inputs: MemoryFs,
+  source: MemoryFs,
+  version: string,
+  log: Log,
+) {
+  log(`Preparing pnpm ${version} for this project`)
+  const lock = await readPnpmLock(vm, project)
+  // The separate module keeps pnpm graph handling out of every other build.
+  const { pnpmInstall } = await import('./pnpm-install.js')
+  // pnpm 11's ARM64 binary requires glibc. Its JS CLI runs on the Bun
+  // already installed as /bin/node in this musl build guest.
+  const distribution = version.startsWith('11.') ? 'cli' : 'standalone'
+  inputs.writeFile('pnpm', await pnpmTool(version, distribution))
+  const install =
+    distribution === 'cli'
+      ? 'mkdir /tmp/cli && tar -xzf /archives/pnpm -C /tmp/cli && ln -s /tmp/cli/package/bin/pnpm.mjs /bin/pnpm'
+      : 'tar -xzf /archives/pnpm -C /tmp package/pnpm && ln -s /tmp/package/pnpm /bin/pnpm'
+  const installed = await vm.exec('sh', ['-ec', install])
+  if (installed.exitCode !== 0) {
+    throw new Error(installed.stderr || 'Could not install pnpm.')
+  }
+  await pnpmInstall(lock, source, log)
+}
+
+export function stageFiles(
+  files: Files,
+  executables: ReadonlySet<string>,
+  copies: ScriptSettings['copies'],
+): { source: MemoryFs; baseline: Files } {
+  const source = new MemoryFs()
+  const baseline = new Map(files)
+  for (const [path, bytes] of files) {
+    if (path.split('/').includes('node_modules')) {
+      throw new Error('Expected source files without node_modules.')
+    }
+    source.writeFile(path, bytes.slice(), { mode: executables.has(path) ? 0o755 : 0o644 })
+  }
+  for (const { source: from, path } of copies ?? []) {
+    const bytes = files.get(from)
+    if (!bytes) {
+      throw new Error(`Expected a regular Dockerfile source file at ${from}.`)
+    }
+    const prefix = path.endsWith('/') ? path : `${path}/`
+    const directory =
+      path.endsWith('/') || [...files.keys()].some((file) => file.startsWith(prefix))
+    const dest = directory ? prefix + from.slice(from.lastIndexOf('/') + 1) : path
+    if (dest.split('/').includes('node_modules')) {
+      throw new Error('Cannot copy project files into node_modules.')
+    }
+    baseline.set(dest, bytes)
+    source.writeFile(dest, bytes.slice(), { mode: executables.has(from) ? 0o755 : 0o644 })
+  }
+  return { source, baseline }
+}
+
+export async function projectBuild(
+  files: Files,
+  executables: ReadonlySet<string>,
+  go: boolean,
+  settings: ScriptSettings,
+  log: Log,
+  approve: (url: string) => Promise<boolean>,
+): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
+  const script = settings.script ?? 'build'
+  const { source, baseline } = stageFiles(files, executables, settings.copies)
+  const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
+  if (pnpm === undefined) {
+    source.writeLink('node_modules', '/tmp/node_modules')
+  }
+  const inputs = await archives(files, log)
+  const fonts = stageFonts(inputs, baseline)
+  inputs.writeFile('build-files.mjs', preload + (fonts?.preload ?? ''))
+  const file = buildFiles(inputs, approve, log)
+  const vm = await createKernel({
+    commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
+    kernel: new URL('unkernel.wasm', location.href).href,
+    // Workspace type checking can exceed 1 GiB. Use the desktop guest limit
+    // for pnpm workspaces only. Wasm pages are committed as the guest uses them.
+    memoryMiB: pnpm !== undefined && files.has('pnpm-workspace.yaml') ? 3584 : 1024,
+    mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
+  })
+  try {
+    log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`)
+    const installed = await vm.exec('sh', ['-ec', setup])
+    if (installed.exitCode !== 0) {
+      throw new Error(installed.stderr || 'Could not install build tools.')
+    }
+    if (pnpm !== undefined) {
+      await preparePnpm(vm, inputs, source, pnpm, log)
+    }
+    log(`Running package.json ${script} in the offline guest`)
+    const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
+    const args = pnpm === undefined ? ['run', '--bun', script] : ['run', script]
+    const child = await vm.spawn(manager, args, {
+      pty: false,
+      cwd: project,
+      env: {
+        NO_COLOR: '1',
+        ...fonts?.environment,
+        ...settings.environment,
+        BUN_OPTIONS: '--preload=/archives/build-files.mjs',
+        PATH: '/tmp/node_modules/.bin:/bin:/usr/bin',
+        ...(pnpm === undefined
+          ? {}
+          : {
+              PATH: '/tmp/project/node_modules/.bin:/bin:/usr/bin',
+              PNPM_CONFIG_OFFLINE: 'true',
+              PNPM_CONFIG_PM_ON_FAIL: 'ignore',
+              PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false',
+            }),
+        BUN_JSC_useJIT: 'false',
+        BUN_DISABLE_CRASH_REPORTING: '1',
+        BUN_INSTALL_AUTO: 'disable',
+        CI: 'true',
+      },
+    })
+    await child.stdin.close()
+    // Drain both streams concurrently so large projects can report progress
+    // while still bounding the size of the build log and error message.
+    let displayed = 0
+    const read = async (stream: ReadableStream<Uint8Array>) => {
+      const decoder = new TextDecoder()
+      let tail = ''
+      for await (const chunk of stream) {
+        const text = decoder.decode(chunk, { stream: true })
+        tail = (tail + text).slice(-2000)
+        if (displayed < 100 && text.trim()) {
+          log(`Guest · ${text.trim().slice(0, 512)}`)
+          displayed++
+        }
+      }
+      return tail
+    }
+    const [stdout, stderr] = await Promise.all([read(child.stdout), read(child.stderr)])
+    const status = await child.ended
+    if (status.type !== 'exit' || status.code !== 0) {
+      throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
+    }
+    const { files: outputs, links, size } = generatedFiles(source, baseline, go, settings.outputs)
+    log(
+      `Generated ${String(outputs.size)} ${outputs.size === 1 ? 'file' : 'files'} (${(size / MiB).toFixed(1)} MiB) including ${[...outputs].slice(0, 4).join(', ')}`,
+    )
+    if (links.length > 0) {
+      log(
+        `Preserving ${String(links.length)} relative ${links.length === 1 ? 'link' : 'links'} inside generated outputs`,
+      )
+    }
+    return go
+      ? new Map([...outputs].map((path) => [path, source.readFile(path)]))
+      : await pack(vm, [...outputs, ...links])
+  } finally {
+    await vm.stop()
+  }
+}

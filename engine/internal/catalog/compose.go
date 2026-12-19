@@ -28,12 +28,13 @@ type compEntry struct {
 // LayerSummary snapshots plus optional extra CycloneDX documents (such as
 // in-memory provenance or bundled-JS evidence).
 type ComposeOptions struct {
-	SourceName        string
-	SourceType        string // "file" for filesystem builds, "container" for OCI images
-	ToolVersion       string
-	CacheVersion      string // engine identity SHA-256 scoping layer-catalog cache entries
-	FailOnUnsupported bool   // return *UnsupportedEcosystemError when unsupported artifacts survive
-	ExtraDocuments    [][]byte
+	SourceName          string
+	SourceType          string // "file" for filesystem builds, "container" for OCI images
+	ToolVersion         string
+	CacheVersion        string // engine identity SHA-256 scoping layer-catalog cache entries
+	FailOnUnsupported   bool   // return *UnsupportedEcosystemError when unsupported artifacts survive
+	SeparateNPMInstalls bool   // Syft reports a separate package for each installed npm manifest.
+	ExtraDocuments      [][]byte
 }
 
 // visibleLayers applies the same top-down overlay rules to native findings
@@ -260,6 +261,9 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 			}
 			purl := f.BuildPURL(osInfo)
 			dedupKey := purl + "\x00" + f.Type + "\x00" + f.FoundBy
+			if opts.SeparateNPMInstalls && f.FoundBy == "javascript-package-cataloger" || f.FoundBy == "pe-binary-package-cataloger" {
+				dedupKey += "\x00" + f.Path
+			}
 			if isSBOM {
 				if existing, ok := byPURL[purl]; ok {
 					for _, p := range f.ExtraProps {

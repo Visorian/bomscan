@@ -517,7 +517,10 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 				continue
 			}
 			trailingCopy := e.slice != nil && e.slice.trailingCopy[index][cmdIdx]
-			allowGoStub := e.slice != nil && e.slice.cmdAllowGoStub[index][cmdIdx]
+			var goStubID string
+			if e.slice != nil && e.slice.cmdAllowGoStub[index][cmdIdx] {
+				goStubID = shim.RunID(index, cmdIdx)
+			}
 			allowHardlinkCopy := true
 			if cc, ok := command.(*instructions.CopyCommand); ok && cc.From != "" {
 				if fromIdx, ok := e.recipe.StageIndex(cc.From); ok {
@@ -540,7 +543,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 				}
 			}
 			started := time.Now()
-			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, allowGoStub, allowHardlinkCopy)
+			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, goStubID, allowHardlinkCopy)
 			if err != nil {
 				if errors.Is(err, errWarmMiss) {
 					return stageOutput{}, errWarmMiss
@@ -1010,7 +1013,7 @@ func pathsOverlap(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy, allowGoStub, allowHardlinkCopy bool) (_ state, missed bool, err error) {
+func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
 	expand := func(value string) (string, error) { return expandWord(lex, value, e.env(s)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
@@ -1102,8 +1105,20 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		s.Config.User = c.User
-	case *instructions.HealthCheckCommand:
-		// Runtime health checks do not change the filesystem being cataloged.
+	case *instructions.HealthCheckCommand, *instructions.MaintainerCommand:
+		// Image metadata does not change the filesystem being cataloged.
+		return s, false, nil
+	case *instructions.VolumeCommand:
+		// BuildKit records runtime mounts without creating or hiding build files.
+		if s.Config.Volumes == nil {
+			s.Config.Volumes = make(map[string]struct{})
+		}
+		for _, volume := range c.Volumes {
+			if volume == "" {
+				return s, false, errors.New("VOLUME path cannot be empty")
+			}
+			s.Config.Volumes[volume] = struct{}{}
+		}
 		return s, false, nil
 	case *instructions.StopSignalCommand:
 		if err := recipe.ValidateStopSignal(c.Signal); err != nil {
@@ -1135,6 +1150,10 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		return s, false, nil
 	case *instructions.CopyCommand:
+		mode, err := recipe.CopyMode(c.Chmod)
+		if err != nil {
+			return s, false, err
+		}
 		fromStage := -1
 		var planned *rootfs.CopyPlan
 		uid, gid := 0, 0
@@ -1155,7 +1174,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		ignoreOwnership := !e.options.Strict && trailingCopy
 		if c.Chown != "" {
-			if err := recipe.ValidateUser(c.Chown); err != nil {
+			if err := recipe.ValidateCopyOwner(c.Chown, c.Link); err != nil {
 				return s, false, err
 			}
 			if ignoreOwnership {
@@ -1168,7 +1187,11 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if strings.HasSuffix(c.DestPath, "/") || c.DestPath == "." || c.DestPath == "./" {
 			dest += "/"
 		}
-		if fromStage >= 0 && allowHardlinkCopy {
+		// BuildKit's dispatchCopy merges a fresh layer for --link, ignoring
+		// prior destination symlinks. With --chmod it uses the current
+		// filesystem instead, even when --link is also present.
+		linked := c.Link && mode == nil
+		if fromStage >= 0 && allowHardlinkCopy && !linked && mode == nil {
 			srcLayers := slices.Clone(e.states[fromStage].Layers)
 			dstLayers := slices.Clone(s.Layers)
 			directUpper = func(upperDir string) error {
@@ -1197,21 +1220,25 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 					return fmt.Errorf("resolve COPY --chown %q: %w", c.Chown, err)
 				}
 			}
+			opts := rootfs.CopyOptions{UID: uid, GID: gid, Mode: mode, Link: linked}
 			if planned != nil {
-				return planned.Copy(ctx, root, dest, uid, gid)
+				return planned.Copy(ctx, root, dest, opts)
 			}
 			source, err := e.stageRoot(fromStage)
 			if err != nil {
 				return err
 			}
-			return rootfs.Copy(ctx, source, root, c.SourcePaths, dest, uid, gid, nil)
+			return rootfs.Copy(ctx, source, root, c.SourcePaths, dest, opts, nil)
+		}
+		if linked {
+			directUpper = mutate
 		}
 	case *instructions.RunCommand:
 		keyData += "\n" + runMarker
 		if !e.options.Strict && !e.options.NoShims {
 			keyData += "\n" + sbomShimMarker
-			if allowGoStub {
-				keyData += ":gostub-v2"
+			if goStubID != "" {
+				keyData += ":gostub-v3:" + goStubID
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
@@ -1229,7 +1256,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				}
 			}
 		}
-		mutate = func(root string) error { return e.run(ctx, root, s, c, allowGoStub) }
+		mutate = func(root string) error { return e.run(ctx, root, s, c, goStubID) }
 	default:
 		return s, false, fmt.Errorf("unsupported command %s", command.Name())
 	}
@@ -1447,7 +1474,7 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, allowGoStub bool) error {
+func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, goStubID string) error {
 	spec := kernel.RunSpec{
 		Root:       root,
 		WorkingDir: s.Config.WorkingDir,
@@ -1482,11 +1509,11 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 				kernel.Mount{Source: shimStateDir, Target: shim.StateMountDir, ReadOnly: false},
 			)
 			spec.Env = prependPathEnv(spec.Env, shim.MountDir)
-			if runID, idErr := newCommitID(); idErr == nil {
-				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
-			}
-			if hasGo && allowGoStub {
+			if hasGo && goStubID != "" {
+				spec.Env = setEnv(spec.Env, shim.EnvRunID, goStubID, false)
 				spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
+			} else if runID, idErr := newCommitID(); idErr == nil {
+				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
 			}
 		}
 		if !hasEnv(spec.Env, "NEXT_TELEMETRY_DISABLED") {

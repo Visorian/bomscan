@@ -1,6 +1,6 @@
 {
   "schemaVersion": "bomscan.public-comparison/v1",
-  "generatedAt": "2026-11-17T09:10:22Z",
+  "generatedAt": "2026-12-19T11:25:42Z",
   "fixture": {
     "name": "umami",
     "repository": "https://github.com/umami-software/umami",
@@ -9,9 +9,6 @@
     "dockerfile": "Dockerfile",
     "target": "runner",
     "platform": "linux/amd64",
-    "buildArgs": {
-      "NODE_IMAGE_VERSION": "22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
-    },
     "image": "ghcr.io/umami-software/umami@sha256:b64f40400d77bcadd39cf5c62a1e368c99524ca442024f96e1133355a19a5dbc",
     "provenanceMaterials": [
       "sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
@@ -32,48 +29,69 @@
     "source": "https://github.com/umami-software/umami"
   },
   "tools": {
-    "comparerGo": "go1.26.9",
-    "engineSHA256": "64a9a5d26153a9e21a3937cec4051c807205a6ae3f6e255d3b4b0659afd2a368",
+    "comparerGo": "go1.27.5",
+    "engineSHA256": "455054c3d06e0702a67c3ce8dbd4acc6ec638e4709f5b1078535353bc01fadbd",
     "kernel": "7.2.8",
-    "syftSHA256": "86272a06d67013753ac9123644aec510080cfc8c2479a16ad0cf605643a83098"
+    "syftSHA256": "abf0b768c14d3c8317b44bbdbe043e554800838d13a2f2f6c00a61b398a5b7dd"
   },
   "build": {
     "exitCode": 0,
-    "wallSeconds": 151.577818445,
-    "maxProcessRSSBytes": 3109502976,
-    "cgroupPeakBytes": 11067822080,
-    "subject": "sha256:e9e2a59a7039f414fe4b4fa45138141c5cb788468fb62455113e64625a3442e0",
-    "sbomSHA256": "d6134d1a0c510a1b6e9b99145c20eb54793a84d318d50fba3f7e483dcd3274ae",
-    "components": 433
+    "wallSeconds": 107.610146732,
+    "maxProcessRSSBytes": 3388100608,
+    "cgroupPeakBytes": 11516538880,
+    "phaseSeconds": {
+      "ARG": 0.000269619,
+      "CMD": 0.000003366,
+      "COPY": 2.9329074349999997,
+      "ENV": 0.000105045,
+      "EXPOSE": 0.000004117,
+      "FROM": 18.774830047000002,
+      "RUN": 176.220073674,
+      "USER": 0.000031619,
+      "WORKDIR": 2.5125458880000004,
+      "bundle": 0.291786663,
+      "catalog": 0.009997369,
+      "fingerprint": 0.975874539,
+      "provenance": 0.00012379
+    },
+    "subject": "sha256:8fe16c17d2a8aa982653f334f9a897227a00fe14032b2a71f73f599e48045f92",
+    "sbomSHA256": "c146fd11782f0c93f6456fa9de5b673a923c1f5a3fbd6f6a20526e57270b64d1",
+    "components": 430
   },
   "fetch": {
     "exitCode": 0,
-    "wallSeconds": 32.336576435,
-    "maxProcessRSSBytes": 677421056,
-    "cgroupPeakBytes": 2279903232,
+    "wallSeconds": 33.34978343,
+    "maxProcessRSSBytes": 81727488,
+    "cgroupPeakBytes": 491864064,
     "subject": "sha256:27775432b252a187bd1e39c2e4e5e686ca71742f5fa08943ee2d18a1850ffc59",
-    "sbomSHA256": "f0e4f40b0f1aed26ebce9715d991ce48f25af37120b00c12f4e5f39eef36ac48",
-    "components": 433
+    "sbomSHA256": "2ce21aff8ca0e4e1af90572e682166c83c90a2aca330729f736775d8b7df9ef3",
+    "components": 429
   },
   "totals": {
     "buildPackages": 430,
     "fetchPackages": 429,
-    "shared": 428,
+    "shared": 416,
     "missing": 0,
     "extra": 0,
-    "versionMismatched": 2
+    "versionMismatched": 13
   },
   "ecosystems": {
     "apk": {
       "buildPackages": 31,
       "fetchPackages": 31,
-      "shared": 31,
+      "shared": 30,
       "missing": 0,
       "extra": 0,
-      "versionMismatched": 0,
+      "versionMismatched": 1,
       "missingPackages": [],
       "extraPackages": [],
-      "versionMismatchedPackages": []
+      "versionMismatchedPackages": [
+        {
+          "package": "alpine/zstd-libs",
+          "build": ["1.6.0-r1"],
+          "fetch": ["1.5.7-r2"]
+        }
+      ]
     },
     "generic": {
       "buildPackages": 1,
@@ -100,21 +118,71 @@
     "npm": {
       "buildPackages": 397,
       "fetchPackages": 396,
-      "shared": 395,
+      "shared": 384,
       "missing": 0,
       "extra": 0,
-      "versionMismatched": 2,
+      "versionMismatched": 12,
       "missingPackages": [],
       "extraPackages": [],
       "versionMismatchedPackages": [
+        {
+          "package": "@types/lodash",
+          "build": ["4.17.28"],
+          "fetch": ["4.17.27"]
+        },
+        {
+          "package": "@types/node",
+          "build": ["26.6.12"],
+          "fetch": ["26.6.6"]
+        },
+        {
+          "package": "@types/react",
+          "build": ["19.3.4"],
+          "fetch": ["19.3.0"]
+        },
+        {
+          "package": "cross-spawn",
+          "build": ["", "6.0.10", "7.1.2"],
+          "fetch": ["", "6.0.6", "7.0.6"]
+        },
+        {
+          "package": "csstype",
+          "build": ["3.2.4"],
+          "fetch": ["3.2.3"]
+        },
+        {
+          "package": "exsolve",
+          "build": ["1.3.1"],
+          "fetch": ["1.2.0"]
+        },
+        {
+          "package": "giget",
+          "build": ["3.3.2"],
+          "fetch": ["3.3.1"]
+        },
         {
           "package": "graceful-fs",
           "build": ["4.2.11", "4.2.12"],
           "fetch": ["4.2.11"]
         },
         {
+          "package": "is-core-module",
+          "build": ["2.19.0"],
+          "fetch": ["2.18.0"]
+        },
+        {
+          "package": "is-data-view",
+          "build": ["1.0.3"],
+          "fetch": ["1.0.2"]
+        },
+        {
+          "package": "object-inspect",
+          "build": ["1.14.0"],
+          "fetch": ["1.13.4"]
+        },
+        {
           "package": "sql-escaper",
-          "build": ["1.7.0"],
+          "build": ["1.10.5"],
           "fetch": ["1.5.2"]
         }
       ]

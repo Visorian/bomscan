@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0e1016" />
+    <title>Build and scan · bomscan</title>
+    <link rel="icon" href="favicon.svg" />
+    <link rel="stylesheet" href="pilot.css" />
+    <script type="module" src="main.js"></script>
+  </head>
+  <body>
+    <header>
+      <strong><img src="favicon.svg" width="32" height="32" alt="" />bomscan</strong>
+      <span>Browser pilot</span>
+    </header>
+    <main>
+      <h1>Build and scan</h1>
+      <p>
+        Compile a public Go, TypeScript or JavaScript project in this tab. Download the generated
+        files and their CycloneDX inventory. For supported Go Dockerfiles you can also download the
+        runtime filesystem and its inventory.
+      </p>
+      <form>
+        <label for="repository">GitHub repository</label>
+        <div class="source">
+          <input
+            id="repository"
+            name="repository"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="https://github.com/owner/repo"
+          />
+          <button type="submit">Build and scan</button>
+        </div>
+        <label class="mode"
+          >Build mode
+          <select name="scripts">
+            <option value="auto">Automatic · 10 min limit</option>
+            <option value="run">Run project scripts · no time limit</option>
+            <option value="skip">Skip project scripts · 10 min limit</option>
+          </select>
+        </label>
+        <p class="hint">
+          Automatic prioritizes the runtime SBOM. It can skip compilation when Go build information
+          or a separate pnpm install is available. Check the coverage below each result. Running the
+          project's own scripts can take over an hour.
+        </p>
+        <details>
+          <summary>Build options</summary>
+          <div class="options">
+            <label
+              >Branch, tag or commit<input
+                name="ref"
+                placeholder="Default branch"
+                spellcheck="false"
+            /></label>
+            <label
+              >Project directory<input
+                name="directory"
+                placeholder="Repository root"
+                spellcheck="false"
+            /></label>
+            <label
+              >Entry point<input name="entry" placeholder="Detect automatically" spellcheck="false"
+            /></label>
+          </div>
+          <p>
+            Use a Go package directory such as <code>cmd/server</code> or comma-separated script
+            paths such as <code>src/index.ts, src/cli.ts</code>. Paths start in the project
+            directory. Skip scripts to build detected entries without installing project tools.
+          </p>
+        </details>
+      </form>
+      <section class="log" aria-labelledby="status">
+        <div>
+          <h2 id="status" role="status">Ready to build</h2>
+          <time></time>
+        </div>
+        <pre tabindex="0" aria-label="Build output">
+Enter a GitHub URL or owner/repository. The first build may take several minutes.</pre>
+      </section>
+      <footer hidden></footer>
+      <details>
+        <summary>What does this pilot cover?</summary>
+        <p>
+          Use desktop Chrome with several GB of available memory. This tab reads the selected
+          revision from GitHub. It checks files against their Git IDs and fetches dependencies from
+          the Go module mirror, public Git hosts or npm.
+        </p>
+        <p>
+          The offline guest runs project scripts with Bun. For pnpm workspaces it fetches the
+          declared pnpm version on demand. If a script requests a public file, this tab asks you
+          before downloading each new URL. Set an entry point to skip scripts. Go builds target
+          Linux amd64 with cgo disabled. A buildinfo ELF contains dependency metadata and cannot run
+          on its own. JavaScript and TypeScript builds return a tar of generated files. The archive
+          includes hidden paths and bundled dependencies only in new outputs the final Dockerfile
+          stage copies from the build. It preserves relative links within those outputs.
+        </p>
+        <p>
+          For supported Node Alpine runners, Automatic scans installed package manifests and
+          reconstructed runtime files. This partial scan excludes the full application build. For
+          other Next.js projects it bundles routes and scans the lockfile separately.
+        </p>
+        <p>
+          For a single Go executable, the pilot can assemble a runtime from scratch or from
+          supported Docker Official Images published in Git. It handles simple Alpine upgrades,
+          package installs and links. It skips APK install scripts and arbitrary shell commands. The
+          filesystem archive omits image configuration.
+        </p>
+        <p>
+          For supported static Distroless bases, the tab uses Google Artifact Registry metadata to
+          find the build sources. It verifies the Debian archives, reconstructs the runtime files
+          and scans them with the executable. It discards the temporary filesystem after the scan.
+          Downloads last until the next build or until you close this tab.
+        </p>
+        <a href="licenses/NOTICE.md">Software notices</a>
+      </details>
+    </main>
+    <dialog aria-labelledby="file-title" aria-describedby="file-detail file-url">
+      <h2 id="file-title">Download this build file?</h2>
+      <p id="file-detail">
+        A project script requested this URL. Check the full address before sharing it with the
+        server. This tab sends no cookies or credentials. Approval lasts for this build only.
+      </p>
+      <code id="file-url" dir="ltr" tabindex="0"></code>
+      <form method="dialog">
+        <button value="deny" autofocus>Deny</button>
+        <button value="allow">Download file</button>
+      </form>
+    </dialog>
+  </body>
+</html>

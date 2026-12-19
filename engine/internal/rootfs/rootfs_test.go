@@ -176,7 +176,7 @@ func TestCopyDirectoryContentsAndIgnoreReinclusion(t *testing.T) {
 		return plan.Digest
 	}
 	before := hashInputs()
-	if err := Copy(ctx, source, dest, []string{"src"}, "/app/", os.Getuid(), os.Getgid(), matcher); err != nil {
+	if err := Copy(ctx, source, dest, []string{"src"}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"app/package.json", "app/ignored/keep"} {
@@ -216,7 +216,7 @@ func TestCopyPreservesHardlinksAndRejectsTraversal(t *testing.T) {
 	if err := os.Link(filepath.Join(source, "first"), filepath.Join(source, "second")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Copy(context.Background(), source, dest, []string{"*"}, "/bin/", -1, -1, nil); err != nil {
+	if err := Copy(context.Background(), source, dest, []string{"*"}, "/bin/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	a, err := os.Stat(filepath.Join(dest, "bin/first"))
@@ -230,7 +230,7 @@ func TestCopyPreservesHardlinksAndRejectsTraversal(t *testing.T) {
 	if !os.SameFile(a, b) || a.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
 		t.Fatal("copy lost hardlink identity or file ownership")
 	}
-	err = Copy(context.Background(), source, dest, []string{"../outside"}, "/bad", -1, -1, nil)
+	err = Copy(context.Background(), source, dest, []string{"../outside"}, "/bad", CopyOptions{UID: -1, GID: -1}, nil)
 	if err == nil || !strings.Contains(err.Error(), "traverses") {
 		t.Fatalf("traversal was not rejected: %v", err)
 	}
@@ -281,14 +281,14 @@ func TestCopyFollowsSourceSymlinks(t *testing.T) {
 		{[]string{"foo"}, "/"}, {[]string{"sub/l*"}, "/alllinks/"},
 		{[]string{"opt/link"}, "/dst"}, {[]string{"/opt/flink"}, "/dstfile"}, {[]string{"opt/escape"}, "/escaped"},
 	} {
-		if err := Copy(ctx, source, dest, c.sources, c.destination, -1, -1, nil); err != nil {
+		if err := Copy(ctx, source, dest, c.sources, c.destination, CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 			t.Fatal(err)
 		}
 		plan, err := inputs.Plan(ctx, c.sources)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := plan.Copy(ctx, filepath.Join(dest, "context"), c.destination, -1, -1); err != nil {
+		if err := plan.Copy(ctx, filepath.Join(dest, "context"), c.destination, CopyOptions{UID: -1, GID: -1}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -337,7 +337,7 @@ func TestCopyFromLayersSharedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := []string{"/deps"}
-	if err := Copy(t.Context(), top, want, sources, "/app/out", -1, -1, nil); err != nil {
+	if err := Copy(t.Context(), top, want, sources, "/app/out", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := CopyFromLayers(t.Context(), []string{top, base}, []string{base}, upper, sources, "/app/out", -1, -1, false); err != nil {
@@ -474,5 +474,46 @@ func TestDirExistsInLayersRespectsOpaqueAndSymlinks(t *testing.T) {
 	}
 	if DirExistsInLayers([]string{l2}, "/link/x") {
 		t.Fatal("DirExistsInLayers traversed symlink into host filesystem")
+	}
+}
+
+func TestCopyModePreservesLinksAndExistingDirectories(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	if err := os.Mkdir(filepath.Join(src, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "sub/tool"), []byte("tool"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/keep", filepath.Join(src, "symlink")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "keep"), []byte("keep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dst, "existing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/existing", filepath.Join(dst, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	mode := os.FileMode(0751) | os.ModeSetgid
+	opts := CopyOptions{UID: -1, GID: -1, Mode: &mode}
+	if err := Copy(t.Context(), src, dst, []string{"."}, "/bin/new/", opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]os.FileMode{
+		"existing": 0700, "existing/new": 0751, "existing/new/sub": mode, "existing/new/sub/tool": mode, "keep": 0600,
+	} {
+		info, err := os.Stat(filepath.Join(dst, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode() &^ os.ModeType; got != want {
+			t.Errorf("%s mode = %s, want %s", name, got, want)
+		}
+	}
+	if target, err := os.Readlink(filepath.Join(dst, "existing/new/symlink")); err != nil || target != "/keep" {
+		t.Fatalf("copied symlink = %q, %v", target, err)
 	}
 }
