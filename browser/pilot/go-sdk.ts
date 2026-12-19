@@ -6,7 +6,7 @@ const goImage =
 const pin = /^go(?=1\.)/u
 const release = /^1\.\d+(?:\.\d+)?$/u
 const imageVersion = /^ENV GOLANG_VERSION=(1\.\d+\.\d+)$/mu
-const majorModule = /^module\s+"?[^"\s]+\/(v[2-9]\d*|v1\d+)"?\s*$/mu
+const majorModule = /^\s*module\s+["`]?[^`"\s]+\/(v[2-9]\d*|v1\d+)["`]?\s*(?:\/\/.*)?$/mu
 const nonDigits = /\D/gu
 
 // For an untagged shallow checkout Go uses the main module's major.

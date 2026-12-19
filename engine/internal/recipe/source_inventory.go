@@ -159,9 +159,9 @@ func (h *SourceHints) inventoryRuntime(lex *shell.Lex, globals []instructions.Ar
 		h.GoDriver = driver
 		return
 	}
-	// At the module root, go build names the binary after the import
-	// path. A different name from WORKDIR requires the filtered go.mod.
-	if rt.ImplicitOutput && goEntry == "." && path.Base(source) != path.Base(rt.WorkDir) {
+	// At the module root, go build derives the binary name from the
+	// module path even when the COPY source happens to match WORKDIR.
+	if rt.ImplicitOutput && goEntry == "." {
 		h.ModuleOutput, h.moduleRuntime = path.Base(source), rt
 		return
 	}

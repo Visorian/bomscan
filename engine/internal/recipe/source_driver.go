@@ -89,6 +89,30 @@ func (rt *SourceRuntime) conditionalDriver(lex *shell.Lex, globals []instruction
 // Go drops semantic major suffixes from the default command name.
 var majorSuffix = regexp.MustCompile(`/v(?:[2-9]|[1-9][0-9]+)$`)
 
+// Read the module directive before asking Go to resolve the actual packages.
+func modulePath(text string) string {
+	for line := range strings.SplitSeq(text, "\n") {
+		line, _, _ = strings.Cut(line, "//")
+		parts := strings.Fields(line)
+		if len(parts) != 2 || parts[0] != "module" {
+			continue
+		}
+		name := parts[1]
+		if name[0] == '"' || name[0] == '`' {
+			var err error
+			name, err = strconv.Unquote(name)
+			if err != nil {
+				return ""
+			}
+		}
+		if sourcePath.MatchString(name) && fs.ValidPath(name) {
+			return name
+		}
+		return ""
+	}
+	return ""
+}
+
 // InspectSourceFiles resolves implicit Go outputs and conditional build
 // drivers using only files present in the filtered Docker build context.
 func InspectSourceFiles(input io.Reader, version string, files map[string]string) (*SourceHints, error) {
@@ -96,13 +120,12 @@ func InspectSourceFiles(input io.Reader, version string, files map[string]string
 	if err != nil || (h.GoDriver == nil && h.moduleRuntime == nil) {
 		return h, err
 	}
-	first, _, _ := strings.Cut(strings.TrimSpace(files["go.mod"]), "\n")
-	mod := strings.Fields(first)
-	if len(mod) != 2 || mod[0] != "module" || !sourcePath.MatchString(mod[1]) || !fs.ValidPath(mod[1]) {
+	mod := modulePath(files["go.mod"])
+	if mod == "" {
 		return h, nil
 	}
 	if h.moduleRuntime != nil {
-		if path.Base(majorSuffix.ReplaceAllString(mod[1], "")) == h.ModuleOutput {
+		if path.Base(majorSuffix.ReplaceAllString(mod, "")) == h.ModuleOutput {
 			h.GoEntry, h.Runtime = ".", h.moduleRuntime
 		}
 		return h, nil
@@ -119,7 +142,7 @@ func InspectSourceFiles(input io.Reader, version string, files map[string]string
 	if err != nil || file.Name.Name != "main" {
 		return h, nil
 	}
-	entry, field := driverPackage(file, d.target, mod[1])
+	entry, field := driverPackage(file, d.target, mod)
 	if entry == "" {
 		return h, nil
 	}
