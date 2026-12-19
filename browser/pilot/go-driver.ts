@@ -2,6 +2,7 @@ import { fields, parse, string } from '../../shared/json.ts'
 import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
 import { readOrigin } from './go-origin.ts'
+import type { GoBuildSettings } from './go-sdk.ts'
 import { runTool } from './go-tool.ts'
 import { mainPackage } from './target.ts'
 
@@ -10,8 +11,8 @@ declare const fs: unknown
 declare const path: unknown
 declare const process: { cwd: () => string }
 
-async function sdk(files: Map<string, Uint8Array>) {
-  const response = await fetch('./std.json.gz')
+async function sdk(files: Map<string, Uint8Array>, directory: string) {
+  const response = await fetch(`${directory}std.json.gz`)
   if (!response.ok || !response.body) {
     throw new Error('Cannot read the Go standard library.')
   }
@@ -30,16 +31,20 @@ export async function goTrace(
   entry: string,
   requireSingle: boolean,
   log: (message: string) => void,
+  { directory, revision }: GoBuildSettings,
 ): Promise<string> {
   log('Loading Go and the standard library')
-  const [module] = await Promise.all([WebAssembly.compileStreaming(fetch('./go.wasm')), sdk(files)])
+  const [module] = await Promise.all([
+    WebAssembly.compileStreaming(fetch(`${directory}go.wasm`)),
+    sdk(files, directory),
+  ])
   const disk = new Map<string, FileData>()
   for (const [name, data] of files) {
     disk.set(name, file(data))
   }
   // cmd/go stats the tools before printing commands. Workers load the actual
   // Wasm modules later, after the dependency graph has been resolved.
-  for (const tool of ['asm', 'compile', 'link', 'pack']) {
+  for (const tool of ['asm', 'compile', 'link', 'pack', 'buildid']) {
     disk.set(`/g/pkg/tool/js_wasm/${tool}`, file(new Uint8Array()))
   }
   const decoder = new TextDecoder()
@@ -64,6 +69,14 @@ export async function goTrace(
   })
   const vendor = files.has('/s/vendor/modules.txt')
   const env = {
+    ...(revision
+      ? {
+          BOMSCAN_GIT_REVISION: revision.sha,
+          BOMSCAN_GIT_TIME: revision.time,
+          BOMSCAN_GIT_TAG: revision.tag,
+          BOMSCAN_GIT_MODIFIED: String(revision.modified),
+        }
+      : {}),
     HOME: '/home',
     GOMODCACHE: '/modules',
     GOCACHE: '/cache',

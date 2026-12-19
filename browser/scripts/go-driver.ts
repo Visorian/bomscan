@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
 import { originOverlay } from './go-origin.ts'
+import { vcsOverlay } from './go-vcs.ts'
 
 // A single cmd/go instance exclusively owns the in-memory filesystem and cache.
 // js/wasm has neither file locks nor subprocesses to query "compile -V=full".
@@ -42,6 +42,7 @@ function buildCommand(out: string, root: string) {
       JSON.stringify({
         Replace: {
           ...originOverlay(temp, base),
+          ...vcsOverlay(temp, base),
           [source]: buildIDFile,
           [join(base, 'lockedfile/internal/filelock/filelock_other.go')]: lockFile,
         },
@@ -66,6 +67,7 @@ function buildCommand(out: string, root: string) {
           GOOS: 'js',
           GOARCH: 'wasm',
           CGO_ENABLED: '0',
+          GOROOT: root,
           GOTOOLCHAIN: 'local',
           // Downloaded Go SDKs live under the default module cache, where go
           // rejects overlays. This stdlib-only build needs no cached modules.
@@ -79,7 +81,7 @@ function buildCommand(out: string, root: string) {
 }
 
 /** Package the SDK, independent of any repository a user will later choose. */
-export async function prepareDriver(out: string, root: string): Promise<void> {
+export function prepareDriver(out: string, root: string): void {
   buildCommand(out, root)
   const files = new Map<string, string>()
   function collect(dir: string) {
@@ -98,5 +100,5 @@ export async function prepareDriver(out: string, root: string): Promise<void> {
   collect('src')
   collect('pkg/include')
   files.set('/g/go.env', readFileSync(join(root, 'go.env')).toString('base64'))
-  await writeFile(join(out, 'std.json.gz'), gzipSync(JSON.stringify(Object.fromEntries(files))))
+  writeFileSync(join(out, 'std.json.gz'), gzipSync(JSON.stringify(Object.fromEntries(files))))
 }

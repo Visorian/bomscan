@@ -16,10 +16,10 @@ export interface Work {
 type Bytes = Uint8Array<ArrayBuffer>
 
 // Compile the tools once per build. All workers share the resulting Wasm modules.
-async function tools() {
+async function tools(directory: string) {
   const modules = await Promise.all(
     ['compile', 'asm', 'pack', 'link'].map(async (name) => {
-      const response = await fetch(`./${name}.wasm`)
+      const response = await fetch(`${directory}${name}.wasm`)
       if (!response.ok) {
         throw new Error(`Could not load Go's ${name} tool.`)
       }
@@ -72,6 +72,8 @@ export async function compileGo(
   jobs: Job[],
   files: Map<string, Uint8Array>,
   log: (message: string) => void,
+  directory = './',
+  minor = 27,
 ): Promise<Bytes> {
   const pending = jobs.slice()
   const link = pending.at(-1)
@@ -88,7 +90,7 @@ export async function compileGo(
   }
 
   log('Loading the Go compiler, assembler and linker')
-  const modules = await tools()
+  const modules = await tools(directory)
   const limit = Math.min(8, navigator.hardwareConcurrency || 1, jobs.length)
   const outputs = new Map<string, Bytes>()
   const pool: Worker[] = []
@@ -118,7 +120,9 @@ export async function compileGo(
   }
   try {
     for (let i = 0; i < limit; i++) {
-      pool.push(new Worker('./go-worker.js'))
+      pool.push(
+        new Worker(`./go-worker.js?sdk=${encodeURIComponent(directory)}&minor=${String(minor)}`),
+      )
     }
     while (pending.length > 0 || active.size > 0) {
       for (const worker of pool) {

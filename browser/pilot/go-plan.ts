@@ -11,12 +11,12 @@ const decoder = new TextDecoder()
 const INCLUDE = /^\s*#\s*include\s+"(?<name>[^"]+)"/gmu
 const HEADER_COPY =
   /^cp (\/(?:g|modules|s)\/.+\.h) (\/w\/b\d+\/[^/]+_(?:GOOS_GOARCH|GOOS|GOARCH)\.h)$/u
-const TOOL = /^(?:GOROOT='' )?\/g\/pkg\/tool\/\w+\/(?<cmd>(?:asm|compile|link) .+)$/u
+const TOOL = /^(?:GOROOT='' )?\/g\/pkg\/tool\/\w+\/(?<cmd>(?:asm|compile|link|pack) .+)$/u
 const WORD = /"(?:[^"\\]|\\.)*"|[^\s"]+/gu
 const SOURCE = /^(?:\.{0,2}\/).+\.(?:s|go|syso)$/u
 const INTERNAL = ' # internal'
 const SKIP = /^(?:$|#|go: downloading |mkdir -p |mv |rm -rf )/u
-const BUILD_ID = 'go tool buildid -w '
+const BUILD_ID = /^(?:go tool |\/g\/pkg\/tool\/\w+\/)buildid -w /u
 
 function contents(path: string, inputs: Inputs): string {
   const bytes = inputs.get(path)
@@ -115,12 +115,12 @@ export function jobsFor(trace: string, inputs: Inputs): Job[] {
         throw new Error(`Unsupported Go dry-run command ${line}`)
       }
       inject[string(copy[2])] = contents(string(copy[1]), inputs)
-    } else if (line.startsWith(BUILD_ID)) {
+    } else if (BUILD_ID.test(line)) {
       // The dry run identifies each completed archive and the final executable here.
       if (!pkg) {
         throw new Error(`Missing package for ${line}`)
       }
-      jobs.push({ id: line.slice(BUILD_ID.length), pkg, args, inject, files: [...files] })
+      jobs.push({ id: line.replace(BUILD_ID, ''), pkg, args, inject, files: [...files] })
       files.clear()
       inject = {}
       args = []

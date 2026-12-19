@@ -189,3 +189,32 @@ export async function checkout(
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
   return { files, executables, name, sha }
 }
+
+const releaseTag = /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/u
+
+/** A branch named like a release is not sufficient evidence for a module version. */
+export async function verifiedRelease(
+  request: BuildRequest,
+  sha: string,
+): Promise<{ time: string; tag: string } | null> {
+  const [repo] = publicRepositoryNames([request.repository])
+  const tag = request.ref
+  if (
+    repo === undefined ||
+    !releaseTag.test(tag) ||
+    (request.directory && request.directory !== '.')
+  ) {
+    return null
+  }
+  const api = `https://api.github.com/repos/${repo}`
+  // Ask GitHub to peel annotated tags, and compare to the immutable tree we read.
+  const resolved = await github(
+    `${api}/commits/refs%2Ftags%2F${encodeURIComponent(tag)}?per_page=1`,
+    false,
+  )
+  if (hash(resolved.get('sha')) !== sha) {
+    throw new Error('Release tag does not match the source checkout.')
+  }
+  const date = string(fields(fields(resolved.get('commit')).get('committer')).get('date'))
+  return { time: new Date(date).toISOString().replace('.000Z', 'Z'), tag }
+}
