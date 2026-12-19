@@ -9,6 +9,8 @@ import { resolvePath } from './go-fs.ts'
 type Inputs = ReadonlyMap<string, Uint8Array>
 const decoder = new TextDecoder()
 const INCLUDE = /^\s*#\s*include\s+"(?<name>[^"]+)"/gmu
+const HEADER_COPY =
+  /^cp (\/(?:g|modules|s)\/.+\.h) (\/w\/b\d+\/[^/]+_(?:GOOS_GOARCH|GOOS|GOARCH)\.h)$/u
 const TOOL = /^(?:GOROOT='' )?\/g\/pkg\/tool\/\w+\/(?<cmd>(?:asm|compile|link) .+)$/u
 const WORD = /"(?:[^"\\]|\\.)*"|[^\s"]+/gu
 const SOURCE = /^(?:\.{0,2}\/).+\.(?:s|go|syso)$/u
@@ -106,9 +108,13 @@ export function jobsFor(trace: string, inputs: Inputs): Job[] {
       inject[path] = config(lines, files, path)
     } else if (line.startsWith('echo ')) {
       inject[line.slice(line.indexOf('> ') + 2)] = ''
-    } else if (line.startsWith('cp /g/')) {
-      const [, src, dest] = line.split(' ')
-      inject[string(dest)] = contents(string(src), inputs)
+    } else if (line.startsWith('cp ')) {
+      // Go stages platform headers for assembly in the package work directory.
+      const copy = HEADER_COPY.exec(line)
+      if (!copy) {
+        throw new Error(`Unsupported Go dry-run command ${line}`)
+      }
+      inject[string(copy[2])] = contents(string(copy[1]), inputs)
     } else if (line.startsWith(BUILD_ID)) {
       // The dry run identifies each completed archive and the final executable here.
       if (!pkg) {

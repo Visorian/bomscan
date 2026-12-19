@@ -36,8 +36,8 @@ replace example.org/lib.go => ../${module}
     )
     writeFileSync(join(temp, module, 'go.mod'), 'module example.org/lib.go\n\ngo 1.26.0\n')
     writeFileSync(join(temp, module, 'lib file.go'), 'package lib\nconst Value = 7\n')
-    writeFileSync(join(temp, module, 'lib_amd64.s'), '#include "symbols.h"\n')
-    writeFileSync(join(temp, module, 'symbols.h'), '// header\n')
+    writeFileSync(join(temp, module, 'lib_amd64.s'), '#include "defs_amd64.h"\n')
+    writeFileSync(join(temp, module, 'defs_amd64.h'), '// platform header\n')
     writeFileSync(join(dir, 'cmd/demo/message.txt'), 'hello')
     writeFileSync(
       join(dir, 'cmd/demo/main.go'),
@@ -88,7 +88,8 @@ func main() { println(message,lib.Value) }
     const lib = jobs.find((job) => job.pkg === 'example.org/lib.go')
     assert.ok(lib)
     assert.ok(lib.files.includes(`/${module}/lib file.go`))
-    assert.ok(lib.files.includes(`/${module}/symbols.h`))
+    assert.ok(lib.files.includes(`/${module}/defs_amd64.h`))
+    assert.equal(lib.inject[lib.id.replace('_pkg_.a', 'defs_GOARCH.h')], '// platform header\n')
     const main = jobs.find((job) => job.pkg === 'main')
     assert.ok(main)
     assert.ok(main.files.includes('/s/cmd/demo/message.txt'))
@@ -106,6 +107,7 @@ func main() { println(message,lib.Value) }
 
 test('refuses unsupported tools, unavailable assembly headers and incomplete plans', () => {
   assert.throws(() => jobsFor('/g/pkg/tool/js_wasm/cgo foo.c', new Map()), unsupported)
+  assert.throws(() => jobsFor('cp /modules/src.h /s/src.h', new Map()), unsupported)
   const files = new Map([['/s/main.s', new TextEncoder().encode('#include "missing.h"')]])
   assert.throws(() => jobsFor('/g/pkg/tool/js_wasm/asm ./main.s', files), missing)
   assert.throws(() => jobsFor('', new Map()), noLink)
