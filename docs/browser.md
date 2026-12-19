@@ -76,6 +76,8 @@ bun run --cwd browser build:pilot
 bun run --cwd browser serve
 ```
 
+The build includes the current Go SDK. To include more SDKs, set `BOMSCAN_GO_TOOLCHAINS` to a comma-separated list of Go patch versions when running `build:pilot`. The browser loads only the selected version. It reads a Go builder tag from the Dockerfile or a local prebuild’s `.go-version`. It logs the actual version and warns if the requested SDK is missing. A different standard library can change the inventory.
+
 Open `http://localhost:8790/pilot/index.html`, paste a GitHub URL or `owner/repository`, and choose **Build and scan**. Leave the tab open. The browser resolves the default branch to one commit and verifies each source file against its Git blob ID. **Build options** accepts a branch, tag or commit, a project directory and an entry point. Set the directory to the module root for a nested Go module. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
 
 The pilot reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, the pilot looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
@@ -84,7 +86,11 @@ The pilot reads the Dockerfile to find a Go or esbuild target and a package scri
 
 ### Next.js route bundles
 
-For a JavaScript project that declares Next.js and has routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Automatic** prioritizes those runtime dependencies. The pilot reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
+
+For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
+
+For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
 
 With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip project scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
 
@@ -114,7 +120,11 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 ### Runtime filesystems
 
-For `scratch` and supported static Distroless bases, the pilot scans a temporary filesystem and discards it. You get the Go executable and one CycloneDX document covering the runtime. Bomscan uses the executable’s destination in the Dockerfile, which can differ from its download name.
+For a supported Go build with cgo disabled, **Automatic** runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands and a limited set of literal Make targets. It skips frontend scripts for direct scan-only builds. If Go requires generated files, select **Run project scripts**. A `.buildinfo.elf` download contains scan metadata and cannot run independently.
+
+When the builder copies the checkout, the pilot applies Docker ignore patterns before resolving Go dependencies. For an explicit release tag it verifies that the tag resolves to the selected commit. It uses that tag for a declared `VERSION` build argument and for Go version stamping when the builder has Git metadata. Ignored tracked files can mark this context as modified. Arbitrary build arguments, untracked files and changes made by skipped commands can affect the result.
+
+For `scratch` and supported static Distroless bases, the pilot scans a temporary filesystem and discards it. You get the Go artifact and one CycloneDX document covering the runtime. Bomscan uses the executable’s destination in the Dockerfile, which can differ from its download name.
 
 A single-stage Dockerfile can copy a prebuilt command directly from the project. If the file is absent, the pilot can supply the compiled command when its destination matches the absolute executable path in a JSON `ENTRYPOINT`. The pilot reads declared argument defaults and Linux amd64 target values. For a copy to `/` that uses a declared argument as the filename, it can infer that name from the entry point. Other simple file copies use the checked-in contents and executable bits. Missing files stop the runtime scan.
 
