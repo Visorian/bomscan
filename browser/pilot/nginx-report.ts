@@ -86,21 +86,24 @@ function matchingReport(
 // tag's history is eligible, and an unavailable pin never selects a newer tag.
 async function historical(image: string, tag: string, digest: string | undefined) {
   const path = `repos/${image}/remote/${tag}.md`
-  // Large path histories can time out at GitHub even if the second
-  // revision is the one requested. Only request older pages as needed.
-  const pageSize = 10
-  const batch = digest === undefined ? 1 : 4
+  // GitHub can time out looking for ten changes to a rarely updated tag.
+  // Read short pages, keeping the previous revision across page boundaries.
+  const pageSize = 3
+  const batch = digest === undefined ? 1 : pageSize
   let next = 'master'
-  for (let page = 1; page <= 100 / pageSize; page++) {
+  for (let page = 1; page <= Math.ceil(100 / pageSize); page++) {
     // oxlint-disable-next-line no-await-in-loop -- don't request older revisions until the newest have been ruled out.
     const body = await read(`${history}?path=${path}&per_page=${pageSize}&page=${page}`)
-    const revisions = array(parse(string(body))).map((entry) => {
-      const sha = string(fields(entry).get('sha'))
-      if (!revision.test(sha)) {
-        throw new Error('Invalid Docker Library report revision.')
-      }
-      return sha
-    })
+    const remaining = 100 - (page - 1) * pageSize
+    const revisions = array(parse(string(body)))
+      .slice(0, remaining)
+      .map((entry) => {
+        const sha = string(fields(entry).get('sha'))
+        if (!revision.test(sha)) {
+          throw new Error('Invalid Docker Library report revision.')
+        }
+        return sha
+      })
     for (let offset = 0; offset < revisions.length; offset += batch) {
       // oxlint-disable-next-line no-await-in-loop -- stop at the most recent matching revision.
       const reports = await Promise.all(
