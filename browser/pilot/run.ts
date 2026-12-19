@@ -228,6 +228,17 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
+  const runner = target.runner
+  // An independent install in the final stage is better evidence for the
+  // deployed dependencies than the development lockfile or route bundles.
+  if (runner && request.scripts !== 'skip' && request.scripts !== 'run') {
+    log('Scanning the Dockerfile runner dependencies. Skipping the full application build.')
+    const { runnerFiles } = await import('./runner.js')
+    const result = await runnerFiles(runner, files, log)
+    const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
+    postMessage({ outputs: [scan], sha })
+    return
+  }
   const allowMetadata = request.scripts !== 'run'
   const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
   const scripts = !allowMetadata || (request.scripts !== 'skip' && !routes && !direct)
@@ -352,16 +363,6 @@ async function run(request: BuildRequest): Promise<void> {
       }
     } catch (error) {
       log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-  if (target.runner && request.scripts !== 'skip') {
-    try {
-      const { runnerFiles } = await import('./runner.js')
-      const { bytes, scope: coverage } = await runnerFiles(target.runner, files, log)
-      outputs.unshift(await inventory(bytes, `${name}.runner.tar`, coverage, 'runtime'))
-    } catch (error) {
-      log(`Runner scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
-      standalone.scope += ' Runner assembly did not complete.'
     }
   }
   if (target.runtime) {

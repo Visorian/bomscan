@@ -43,8 +43,9 @@
           </select>
         </label>
         <p class="hint">
-          For Next.js, Automatic bundles routes and scans the lockfile separately. It skips code
-          generation and page rendering. Running the project's own build can take over an hour.
+          Automatic prioritizes the runtime SBOM. It can skip compilation when Go build information
+          or a separate pnpm install is available. Check the coverage below each result. Running the
+          project's own scripts can take over an hour.
         </p>
         <details>
           <summary>Build options</summary>
@@ -91,11 +92,16 @@ Enter a GitHub URL or owner/repository. The first build may take several minutes
         <p>
           The offline guest runs project scripts with Bun. For pnpm workspaces it fetches the
           declared pnpm version on demand. If a script requests a public file, this tab asks you
-          before downloading each new URL. Set an entry point to skip scripts. Go builds produce
-          Linux amd64 executables with cgo disabled. JavaScript and TypeScript builds return a tar
-          of generated files. The archive includes hidden paths and bundled dependencies only in new
-          outputs the final Dockerfile stage copies from the build. It preserves relative links
-          within those outputs.
+          before downloading each new URL. Set an entry point to skip scripts. Go builds target
+          Linux amd64 with cgo disabled. A buildinfo ELF contains dependency metadata and cannot run
+          on its own. JavaScript and TypeScript builds return a tar of generated files. The archive
+          includes hidden paths and bundled dependencies only in new outputs the final Dockerfile
+          stage copies from the build. It preserves relative links within those outputs.
+        </p>
+        <p>
+          For supported Node Alpine runners, Automatic scans installed package manifests and
+          reconstructed runtime files. This partial scan excludes the full application build. For
+          other Next.js projects it bundles routes and scans the lockfile separately.
         </p>
         <p>
           For a single Go executable, the pilot can assemble a runtime from scratch or from
