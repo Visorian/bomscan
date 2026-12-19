@@ -78,7 +78,14 @@ const graphURL = 'https://gitlab.com/api/graphql'
 const read = async () => await readOrigin(gitlabURL, commit, '', () => {})
 const pathsPattern = /"(\d+\.go)"/gu
 
-test('reads REST tree pages and batches only unique Git objects within the GraphQL budget', async () => {
+function treePage(nodes: unknown[], endCursor: string | null = null) {
+  const pageInfo = { hasNextPage: endCursor !== null, endCursor }
+  return Response.json({
+    data: { project: { repository: { tree: { blobs: { nodes, pageInfo } } } } },
+  })
+}
+
+test('reads the tree with GraphQL and batches unique Git objects across pages', async () => {
   const original = globalThis.fetch
   let queries = 0
   const files = Array.from({ length: 101 }, (_, index) => {
@@ -86,21 +93,22 @@ test('reads REST tree pages and batches only unique Git objects within the Graph
     const id = createHash('sha1')
       .update(`blob ${String(text.length)}\0${text}`)
       .digest('hex')
-    return { type: 'blob', mode: '100644', path: `${String(index)}.go`, id }
+    return { type: 'blob', mode: '100644', path: `${String(index)}.go`, sha: id }
   })
   globalThis.fetch = async (input, init) => {
     assert.equal(init?.credentials, 'omit')
     assert.equal(init.redirect, 'error')
-    if (input !== graphURL) {
-      const url = new URL(input instanceof Request ? input.url : input)
-      assert.equal(url.searchParams.get('ref'), commit)
-      const first = url.searchParams.get('page') === '1'
-      return Response.json(first ? files.slice(0, 100) : files.slice(100), {
-        headers: { 'X-Next-Page': first ? '2' : '' },
-      })
-    }
+    assert.equal(input, graphURL)
     assert.ok(typeof init.body === 'string')
     const query = string(fields(parse(init.body)).get('query'))
+    assert.ok(query.includes(commit))
+    if (query.includes('tree(')) {
+      if (query.includes('after:null')) {
+        return treePage(files.slice(0, 100), 'page-2')
+      }
+      assert.ok(query.includes('after:"page-2"'))
+      return treePage(files.slice(100))
+    }
     const paths = Array.from(query.matchAll(pathsPattern), (match) => match[1] ?? '')
     assert.ok(paths.length <= 90 && !paths.includes('100.go'))
     queries++
@@ -120,12 +128,13 @@ test('reads REST tree pages and batches only unique Git objects within the Graph
   }
 })
 
-test('checks GitLab batches against the REST tree', async () => {
+test('checks GitLab batches against the original Git blob ID', async () => {
   const original = globalThis.fetch
   const path = 'lib.go'
-  globalThis.fetch = async (input) => {
-    if (input !== graphURL) {
-      return Response.json([{ ...file, path, id: sha }])
+  globalThis.fetch = async (input, init) => {
+    assert.equal(input, graphURL)
+    if (typeof init?.body === 'string' && init.body.includes('tree(')) {
+      return treePage([{ ...file, path }])
     }
     const nodes = [{ path, size: String(content.length), base64EncodedBlob: btoa('changed') }]
     return Response.json({ data: { project: { repository: { blobs: { nodes } } } } })
@@ -154,18 +163,18 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
   let batches = 0
   Object.assign(globalThis, { caches: { open: async () => cache } })
   globalThis.fetch = async (input, init) => {
-    if (input === graphURL) {
-      batches++
-      if (batches === 2) {
-        return new Response(null, { status: 429 })
-      }
-      const nodes = [{ path, size: String(content.length), base64EncodedBlob: btoa(content) }]
-      assert.ok(typeof init?.body === 'string' && init.body.includes(commit))
-      return Response.json({ data: { project: { repository: { blobs: { nodes } } } } })
+    assert.equal(input, graphURL)
+    assert.ok(typeof init?.body === 'string' && init.body.includes(commit))
+    if (init.body.includes('tree(')) {
+      pages++
+      return treePage([{ ...file, path }])
     }
-    assert.equal(input, `${repository}/tree?ref=${commit}&recursive=true&per_page=100&page=1`)
-    pages++
-    return Response.json([{ ...file, path, id: sha }])
+    batches++
+    if (batches === 2) {
+      return new Response(null, { status: 429 })
+    }
+    const nodes = [{ path, size: String(content.length), base64EncodedBlob: btoa(content) }]
+    return Response.json({ data: { project: { repository: { blobs: { nodes } } } } })
   }
   try {
     await assert.rejects(read(), rateLimited)
@@ -180,5 +189,35 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
   } finally {
     globalThis.fetch = original
     Reflect.deleteProperty(globalThis, 'caches')
+  }
+})
+
+test('uses the raw REST endpoint only for GitLab files above the GraphQL size limit', async () => {
+  const original = globalThis.fetch
+  const path = 'large.bin'
+  const bytes = new Uint8Array(10 * 1024 ** 2 + 1)
+  const blob = createHash('sha1')
+    .update(`blob ${String(bytes.length)}\0`)
+    .update(bytes)
+    .digest('hex')
+  const rest: string[] = []
+  globalThis.fetch = async (input, init) => {
+    if (input !== graphURL) {
+      rest.push(input instanceof Request ? input.url : String(input))
+      return new Response(bytes)
+    }
+    assert.ok(typeof init?.body === 'string')
+    if (init.body.includes('tree(')) {
+      return treePage([{ ...file, path, sha: blob }])
+    }
+    assert.ok(!init.body.includes('base64EncodedBlob'))
+    const nodes = [{ path, size: String(bytes.length) }]
+    return Response.json({ data: { project: { repository: { blobs: { nodes } } } } })
+  }
+  try {
+    assert.equal(new Map(await read()).get(path)?.length, bytes.length)
+    assert.deepEqual(rest, [`${repository}/blobs/${blob}/raw`])
+  } finally {
+    globalThis.fetch = original
   }
 })

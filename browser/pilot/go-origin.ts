@@ -29,7 +29,7 @@ function source(item: unknown): { path: string; blob: string } | null {
     return null
   }
   const path = string(entry.get('path'))
-  const blob = string(entry.get('sha') ?? entry.get('id'))
+  const blob = string(entry.get('sha'))
   if (BAD_PATH.test(path) || !HASH.test(blob)) {
     throw new Error('Invalid module source path or hash.')
   }
@@ -63,82 +63,81 @@ async function github(repo: string, hash: string): Promise<Source[]> {
   return list
 }
 
-// The REST tree lists Git blob IDs. Group identical inputs before asking
-// for sizes and contents so large generated repositories stay within budget.
+async function gitlabQuery(repo: string, selection: string, metadata: boolean) {
+  const cache = metadata ? await buildCache() : null
+  const url = 'https://gitlab.com/api/graphql'
+  const request = JSON.stringify({
+    query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
+  })
+  // Cache immutable tree and size pages by the full query, including
+  // the project, commit and cursor or paths.
+  // download() already caches individual blobs after verification.
+  let key = ''
+  if (cache) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request))
+    const id = btoa(String.fromCodePoint(...new Uint8Array(digest)))
+    key = `${url}?sha256=${encodeURIComponent(id)}`
+  }
+  const hit = key ? await cache?.match(key) : undefined
+  const response =
+    hit ??
+    (await tree(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: request,
+    }))
+  const json: unknown = await response.json()
+  const body = fields(json)
+  if (body.has('errors')) {
+    throw new Error(string(fields(array(body.get('errors'))[0]).get('message')))
+  }
+  const project = fields(fields(body.get('data')).get('project'))
+  const repository = fields(project.get('repository'))
+  if (key && !hit) {
+    await cache?.put(key, Response.json(json)).catch(() => null)
+  }
+  return repository
+}
+
+// Listing a large module can exhaust the anonymous REST quota before the
+// first file is read. Reserve REST for blobs above the GraphQL size limit.
 async function gitlab(repo: string, hash: string): Promise<Source[]> {
   const base = `https://gitlab.com/api/v4/projects/${encodeURIComponent(repo)}/repository`
   const list: Source[] = []
-  const cache = await buildCache()
+  const cursors = new Set<string>()
+  let cursor: string | null = null
   for (let page = 1; page <= 1000; page++) {
-    const url = `${base}/tree?ref=${hash}&recursive=true&per_page=100&page=${String(page)}`
-    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the next page number.
-    const response = await cache?.match(url)
-    // oxlint-disable-next-line no-await-in-loop -- only fetch uncached pages of the immutable tree.
-    const result = response ?? (await tree(url, { cache: 'force-cache' }))
-    // oxlint-disable-next-line no-await-in-loop -- each page is checked before caching.
-    const data: unknown = await result.json()
-    for (const entry of array(data)) {
+    // oxlint-disable-next-line no-await-in-loop -- GitLab supplies the cursor for the next page.
+    const result = await gitlabQuery(
+      repo,
+      `tree(ref:"${hash}",recursive:true){blobs(first:100,after:${JSON.stringify(cursor)}){pageInfo{hasNextPage endCursor} nodes{type mode path sha}}}`,
+      true,
+    )
+    const blobs = fields(fields(result.get('tree')).get('blobs'))
+    for (const entry of array(blobs.get('nodes'))) {
       const file = source(entry)
       if (file) {
         list.push({ ...file, url: `${base}/blobs/${file.blob}/raw` })
       }
     }
-    const next = result.headers.get('x-next-page') ?? ''
-    if (next && Number(next) !== page + 1) {
-      throw new Error('Invalid GitLab tree pagination.')
-    }
-    if (cache && !response) {
-      // oxlint-disable-next-line no-await-in-loop -- preserve the cursor alongside the data.
-      await cache
-        .put(url, Response.json(data, { headers: { 'x-next-page': next } }))
-        .catch(() => null)
-    }
-    if (!next) {
+    const info = fields(blobs.get('pageInfo'))
+    if (!boolean(info.get('hasNextPage'))) {
       return list
     }
+    cursor = string(info.get('endCursor'))
+    if (!cursor || cursors.has(cursor)) {
+      throw new Error('Invalid GitLab tree pagination.')
+    }
+    cursors.add(cursor)
   }
   throw new Error('GitLab module exceeds 1,000 tree pages.')
 }
 
 async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
-  const cache = await buildCache()
-  async function query(selection: string, metadata: boolean) {
-    const url = 'https://gitlab.com/api/graphql'
-    const request = JSON.stringify({
-      query: `{project(fullPath:${JSON.stringify(repo)}){repository{${selection}}}}`,
-    })
-    // HTTP caches do not reuse GraphQL POSTs. Key size pages by
-    // the complete query, including the project, commit and paths.
-    // download() already caches individual blobs after verification.
-    let key = ''
-    if (metadata && cache) {
-      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(request))
-      const id = btoa(String.fromCodePoint(...new Uint8Array(digest)))
-      key = `${url}?sha256=${encodeURIComponent(id)}`
-    }
-    const hit = key ? await cache?.match(key) : undefined
-    const response =
-      hit ??
-      (await tree(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: request,
-      }))
-    const json: unknown = await response.json()
-    const body = fields(json)
-    if (body.has('errors')) {
-      throw new Error(string(fields(array(body.get('errors'))[0]).get('message')))
-    }
-    const project = fields(fields(body.get('data')).get('project'))
-    const repository = fields(project.get('repository'))
-    if (key && !hit) {
-      await cache?.put(key, Response.json(json)).catch(() => null)
-    }
-    return repository
-  }
   async function blobs(files: Source[], field: string) {
     const paths = JSON.stringify(files.map((file) => file.path))
-    const result = await query(
+    const result = await gitlabQuery(
+      repo,
       `blobs(ref:"${hash}",paths:${paths}){nodes{path ${field}}}`,
       field === 'size',
     )
