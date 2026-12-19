@@ -25,11 +25,12 @@ const windowsOnly = /^ifeq \(\$\(GO_OS\),windows\)\n(?:\t[^\n]*\n)+endif$/gmu
 const conditionalTags =
   /^ifdef GOTAGS\nBUILDTAGS=-tags "\$\(GOTAGS\)"\n(?:LINTTAGS=--build-tags "\$\(GOTAGS\)"\n)?endif$/mu
 const osDeclaration = /^GO_OS\s*:=\s*\$\(shell go env GOOS\)$/mu
-const linkAssignment = /^--?ldflags "(?:-[sw] |-[X] [\w./${}()-]+=[\w./${}()-]+ ?)+"$/u
+const linkAssignment = /^--?ldflags "([^"]+)"$/u
+const linkSymbol = /^[\w./${}()-]+=[\w./${}()-]+$/u
 const linkReference = / (?:\$\(LDFLAGS\)|\$\{LDFLAGS\})(?= |$)/u
 const separateTags = / -tags "((?:\$\(\w+\) ?)+)"(?= |$)/u
 const tagGroup = /^\w+(?: +\w+)*$/u
-const inlineLink = / --?ldflags="(?:-[sw] ?|-[X] [\w./-]+=\$\{VERSION\})+"(?= |$)/u
+const inlineLink = / --?ldflags="([^"]+)"(?= |$)/u
 const rootOutput = / -o [\w./-]+$/u
 const defaultArgs = /(?: -v)?(?: \$\(BUILDTAGS\))?(?: \$\(BUILD_ARGS\))?$/u
 
@@ -40,6 +41,22 @@ const environment = new Map([
   ['CGO_ENABLED', '0'],
   ['GO111MODULE', 'on'],
 ])
+
+// These flags affect linker metadata without changing package selection.
+function linkerOnly(value: string) {
+  const tokens = value.split(words)
+  for (let i = 0; i < tokens.length; i++) {
+    const flag = tokens[i]
+    if (flag === '-s' || flag === '-w') {
+      continue
+    }
+    if (flag !== '-X' || !linkSymbol.test(tokens[i + 1] ?? '')) {
+      return false
+    }
+    i++
+  }
+  return true
+}
 
 // Read one literal rule. Repeated, grouped and inline recipes are ambiguous.
 function recipe(
@@ -169,7 +186,7 @@ export function makeGoBuild(
           !values.has(key) &&
           depth === 0 &&
           (operator === '=' || operator === ':=') &&
-          linkAssignment.test(raw)
+          linkerOnly(linkAssignment.exec(raw)?.[1] ?? '')
       }
       const literal = depth === 0 && (operator === '?=' || operator === ':=' || operator === '=')
       values.set(
@@ -224,7 +241,7 @@ export function makeGoBuild(
     // Unknown linker variables are allowed only with -trimpath, which
     // excludes their values from Go build information.
     const selected = (validatedLink ? command.replace(linkReference, '') : command)
-      .replace(inlineLink, '')
+      .replace(inlineLink, (full: string, value: string) => (linkerOnly(value) ? '' : full))
       .replace(separateTags, (_, raw: string) => {
         const list = expand(raw)
         return tagGroup.test(list) ? ` -tags=${list.split(words).join(',')}` : ' -tags=$'

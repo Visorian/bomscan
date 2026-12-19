@@ -139,6 +139,9 @@ test('matches omitted root package and validated architecture-specific linker se
   const root =
     'build:\n\tCGO_ENABLED=0 go build -a --trimpath --installsuffix cgo --ldflags="-s" -o tool'
   assert.deepEqual(makeGoBuild(root, 'build', 'tool'), ['build', '-trimpath', '-o', 'tool', '.'])
+  for (const flags of ['-s-w', '-X', '-s -tags db', '-X main.version=dev -race']) {
+    assert.equal(makeGoBuild(root.replace('"-s"', `"${flags}"`), 'build', 'tool'), undefined)
+  }
   const arch = `LDFLAGS=-ldflags "-X \${PREFIX}.version=\${VERSION}"\nbuild.amd64:\n\tCGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \${LDFLAGS} -o bin/tool example.org/app/cmd/tool`
   assert.deepEqual(makeGoBuild(arch, 'build.amd64', 'bin/tool'), [
     'build',
