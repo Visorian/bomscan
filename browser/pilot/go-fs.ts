@@ -53,7 +53,7 @@ function stat(info: FileData | undefined, done: Reply): void {
 export function mount(
   files: Map<string, FileData>,
   resolve: (path: string) => string,
-  log: (bytes: Uint8Array) => void,
+  log: (bytes: Uint8Array, fd: number) => void,
 ): void {
   const handles = new Map<number, Handle>()
   let descriptor = 2
@@ -152,7 +152,7 @@ export function mount(
     ) {
       const bytes = buf.subarray(offset, offset + length)
       if (fd < 3) {
-        log(bytes)
+        log(bytes, fd)
         done(null, length)
         return
       }
@@ -175,8 +175,8 @@ export function mount(
       }
       done(null, length)
     },
-    writeSync(_fd: number, bytes: Uint8Array) {
-      log(bytes)
+    writeSync(fd: number, bytes: Uint8Array) {
+      log(bytes, fd)
       return bytes.length
     },
     unlink(name: string, done: Reply) {

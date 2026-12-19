@@ -55,6 +55,7 @@ export interface GoRevision {
 export interface GoBuildSettings {
   directory: string
   revision?: GoRevision
+  list?: string[]
 }
 
 // Go 1.27 changed response files from escaped lines to JSON strings.
