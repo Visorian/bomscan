@@ -189,8 +189,8 @@ async function run(request: BuildRequest): Promise<void> {
     scope += ` Excluded Dockerfile images: ${target.images.join(', ')}.`
   }
   const runtime = target.runtime
-  if (runtime?.base.startsWith('gcr.io/distroless/') === true) {
-    const root = await assembleRuntime(runtime, data, log)
+  if (runtime?.base.startsWith('gcr.io/distroless/') === true || runtime?.base === 'scratch') {
+    const root = await assembleRuntime(runtime, data, log, { files, executables })
     const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. Only the executable and CycloneDX are kept.`
     const result = await inventory(root, filename, description, 'runtime')
     postMessage({ outputs: [result], sha })

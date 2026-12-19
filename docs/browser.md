@@ -114,13 +114,17 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 ### Runtime filesystems
 
-A Go Dockerfile that copies one executable from a previous stage can produce a second download, `<name>.rootfs.tar`. The pilot supports `scratch` and single-layer Docker Official Images with a Git-published OCI layout or a simple `FROM scratch` and `ADD` of the upstream root filesystem. It resolves the tag and architecture at build time. For OCI imports it checks the published manifest digest, config and layer digests. A root filesystem built from an upstream archive can differ from the registry layer.
+For `scratch` and supported static Distroless bases, the pilot scans a temporary filesystem and discards it. You get the Go executable and one CycloneDX document covering the runtime. Bomscan uses the executable’s destination in the Dockerfile, which can differ from its download name.
+
+A single-stage Dockerfile can copy a prebuilt command directly from the project. If the file is absent, the pilot can supply the compiled command when its destination matches the absolute executable path in a JSON `ENTRYPOINT`. The pilot reads declared argument defaults and Linux amd64 target values. For a copy to `/` that uses a declared argument as the filename, it can infer that name from the entry point. Other simple file copies use the checked-in contents and executable bits. Missing files stop the runtime scan.
+
+A Go Dockerfile that copies one executable from a previous stage into a supported Docker Official Image can produce a second download, `<name>.rootfs.tar`. The pilot supports single-layer images with a Git-published OCI layout or a simple `FROM scratch` and `ADD` of the upstream root filesystem. It resolves the tag and architecture at build time. For OCI imports it checks the published manifest digest, config and layer digests. A root filesystem built from an upstream archive can differ from the registry layer.
 
 The guest can apply simple `apk upgrade`, `apk add` and `ln -sf` steps after the copy. The browser reads Alpine indexes and packages from a public mirror. The build log records each index URL and SHA-256 digest. Mirrors can briefly serve different package versions after an update. The guest uses apk from the same image tag to select and verify x86-64 packages with networking and package scripts disabled. The tar omits container configuration, file capabilities and build-stage commands such as license generation. Unsupported steps, inaccessible images and package errors leave the standalone output available. A failed runtime scan is labeled separately.
 
 ### Static Distroless runtimes
 
-For a single Go executable copied into `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag, the pilot scans a temporary filesystem. You get the executable and one CycloneDX document for the whole runtime. The browser discards the filesystem after the scan.
+The pilot supports `gcr.io/distroless/static-debian<version>` with the `latest` or `nonroot` tag. For the unversioned `gcr.io/distroless/static` alias, the upstream recipe must identify a single Debian release and the versioned amd64 image must have the same digest.
 
 The tab resolves the image index and Linux amd64 tag in Google Artifact Registry. Both must identify a common upstream source revision. The pilot reads that revision's package selection, Debian lockfile, user and group definitions, home directories and OS configuration. The offline guest unpacks the verified Debian files and uses the original package control records, checksums and copyright files. It builds the certificate bundle and preserves numeric owners and file modes. It never runs Debian maintainer scripts.
 
