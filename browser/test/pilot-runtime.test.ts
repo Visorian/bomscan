@@ -28,6 +28,26 @@ test('uses the single Go runtime destination only with the detected target', () 
 
 const entryPoint = /entry point/u
 
+test('keeps the original runtime paths for an absent command and checked-in files', () => {
+  const files = new Map([
+    ['go.mod', new Uint8Array()],
+    ['LICENSE', new Uint8Array()],
+  ])
+  const runtime = {
+    base: 'gcr.io/distroless/static:latest',
+    binary: '/tool',
+    files: [{ source: 'LICENSE', path: '/usr/share/doc/tool/notice' }],
+    packages: [],
+    links: [],
+    upgrade: false,
+  }
+  const prebuilt = 'bin/tool'
+  const recipe = new TextEncoder().encode(JSON.stringify({ runtime: { ...runtime, prebuilt } }))
+  assert.deepEqual(targetFor(files, '', recipe).runtime, runtime)
+  files.set(prebuilt, new Uint8Array())
+  assert.equal(targetFor(files, '', recipe).runtime, undefined)
+})
+
 test('rejects unsupported Distroless targets before compilation unless the user selects an entry', () => {
   const files = new Map([['go.mod', new Uint8Array()]])
   const runtime = {

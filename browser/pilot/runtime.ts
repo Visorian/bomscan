@@ -17,12 +17,13 @@ export interface RuntimePlan {
   base: string
   binary: string
   capability?: string
+  files?: { source: string; path: string }[]
   packages: string[]
   upgrade: boolean
   links: { path: string; target: string }[]
 }
 export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
-  const plan = {
+  const plan: RuntimePlan = {
     base: string(hint.get('base')),
     binary: string(hint.get('binary')),
     ...(hint.has('capability') ? { capability: string(hint.get('capability')) } : {}),
@@ -32,6 +33,12 @@ export function runtimePlan(hint: ReadonlyMap<string, unknown>): RuntimePlan {
       const link = fields(item)
       return { path: string(link.get('path')), target: string(link.get('target')) }
     }),
+  }
+  if (hint.has('files')) {
+    plan.files = array(hint.get('files')).map((item) => {
+      const file = fields(item)
+      return { source: string(file.get('source')), path: string(file.get('path')) }
+    })
   }
   // Refuse an incomplete runtime scan before running any scripts or compiler jobs.
   if (plan.base.startsWith('gcr.io/distroless/')) {
@@ -191,7 +198,7 @@ async function install(vm: KernelHandle, inputs: MemoryFs, plan: RuntimePlan, lo
 // symlinks in the base, even inside the throwaway guest.
 const copy = `
 cd /tmp/root
-binary=$1
+operation=$1
 shift
 while [ "$#" -gt 0 ]; do
   path=.$1
@@ -201,14 +208,15 @@ while [ "$#" -gt 0 ]; do
     parent=\${parent%/*}
   done
   rm -f "$path"
-  if [ "$1" = "$binary" ]; then
+  if [ "$operation" = copy ]; then
     mkdir -p "\${path%/*}"
-    cp /inputs/executable "$path"
-    chmod 755 "$path"
+    cp "/inputs/$2" "$path"
+    chmod "$3" "$path"
+    shift 3
   else
-    ln -s "$binary" "$path"
+    ln -s "$operation" "$path"
+    shift
   fi
-  shift
 done
 `
 
@@ -216,9 +224,20 @@ export async function assembleRuntime(
   plan: RuntimePlan,
   data: Uint8Array<ArrayBuffer>,
   log: Log,
+  context?: { files: ReadonlyMap<string, Uint8Array>; executables: ReadonlySet<string> },
 ): Promise<Uint8Array<ArrayBuffer>> {
   const inputs = new MemoryFs()
   inputs.writeFile('executable', data)
+  const copies = [plan.binary, 'executable', '755']
+  for (const { source, path } of plan.files ?? []) {
+    const file = context?.files.get(source)
+    if (!file) {
+      throw new Error(`Missing runtime file ${source}.`)
+    }
+    const key = `input-${String(copies.length)}`
+    inputs.writeFile(key, file)
+    copies.push(path, key, context?.executables.has(source) === true ? '755' : '644')
+  }
   const vm = await createKernel({
     kernel: new URL('unkernel.wasm', location.href).href,
     memoryMiB: 1024,
@@ -231,7 +250,7 @@ export async function assembleRuntime(
     } else if (plan.base !== 'scratch') {
       await unpack(inputs, vm, plan.base, 'root', log)
     }
-    await command(vm, 'sh', ['-ec', copy, 'copy', plan.binary, plan.binary])
+    await command(vm, 'sh', ['-ec', copy, 'files', 'copy', ...copies])
     if (plan.upgrade || plan.packages.length > 0) {
       await install(vm, inputs, plan, log)
     }

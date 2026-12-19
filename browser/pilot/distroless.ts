@@ -6,7 +6,7 @@ import { sha256 } from './inputs.ts'
 import type { RuntimePlan } from './runtime.ts'
 
 const registry = 'projects/distroless/locations/us/repositories/gcr.io'
-const reference = /^gcr\.io\/distroless\/(static-(debian(\d+)))(?::(nonroot|latest))?$/u
+const reference = /^gcr\.io\/distroless\/(static(?:-debian\d+)?)(?::(nonroot|latest))?$/u
 const digest = /^sha256:[a-f\d]{64}$/u
 const commit = /^[a-f\d]{40}$/u
 const versions = /\("(debian\d+)", "([a-z]+)", "(\d+)"\)/gu
@@ -223,24 +223,15 @@ done
 
 export function staticTarget(plan: RuntimePlan): {
   image: string
-  distro: string
-  major: string
   tag: string
 } {
-  const [, image, distro, major, tag = 'latest'] = reference.exec(plan.base) ?? []
-  if (
-    image === undefined ||
-    distro === undefined ||
-    major === undefined ||
-    plan.upgrade ||
-    plan.packages.length > 0 ||
-    plan.links.length > 0
-  ) {
+  const [, image, tag = 'latest'] = reference.exec(plan.base) ?? []
+  if (image === undefined || plan.upgrade || plan.packages.length > 0 || plan.links.length > 0) {
     throw new Error(
       `Expected a static Distroless base with a single executable. Cannot scan this recipe for ${plan.base}. Set an entry point to scan the executable alone.`,
     )
   }
-  return { image, distro, major, tag }
+  return { image, tag }
 }
 
 export async function distrolessBase(
@@ -249,7 +240,7 @@ export async function distrolessBase(
   vm: KernelHandle,
   log: (message: string) => void,
 ): Promise<void> {
-  const { image, distro, major, tag } = staticTarget(plan)
+  const { image, tag } = staticTarget(plan)
   log(`Resolving Debian packages for ${plan.base} on Linux amd64`)
   const [index, platform] = await Promise.all([resolve(image, tag), resolve(image, `${tag}-amd64`)])
   const revision = sourceRevision(tag, index.tags, platform.tags)
@@ -266,11 +257,26 @@ export async function distrolessBase(
     text('common/variables.bzl'),
     text('static/nsswitch.conf'),
   ])
-  const codename = [...distros.matchAll(versions)].find(
-    (m) => m[1] === distro && m[3] === major,
-  )?.[2]
-  if (codename === undefined) {
+  // The unversioned static alias moves between Debian releases. Only accept
+  // a unique distribution from the recipe with the same platform digest.
+  const rows = [...distros.matchAll(versions)].filter(
+    ([, name]) => image === 'static' || image === `static-${String(name)}`,
+  )
+  const [, distro, codename, major] = rows[0] ?? []
+  if (
+    rows.length !== 1 ||
+    distro === undefined ||
+    codename === undefined ||
+    major === undefined ||
+    distro !== `debian${major}`
+  ) {
     throw new Error('Unknown Debian distribution.')
+  }
+  if (image === 'static') {
+    const versioned = await resolve(`static-${distro}`, `${tag}-amd64`)
+    if (versioned.id !== platform.id) {
+      throw new Error('Distroless alias and Debian platform digests differ.')
+    }
   }
   const lock = `private/repos/deb/${codename}.lock.json`
   const declared = staticPackages(distro, config, recipe, common, parse(await text(lock)))
