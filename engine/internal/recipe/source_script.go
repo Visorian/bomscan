@@ -42,9 +42,15 @@ func (v scriptValues) set(lex *shell.Lex, key, raw string, before scriptValues) 
 // Only explicitly redeclared globals are visible inside a stage. ENV takes
 // precedence over ARG and all assignments in one ENV read the previous state.
 func scriptEnv(lex *shell.Lex, args []instructions.ArgCommand, commands []instructions.Command, globals scriptValues) scriptValues {
+	return scriptEnvWithVersion(lex, args, commands, globals, "")
+}
+
+func scriptEnvWithVersion(lex *shell.Lex, args []instructions.ArgCommand, commands []instructions.Command, globals scriptValues, version string) scriptValues {
 	for _, cmd := range args {
 		for _, arg := range cmd.Args {
-			if arg.Value != nil {
+			if arg.Key == "VERSION" && version != "" {
+				globals[arg.Key] = version
+			} else if arg.Value != nil {
 				globals.set(lex, arg.Key, *arg.Value, globals)
 			}
 		}
@@ -58,7 +64,9 @@ func scriptEnv(lex *shell.Lex, args []instructions.ArgCommand, commands []instru
 				if fixed[arg.Key] {
 					continue
 				}
-				if arg.Value != nil {
+				if arg.Key == "VERSION" && version != "" {
+					values[arg.Key] = version
+				} else if arg.Value != nil {
 					values.set(lex, arg.Key, *arg.Value, values)
 				} else if global, ok := globals[arg.Key]; ok {
 					if _, set := values[arg.Key]; !set {

@@ -30,6 +30,12 @@ type SourceHints struct {
 // InspectSource extracts build hints without executing shell commands or requiring
 // the complete Dockerfile to be supported by the image builder.
 func InspectSource(input io.Reader) (*SourceHints, error) {
+	return InspectSourceWithVersion(input, "")
+}
+
+// InspectSourceWithVersion applies a caller-verified VERSION build argument to
+// the Go scan command. An empty version preserves the Dockerfile default.
+func InspectSourceWithVersion(input io.Reader, version string) (*SourceHints, error) {
 	doc, err := parser.Parse(input)
 	if err != nil {
 		return nil, err
@@ -117,6 +123,13 @@ func InspectSource(input io.Reader) (*SourceHints, error) {
 		hints.Runtime = directRuntime(lex, args, stages[0])
 	} else if goBuilds == 0 || (goBuilds == 1 && hints.GoEntry != "") {
 		hints.Runtime = sourceRuntime(stages, goBuilds == 0)
+		if rt := hints.Runtime; rt != nil && goBuilds == 1 {
+			// A derived stage can inherit GOFLAGS or a custom shell.
+			recipe := Recipe{Stages: stages}
+			if _, inherited := recipe.BaseStage(rt.BuilderStage); !inherited {
+				rt.BuildArgs = scanGoArgs(lex, args, stages[rt.BuilderStage], rt.BuilderCommand, version)
+			}
+		}
 	}
 	return hints, nil
 }
@@ -202,6 +215,7 @@ func buildScript(argv []string) string {
 type goCommand struct {
 	entry, output string
 	skipVCS       bool
+	unsupported   bool // Valid for target discovery, outside the scan-only flag set.
 }
 
 func goBuild(argv []string) (goCommand, bool) {
@@ -239,6 +253,9 @@ func goBuild(argv []string) (goCommand, bool) {
 			}
 		default:
 			return goCommand{}, true
+		}
+		if !scanGoFlag(flag, value, inline) {
+			cmd.unsupported = true
 		}
 	}
 	if len(args) == 0 {
