@@ -1,19 +1,19 @@
 {
   "schemaVersion": "bomscan.catalog-comparison/v1",
-  "date": "2026-12-17",
+  "date": "2026-12-20",
   "platform": "linux/amd64",
   "cpu": "AMD Ryzen AI 9 HX 370",
   "cpus": 2,
   "engine": {
-    "version": "0.6.0",
-    "revision": "329caee6bb12d2ccbda854a2fbd3ae49aa77761c",
-    "sha256": "47d0ea7c1f043122bbf63b0a8bddec229c06962325c463437fe30827642a05b5",
-    "goVersion": "go1.27.4"
+    "version": "0.7.0",
+    "revision": "daed2dfc1759b7bbc5bed91bc02bbe5a3595e6fd",
+    "sha256": "8b8238cb28d1e9df97c2befaad1236eb130bf999379693cd26f485639d10c724",
+    "goVersion": "go1.27.5"
   },
   "previousEngine": {
-    "version": "0.5.0",
-    "revision": "fb92e9643726053be9345b6a0af010a49444db31",
-    "sha256": "c94202e91641a4caa31b4c133e59c1bfff008bb773989b8f6a03b0bae422cb5d",
+    "version": "0.6.1",
+    "revision": "d13bfb7a8d8a1be1aa6b3c71522720edddaf877d",
+    "sha256": "1e3f219fcc1d696c2f3e552ee952edfe898cf0b147ae3d9b10cf15aeed1cedad",
     "goVersion": "go1.27.4"
   },
   "syft": {
@@ -28,46 +28,31 @@
     "scope": "Native CLI wall time to catalog local OCI images and write CycloneDX output on two cores of a shared Linux host. The timings exclude downloads, Dockerfile builds, vulnerability matching and browser execution.",
     "preparation": "Run fetch with image export enabled to seed each local OCI cache. Use the platform manifest digests below. Warm the tool hashes for both modes. Symlink only the oci and tool-hashes directories into a fresh cache per invocation. Leave the OS page cache warm.",
     "command": "GOMAXPROCS=2 unshare -rn taskset -c 1,3 bomscan-engine fetch --platform linux/amd64 --image IMAGE --no-export-image --cataloger MODE --syft .tools/syft --cache CACHE --output OUT",
-    "timing": "Measure process launch to exit with a monotonic clock. For each image, warm up each configuration once. Run the previous engine in auto mode, the measured engine in auto mode and the measured engine with Syft one at a time for nine rounds. Move the first configuration to the end after each round. Divide the Syft median by the current auto median for speedup. Calculate time saved as 100 × (1 − current auto median / previous auto median).",
+    "timing": "Measure process launch to exit with a monotonic clock. For each image, warm up each configuration once. Run the previous engine in auto mode, the measured engine in auto mode and the measured engine with Syft one at a time for nine rounds. Move the first configuration to the end after each round. Divide the Syft median by the current auto median for speedup. Calculate time saved as 100 \u00d7 (1 \u2212 current auto median / previous auto median).",
     "checks": "Verify a cache miss, the pinned image digest and the selected tool on every run. Compare full CycloneDX documents between Bomscan versions except for the engine version, serial number and timestamp. Compare package URLs and operating system name and version against Syft. Hash sorted package URLs as UTF-8 lines ending in LF.",
-    "trials": 9,
-    "selection": "Each case uses its own engine and previousEngine when listed. Otherwise it uses the versions at the top of this file. We replaced a result only when the Bomscan median fell and the Syft-to-Bomscan ratio rose."
+    "trials": 9
   },
   "cases": [
     {
       "name": "Metrics Server",
       "image": "registry.k8s.io/metrics-server/metrics-server@sha256:5dd31abb8093690d9624a53277a00d2257e7e57e6766be3f9f54cf9f54cddbc1",
       "version": "v0.8.0",
-      "engine": {
-        "version": "0.6.1-3-g15d6623",
-        "revision": "9e68a1fe0e675b036cb12728b9301cb9a92c9c93",
-        "sha256": "4a335d03e19e0698ea4a65246576457077f91f8f8df2fb73781cb385836ce112",
-        "goVersion": "go1.27.4"
-      },
-      "previousEngine": {
-        "version": "0.6.1",
-        "revision": "d13bfb7a8d8a1be1aa6b3c71522720edddaf877d",
-        "sha256": "d68bfd4ce230feaf4c42f8fac2a8616e93d689cca112c12c9657af7299f0856d",
-        "goVersion": "go1.27.4"
-      },
       "auto": {
-        "medianMs": 102.066,
-        "samplesMs": [106.171, 106.5, 117.213, 102.066, 101.206, 110.178, 101.044, 100.322, 100.309]
+        "medianMs": 67.318,
+        "samplesMs": [67.596, 70.436, 64.623, 68.316, 67.318, 65.912, 66.816, 66.832, 68.475]
       },
       "syft": {
-        "medianMs": 1303.495,
+        "medianMs": 908.669,
         "samplesMs": [
-          1422.704, 1303.495, 1415.287, 1281.102, 1410.831, 1383.467, 1293.223, 1283.437, 1251.473
+          914.702, 909.521, 880.868, 934.758, 909.853, 908.669, 891.357, 885.987, 893.237
         ]
       },
-      "speedup": 12.771,
+      "speedup": 13.498,
       "previousAuto": {
-        "medianMs": 104.333,
-        "samplesMs": [
-          100.098, 98.778, 124.404, 104.333, 115.434, 117.625, 104.129, 103.603, 105.438
-        ]
+        "medianMs": 77.794,
+        "samplesMs": [76.481, 75.448, 78.701, 77.916, 78.539, 77.794, 75.366, 77.995, 75.297]
       },
-      "timeSavedPercent": 2.17,
+      "timeSavedPercent": 13.47,
       "packages": {
         "shared": 100,
         "autoOnly": 0,
@@ -79,23 +64,21 @@
       "name": "CoreDNS",
       "image": "docker.io/coredns/coredns@sha256:3429e3bbffb1e839470c4a3541d4d78aca84a1394c75a539d0200c58c63196ac",
       "auto": {
-        "medianMs": 139.167,
-        "samplesMs": [
-          130.153, 143.753, 139.372, 124.821, 139.167, 149.359, 140.119, 138.454, 131.639
-        ]
+        "medianMs": 73.029,
+        "samplesMs": [73.491, 72.943, 72.649, 73.762, 73.029, 72.221, 73.42, 72.745, 73.215]
       },
       "syft": {
-        "medianMs": 1640.469,
+        "medianMs": 877.249,
         "samplesMs": [
-          1653.128, 1550.111, 1625.99, 1576.627, 1680.463, 1813.053, 1640.469, 1551.054, 1659.576
+          868.797, 872.427, 877.249, 907.486, 897.896, 871.036, 895.694, 871.47, 902.707
         ]
       },
-      "speedup": 11.788,
+      "speedup": 12.012,
       "previousAuto": {
-        "medianMs": 145.3,
-        "samplesMs": [142.854, 172.78, 145.3, 133.837, 145.483, 164.826, 165.473, 137.749, 127.545]
+        "medianMs": 81.597,
+        "samplesMs": [83.368, 79.248, 81.597, 82.811, 80.435, 81.506, 82.07, 81.565, 86.868]
       },
-      "timeSavedPercent": 4.22,
+      "timeSavedPercent": 10.5,
       "packages": {
         "shared": 202,
         "autoOnly": 0,
@@ -107,36 +90,24 @@
       "name": "Flux Source Controller",
       "image": "ghcr.io/fluxcd/source-controller@sha256:e6276631595dea8a87dc2f527b95476fe9c9cdd9a765584748357b5cf0be6ed3",
       "version": "v1.7.4",
-      "engine": {
-        "version": "0.6.1-3-g15d6623",
-        "revision": "9e68a1fe0e675b036cb12728b9301cb9a92c9c93",
-        "sha256": "4a335d03e19e0698ea4a65246576457077f91f8f8df2fb73781cb385836ce112",
-        "goVersion": "go1.27.4"
-      },
-      "previousEngine": {
-        "version": "0.6.1",
-        "revision": "d13bfb7a8d8a1be1aa6b3c71522720edddaf877d",
-        "sha256": "d68bfd4ce230feaf4c42f8fac2a8616e93d689cca112c12c9657af7299f0856d",
-        "goVersion": "go1.27.4"
-      },
       "auto": {
-        "medianMs": 151.04,
+        "medianMs": 111.291,
         "samplesMs": [
-          135.871, 151.716, 143.783, 151.021, 170.309, 149.617, 151.04, 164.469, 179.001
+          112.313, 109.187, 110.684, 115.785, 115.927, 109.037, 113.793, 111.291, 109.462
         ]
       },
       "syft": {
-        "medianMs": 930.89,
-        "samplesMs": [868.325, 829.871, 813.788, 1024.471, 948.24, 889.002, 930.89, 941.63, 991.766]
+        "medianMs": 698.08,
+        "samplesMs": [695.794, 698.08, 683.504, 716.996, 751.705, 687.543, 700.936, 700.59, 690.625]
       },
-      "speedup": 6.163,
+      "speedup": 6.273,
       "previousAuto": {
-        "medianMs": 147.153,
+        "medianMs": 128.166,
         "samplesMs": [
-          138.308, 140.689, 144.264, 141.293, 151.705, 156.042, 147.153, 186.504, 173.544
+          133.801, 125.911, 127.81, 128.613, 135.272, 128.166, 128.159, 126.535, 128.312
         ]
       },
-      "timeSavedPercent": -2.64,
+      "timeSavedPercent": 13.17,
       "packages": {
         "shared": 337,
         "autoOnly": 0,

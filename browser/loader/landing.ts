@@ -98,7 +98,7 @@ function plot(cold: boolean): void {
       }))
     : catalog.cases.map((item) => ({
         name: item.name,
-        version: (item.engine ?? catalog.engine).version,
+        version: catalog.engine.version,
         packages: null,
         times: [item.auto.medianMs, item.syft.medianMs] as const,
       }))
