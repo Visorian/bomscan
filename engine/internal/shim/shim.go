@@ -217,7 +217,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		return false, nil
 	}
 
-	listCmd := exec.Command(realGo, parsed.listArgs()...)
+	listCmd := exec.Command(realGo, parsed.listArgs(true)...)
 	listCmd.Stderr = os.Stderr
 	listOut, err := listCmd.Output()
 	if err != nil {

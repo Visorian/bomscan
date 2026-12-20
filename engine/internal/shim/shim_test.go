@@ -281,6 +281,21 @@ func TestGoStubDeclinesInvalidModuleMajor(t *testing.T) {
 	}
 }
 
+func TestGoListWithoutGeneratedAssets(t *testing.T) {
+	implicitModule(t, "example.org/tool")
+	args := []string{"build", "-o", "assets", "./cmd/assets"}
+	list, err := GoListArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", list...).CombinedOutput(); err != nil {
+		t.Fatalf("browser package discovery needs no generated assets: %v\n%s", err, out)
+	}
+	if ok, err := tryGoBuildStub("go", args); ok || err != nil {
+		t.Fatalf("native build ignored a missing embedded file: handled=%t err=%v", ok, err)
+	}
+}
+
 func TestGoStubToolchainVersion(t *testing.T) {
 	implicitModule(t, "example.org/tool")
 	// Report a different toolchain version while keeping the real module listing.
@@ -355,7 +370,6 @@ func TestGoStubOutputMatchesBuild(t *testing.T) {
 		{"build", ".", "./cmd/helper"},
 		{"build", "./cmd/testonly"},
 		{"build", "./cmd/assets"},
-		{"build", "-o", "assets", "./cmd/assets"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			if ok, err := tryGoBuildStub("go", args); ok || err != nil {

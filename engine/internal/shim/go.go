@@ -61,7 +61,7 @@ func GoListArgs(args []string) ([]string, error) {
 	if !ok {
 		return nil, errors.New("unsupported go build arguments")
 	}
-	return parsed.listArgs(), nil
+	return parsed.listArgs(false), nil
 }
 
 // GoBuildELF encodes the same executable as the native lazy Go shim from
@@ -233,10 +233,14 @@ func (parsed parsedGoBuild) namedFiles() bool {
 	return len(parsed.pkgArgs) != 0
 }
 
-func (parsed parsedGoBuild) listArgs() []string {
+func (parsed parsedGoBuild) listArgs(checkEmbeds bool) []string {
 	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
-	// Requesting EmbedFiles makes go list reject missing embedded assets.
-	fields := "-json=ImportPath,Name,Module,Error,EmbedFiles"
+	fields := "-json=ImportPath,Name,Module,Error"
+	// Native builds must reject missing assets. Browser scans resolve
+	// dependencies before generated frontend files are available.
+	if checkEmbeds {
+		fields += ",EmbedFiles"
+	}
 	if parsed.outPath == "" {
 		fields += ",Target,GoFiles"
 	}
