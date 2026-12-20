@@ -52,7 +52,9 @@ bomscan-engine build --file Dockerfile --output out/build .
 
 ### In the browser
 
-Open [visorian.github.io/bomscan](https://visorian.github.io/bomscan/) to scan public GitHub lockfiles, CycloneDX/SPDX SBOM JSON files, and local image `.tar` archives directly in the tab, or start the optional in-browser Linux engine via Tailscale or the local Wisp relay. See [Bomscan in the browser](docs/browser.md).
+Open [visorian.github.io/bomscan](https://visorian.github.io/bomscan/) and choose **Open in browser**. The default **Direct** mode scans public GitHub lockfiles, CycloneDX and SPDX JSON files, and local image `.tar` archives.
+
+To build a public Go, JavaScript or TypeScript project in the tab, choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, enter a GitHub URL and choose **Build and scan**. Check [what the build covers](docs/browser.md#browser-build-coverage) for your project. For registry pulls or Dockerfile commands that need network access, choose **Tailscale** and connect to an exit node.
 
 ### Local server (prebuilt archive)
 
@@ -94,7 +96,7 @@ The action also supports opt-in SARIF reporting to GitHub code scanning for high
 ## Documentation
 
 - [Dashboard and local server](docs/dashboard.md): Prebuilt server, local/OCI SBOM imports, GitHub access, lockfiles, refresh and OSV matching, Inventory, Package Search, Findings, and Remediation.
-- [Bomscan in the browser](docs/browser.md): Direct browser scans, Tailscale and Bomscan relay modes, Wisp proxy allowlist, local static build, and limits.
+- [Bomscan in the browser](docs/browser.md) covers direct scans, browser builds, Tailscale setup and running the static site locally.
 - [Image SBOM action and artifact contract](docs/image-sbom-action.md): `actions/image-sbom` inputs, SARIF workflow setup, and the `bomscan.sboms/v1` contract.
 - [Findings report](docs/findings-report.md): Dependabot comparison rules, source evidence contract, publication gates, and worked example.
 - [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, caching, optional Syft fallback, and the `unkernel` runtime.
