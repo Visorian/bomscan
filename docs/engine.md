@@ -129,8 +129,12 @@ survives, Bomscan leaves the package unidentified.
 
 For eligible Linux Go builds with `CGO_ENABLED=0`, the engine can use
 `go list -deps` to record module information without linking the executable.
-In a Go workspace it uses the command's module as the main module and includes
-imported workspace modules as dependencies. Use `--no-shims` when you need
+For a single main package built without `-o`, the engine takes the output
+name from Go's target path. It leaves existing files, ambiguous targets and
+uncertain module versions to the compiler. A scan can produce a different
+filesystem digest from a linked build and can miss compilation errors.
+In a Go workspace the engine uses the command's module as the main module
+and includes imported workspace modules as dependencies. Use `--no-shims` when you need
 evidence from linked code, such as Syft's Go cryptography settings. If a
 Dockerfile copies an executable built outside the recipe, provide that file
 in the build context.
@@ -144,6 +148,13 @@ This applies to `build`, `build-batch`, `fetch` and `sbom --scan-missing`.
 Explicit `--cataloger native` skips the unsupported ecosystem check.
 Use `--cataloger syft` for Syft's full component metadata, including CPEs and
 license information.
+
+Without Syft, `build` and `build-batch` in auto mode can identify the
+Windows helper shipped in `ssh2@1.17.0`. The engine checks its SHA-256
+digest, its installation path and the surviving npm manifest. It records
+`pagent` with its CPE and unknown version and counts each npm installation
+separately. If Syft is available, these builds keep using it for the full
+package metadata. The two modes cache their SBOMs separately.
 
 Syft uses its image cataloger set and imports embedded SBOMs. File metadata and
 file digest catalogers are disabled; the executable cataloger remains enabled.
@@ -171,9 +182,9 @@ The host checks whether it can reuse the entire build or batch before entering
 user namespaces. Digest references work offline. For each distinct tag and
 platform, the host requests the manifest digest with `HEAD`. For an image index,
 it looks up the platform image the worker selected for that index digest.
-Stages and batch targets share each lookup. If a lookup fails or any target
-misses the cache, the worker resolves tags afresh for the whole build or batch.
-The engine never saves a tag's digest across builds.
+Stages and batch targets share each lookup. On a cache miss the host passes
+verified platform digests to the worker through a private pipe. The worker
+resolves any remaining tags. The next invocation checks tags again.
 
 COPY plans hash live selected inputs with ownership normalized to the image's
 COPY semantics. A cache miss hashes the bytes actually written. Relevant edits
