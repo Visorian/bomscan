@@ -94,7 +94,7 @@ jobs:
             'browser/pilot/go-*.ts' \
             engine/go.mod engine/go.sum engine/cmd/bomscan-browser engine/cmd/bomscan-pilot \
             engine-vm/pins.json package.json tools/build-engine.ts tools/engine-version.ts; then
-            echo 'dashboard_only=true' >> "$GITHUB_OUTPUT"
+            echo 'scripts_only=true' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up Bun
@@ -107,7 +107,7 @@ jobs:
         with:
           go-version-file: engine/go.mod
           # The plan test only runs go build -n on a local fixture.
-          cache: ${{ steps.scope.outputs.dashboard_only != 'true' }}
+          cache: ${{ steps.scope.outputs.scripts_only != 'true' }}
           cache-dependency-path: engine/go.sum
 
       - name: Install
@@ -118,12 +118,14 @@ jobs:
       - name: Check the browser build
         run: bun run --cwd browser check
 
-      - name: Bundle the Pages dashboard
-        if: steps.scope.outputs.dashboard_only == 'true'
-        run: bun run build --mode pages --base ./
+      - name: Bundle the dashboard, loaders and workers
+        if: steps.scope.outputs.scripts_only == 'true'
+        run: |
+          bun run build --mode pages --base ./
+          bun browser/scripts/bundle.ts
 
       - name: Build the static site
-        if: steps.scope.outputs.dashboard_only != 'true'
+        if: steps.scope.outputs.scripts_only != 'true'
         env:
           BOMSCAN_GITHUB_CLIENT_ID: ${{ vars.BOMSCAN_GITHUB_CLIENT_ID }}
         run: bun run --cwd browser build

@@ -79,6 +79,11 @@ jobs:
       - name: Compare Wasm and native inventories for the same build outputs
         run: bun run --cwd browser check:pilot
 
+      # The pilot doesn't import imagearchive. Pages builds this target on main.
+      - name: Check the archive scanner for WebAssembly
+        if: github.event_name == 'pull_request'
+        run: GOOS=js GOARCH=wasm CGO_ENABLED=0 go -C engine build -trimpath -buildvcs=false -o /dev/null ./cmd/bomscan-browser
+
       - name: Vet and test engine (including native builds)
         env:
           BOMSCAN_E2E_SYFT: ${{ github.workspace }}/.tools/syft
