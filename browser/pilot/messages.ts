@@ -7,6 +7,7 @@ export interface Inventory {
   scope: string
   /** Dependencies declared in a lockfile must not count as shipped in an artifact. */
   declarations?: Map<string, FindingLocation[]>
+  skipped?: number
 }
 
 export interface BuildResult {

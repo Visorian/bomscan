@@ -51,7 +51,8 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
     return []
   }
   const packages = new Map<string, Map<Origin, InventoryPackage[]>>()
-  const images = candidates(record).filter((entry) => entry.kind === 'image')
+  const entries = candidates(record)
+  const images = entries.filter((entry) => entry.kind === 'image')
   for (const hit of hitsOf(images, ({ identity }) => identity.advisories)) {
     const groups = packages.get(hit.path) ?? new Map<Origin, InventoryPackage[]>()
     const origin = isOsEcosystem(hit.ecosystem) ? 'os' : 'unknown'
@@ -66,9 +67,29 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
     packages.set(hit.path, groups)
   }
 
+  const lockfiles = record.repository.lockfiles.lockfiles.map(({ path }) => ({
+    path,
+    at: 'build' as const,
+    commit: null,
+    reason: null,
+  }))
+  const declared = entries.filter(
+    ({ kind, identity }) =>
+      kind === 'lockfile' &&
+      identity.locations?.some((location) => location.kind === 'image') !== true,
+  )
+  const declaredOnly = hitsOf(declared, ({ identity }) => identity.advisories).map((hit) => ({
+    name: hit.name,
+    ecosystem: hit.ecosystem,
+    versions: hit.versions.map(({ version, advisories }) => ({ version, advisories })),
+    paths: [hit.path],
+  }))
   const drift = {
     entries: [],
-    reason: 'No lockfile is linked to this import.',
+    reason:
+      lockfiles.length > 0
+        ? 'This snapshot has no branch comparison.'
+        : 'No lockfile is linked to this import.',
     status: 'unknown',
   } as const
   return record.repository.images.map((image) => ({
@@ -77,13 +98,13 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
     digest: null,
     computed: null,
     mapping: { effective: null, label: 'No workspace', source: 'none' },
-    lockfiles: [],
+    lockfiles,
     counts: { components: image.components, own: 0, withoutIdentity: image.unmatched },
     undeclared: [...(packages.get(image.service) ?? [])].map(([origin, items]) => ({
       origin,
       packages: items.toSorted((a, b) => order.compare(a.name, b.name)),
     })),
-    declaredOnly: [],
+    declaredOnly,
     drift: { branch: drift, image: drift },
   }))
 }

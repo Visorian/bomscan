@@ -517,6 +517,7 @@ async function run(request: BuildRequest): Promise<void> {
       try {
         outputs.unshift(await inventory(root, path, description, 'runtime'))
       } catch (error) {
+        standalone.scope += ' The runtime scan failed.'
         log(`Runtime scan failed. ${error instanceof Error ? error.message : String(error)}`)
         outputs.unshift({
           artifact: new File([root], path),

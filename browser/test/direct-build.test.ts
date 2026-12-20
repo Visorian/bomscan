@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { directSearch } from '../loader/direct-inventory.ts'
+import { directInventory, directSearch } from '../loader/direct-inventory.ts'
 import { buildTarget } from '../loader/direct-target.ts'
 import type { BuildResult } from '../pilot/messages.ts'
 import { sourceInventory } from '../pilot/source-inventory.ts'
@@ -50,6 +50,15 @@ test('a build deduplicates versions and keeps declared dev tools out of shipped 
   assert.equal(tool?.kind, 'lockfile')
   assert.equal(tool.path, 'package-lock.json')
   assert.equal(tool.versions[0]?.scope, 'dev')
+  const [inventory] = directInventory([scan])
+  assert.equal(inventory?.lockfiles.lockfiles[0]?.path, 'package-lock.json')
+  const service = inventory.services[0]
+  assert.equal(service?.lockfiles[0]?.path, 'package-lock.json')
+  assert.deepEqual(
+    service.declaredOnly.map((pkg) => pkg.name),
+    ['tool'],
+  )
+  assert.ok(service.reference.includes('including development packages'))
 })
 
 const noInventory = /No SBOM was generated/u
@@ -59,6 +68,7 @@ test('an unscanned archive cannot stand in for a runtime inventory', async () =>
   const missing = { artifact: new File([], 'rootfs.tar'), scope: 'No inventory available.' }
   result.outputs.unshift(missing)
   const { repository } = await buildTarget('org/app', result)
+  assert.equal(repository.imageError, 'rootfs.tar: No inventory available.')
   assert.equal(repository.images[0]?.service, 'app.tar')
   assert.ok(repository.images[0].reference.includes('Bundle only.'))
   await assert.rejects(buildTarget('org/app', { ...result, outputs: [missing] }), noInventory)

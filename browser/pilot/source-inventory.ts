@@ -56,6 +56,7 @@ export function sourceInventory(
     sbom: new File([JSON.stringify(doc)], `${name}.lock.cdx.json`, { type: 'application/json' }),
     components: components.size,
     declarations,
+    skipped,
     scope: `Declared dependencies in ${path}, including development packages. Some may be absent from the build.${warning}`,
   }
 }

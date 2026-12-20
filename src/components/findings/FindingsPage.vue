@@ -215,6 +215,14 @@ const failedReads = computed(() =>
       !isRateLimit(entry.lockfiles.problem),
   ),
 )
+const incompleteImports = computed(() =>
+  repositories.value.filter(
+    (entry) =>
+      entry.contract === 'imported' &&
+      entry.imageError &&
+      (!selectedRepository.value || selectedRepository.value === entry),
+  ),
+)
 const incomplete = computed(() =>
   repositories.value.filter(
     (entry) =>
@@ -440,7 +448,9 @@ function refreshed(value: number): string {
     </div>
     <template v-if="feed && repositories.length > 0">
       <div
-        v-if="matchErrors.length || incomplete.length || failedReads.length"
+        v-if="
+          matchErrors.length || incomplete.length || failedReads.length || incompleteImports.length
+        "
         class="findings-notices"
       >
         <div v-for="entry in failedReads" :key="entry.repository" class="notice" role="status">
@@ -468,6 +478,10 @@ function refreshed(value: number): string {
             <a v-else href="#settings-repositories">Manage repositories</a>
           </div>
         </div>
+        <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
+          <AppIcon name="warning" />
+          <span>{{ repositoryLabel(entry.repository) }}: {{ entry.imageError }}</span>
+        </p>
         <p v-for="entry in matchErrors" :key="entry.repository" class="notice error">
           <AppIcon name="warning" /><span
             >{{ repositoryLabel(entry.repository) }}:

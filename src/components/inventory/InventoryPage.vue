@@ -180,7 +180,11 @@ onMounted(() => {
             </span>
           </li>
           <li v-if="entry.lockfiles.collected" :data-gap="!entry.lockfiles.complete">
-            <AppIcon name="lockfile" /><span>{{ lockfileText(entry.lockfiles) }}</span>
+            <AppIcon name="lockfile" /><span>{{
+              entry.images.contract === 'imported'
+                ? entry.lockfiles.lockfiles.map((file) => file.path).join(', ')
+                : lockfileText(entry.lockfiles)
+            }}</span>
           </li>
         </ul>
       </header>

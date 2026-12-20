@@ -119,12 +119,18 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
 
 /** Local imports and browser builds share the same package and location index. */
 async function buildTarget(target: string, { outputs, sha }: BuildResult): Promise<ScanInput> {
+  const declared = outputs.find((output) => output.declarations)
+  const missing = outputs
+    .filter((output) => !output.sbom)
+    .map(({ artifact, scope }) => `${artifact.name}: ${scope}`)
   const images = await Promise.all(
     outputs
       .filter((output): output is Inventory & { sbom: File } => output.sbom !== undefined)
       .map(async ({ artifact, sbom, scope }) => ({
         service: artifact.name,
-        reference: `${sha} · ${scope}`,
+        reference: [sha, scope, declared?.artifact === artifact ? undefined : declared?.scope]
+          .filter(Boolean)
+          .join(' · '),
         source: 'Direct browser build',
         sbom: parse(await sbom.text()),
       })),
@@ -133,10 +139,22 @@ async function buildTarget(target: string, { outputs, sha }: BuildResult): Promi
     throw new Error('No SBOM was generated. Vulnerability status is unknown.')
   }
   const document = { schema: 'bomscan.sboms/v1', images }
-  return localTarget(
-    { target, items: [{ document }] },
-    outputs.find((output) => output.declarations),
-  )
+  const input = localTarget({ target, items: [{ document }] }, declared)
+  const { repository } = input
+  input.repository = {
+    ...repository,
+    imageError: missing.length > 0 ? missing.join(' ') : null,
+    lockfiles: declared
+      ? {
+          ...repository.lockfiles,
+          checkedAt: repository.scannedAt,
+          collected: true,
+          complete: (declared.skipped ?? 0) === 0,
+          lockfiles: [{ path: declared.artifact.name, state: 'read', problem: null, kept: false }],
+        }
+      : repository.lockfiles,
+  }
+  return input
 }
 
 export { blank, buildTarget, localTarget }

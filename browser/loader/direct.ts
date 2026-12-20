@@ -8,7 +8,15 @@ import type { Settings } from '../../shared/settings-model.ts'
 import type { BuildResult } from '../pilot/messages.ts'
 import { directFindings, UNAVAILABLE } from './advisories.ts'
 import { directInventory, directSearch } from './direct-inventory.ts'
-import { remove, save, select, selection, snapshot, snapshots } from './direct-store.ts'
+import {
+  insertBuild,
+  remove,
+  save,
+  select,
+  selection,
+  snapshot,
+  snapshots,
+} from './direct-store.ts'
 import type { Snapshot } from './direct-store.ts'
 import { blank, buildTarget, localTarget } from './direct-target.ts'
 import type { ScanInput } from './direct-target.ts'
@@ -224,14 +232,7 @@ export async function saveBuild(
   if (repo === undefined) {
     throw new Error('Enter a public GitHub repository.')
   }
-  // Even two builds of one revision can have different entry points, inputs and coverage.
-  const base = `${repo.replaceAll(/\.{2,}/gu, '-')}-${build.sha.slice(0, 10)}`
-  let target = base
-  // oxlint-disable-next-line no-await-in-loop -- Stop at the first unused name.
-  for (let suffix = 2; await snapshot(importStorageKey(target)); suffix += 1) {
-    signal.throwIfAborted()
-    target = `${base}-${suffix}`
-  }
+  const target = `${repo.replaceAll(/\.{2,}/gu, '-')}-${build.sha.slice(0, 10)}`
   const input = await buildTarget(target, build)
   signal.throwIfAborted()
   let result: Snapshot
@@ -242,8 +243,7 @@ export async function saveBuild(
     result = failedMatch(input, error)
   }
   signal.throwIfAborted()
-  await save(result, true)
-  return result.repository.repository
+  return await insertBuild(result)
 }
 
 async function check(name: string, signal: AbortSignal, progress: Progress): Promise<void> {
