@@ -5,6 +5,8 @@ package catalog
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -218,6 +220,18 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 			return err
 		}
 		if marker, ok := detectUnsupportedMarker(relSlash, info.Mode()); ok {
+			// Only fingerprint the small ssh2 candidate on disk. Keep its
+			// unsupported marker until the final layer view is known.
+			if info.Size() == 50688 && strings.HasSuffix(marker.Path, ssh2HelperPath) {
+				if f, err := os.Open(fullPath); err == nil {
+					h := sha256.New()
+					n, err := io.Copy(h, io.LimitReader(f, info.Size()+1))
+					f.Close()
+					if err == nil && n == info.Size() {
+						marker.SHA256 = hex.EncodeToString(h.Sum(nil))
+					}
+				}
+			}
 			unsupported = append(unsupported, marker)
 		}
 		k := classifyPath(relSlash, info.Mode(), info.Size())

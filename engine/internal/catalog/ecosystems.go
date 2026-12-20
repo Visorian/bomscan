@@ -16,6 +16,7 @@ func parsePackageJSON(filePath string, data []byte) []Finding {
 		Name    string          `json:"name"`
 		Version string          `json:"version"`
 		License json.RawMessage `json:"license"`
+		Author  json.RawMessage `json:"author"`
 	}
 	if json.Unmarshal(data, &pkg) != nil {
 		return nil
@@ -45,6 +46,15 @@ func parsePackageJSON(filePath string, data []byte) []Finding {
 	}
 	if lic := extractJSONLicense(pkg.License); lic != "" {
 		f.Licenses = []string{lic}
+	}
+	// Syft ignores manifests with unsupported author shapes, including
+	// arrays. Keep them in native inventories, but do not switch a PE
+	// image away from Syft when such a manifest survives.
+	if len(pkg.Author) > 0 && pkg.Author[0] != '"' {
+		var person struct{ Name, Email, URL string }
+		if json.Unmarshal(pkg.Author, &person) != nil {
+			f.SourceMeta = map[string]string{"npm:author": "unsupported"}
+		}
 	}
 	return []Finding{f}
 }
