@@ -418,18 +418,23 @@ export async function projectBuild(
       const decoder = new TextDecoder()
       let tail = ''
       for await (const chunk of stream) {
-        const text = decoder.decode(chunk, { stream: true })
-        tail = (tail + text).slice(-2000)
+        let text = decoder.decode(chunk, { stream: true })
         if (displayed < 100 && text.trim()) {
           log(`Guest · ${text.trim().slice(0, 512)}`)
           displayed++
+          // On failure the dashboard appends the tail to this same log.
+          text = text.trimStart().slice(512)
         }
+        tail = (tail + text).slice(-2000)
       }
-      return tail
+      return tail.trim()
     }
     const [stdout, stderr] = await Promise.all([read(child.stdout), read(child.stderr)])
     const status = await child.ended
     if (status.type !== 'exit' || status.code !== 0) {
+      if (displayed && !stdout && !stderr) {
+        throw new Error('Project build failed. See the build log for details.')
+      }
       throw new Error(`Project build failed.\n${stdout}\n${stderr}`)
     }
     const { files: outputs, links, size } = generatedFiles(source, baseline, go, settings.outputs)
