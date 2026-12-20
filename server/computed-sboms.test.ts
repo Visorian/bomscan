@@ -765,13 +765,20 @@ it.skipIf(process.env['BOMSCAN_E2E'] !== '1')(
     try {
       await storeRecorded()
 
-      // The limit counts from the engine's start, including the base image download.
+      // Advance the server's deadline only once the real RUN is underway.
+      // The batch deadline below belongs to the Go process and uses real time.
       const limited = { ...engine, timeout: 60_000 }
-      const timedOut = refreshOn('image-sboms.json', 'main', commit, limited)
-      await running('sleep', seconds)
-      const late = await timedOut
-      expect(late.computed.status).toBe('failed')
-      expect(late.computed.problem).toMatch(TIMED_OUT)
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+      try {
+        const timedOut = refreshOn('image-sboms.json', 'main', commit, limited)
+        await running('sleep', seconds)
+        vi.advanceTimersByTime(limited.timeout)
+        const late = await timedOut
+        expect(late.computed.status).toBe('failed')
+        expect(late.computed.problem).toMatch(TIMED_OUT)
+      } finally {
+        vi.useRealTimers()
+      }
       await expect(leftovers()).resolves.toStrictEqual({ checkouts: [], processes: [] })
       const kept = await imageInventory(database, repository)
       expect(kept.stale).toBe(true)
