@@ -237,7 +237,8 @@ func (parsed parsedGoBuild) listArgs() []string {
 	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
 	fields := "-json=ImportPath,Name,Module,Error"
 	if parsed.outPath == "" {
-		fields += ",Target,GoFiles"
+		// Requesting EmbedFiles makes go list reject missing embedded assets.
+		fields += ",Target,GoFiles,EmbedFiles"
 	}
 	if parsed.namedFiles() {
 		fields += ",DefaultGODEBUG"

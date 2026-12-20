@@ -253,6 +253,12 @@ data %d
 		"main.go":                   "package main\nfunc main() {}\n",
 		"cmd/helper/main.go":        "package main\nfunc main() {}\n",
 		"cmd/testonly/main_test.go": "package main\n",
+		"cmd/assets/main.go": `package main
+import _ "embed"
+//go:embed missing.txt
+var text string
+func main() {}
+`,
 	} {
 		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 			t.Fatal(err)
@@ -299,6 +305,7 @@ data %d
 		{"build", "./cmd/helper/..."},
 		{"build", ".", "./cmd/helper"},
 		{"build", "./cmd/testonly"},
+		{"build", "./cmd/assets"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			if ok, err := tryGoBuildStub("go", args); ok || err != nil {
