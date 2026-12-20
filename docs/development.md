@@ -50,7 +50,7 @@ with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.
 - `check:engine` runs `go vet` for Linux and the Go tests with `CGO_ENABLED=0`. On non-Linux hosts it runs only `go vet`. Native build tests skip unless `BOMSCAN_E2E_SYFT` points to the pinned Syft binary.
 - `BOMSCAN_E2E=1` runs the engine adapter and a full computed refresh against the real engine without requiring Syft (checking out a tagged local repo, building, storing, matching, reusing at the same commit, retaining stale results on failure, and verifying timeouts and cancellation cleanup).
 - `BOMSCAN_E2E_PUBLIC=1` computes the public fixtures in [the decision record](decisions/self-computed-sboms.md) (Umami v3.5.0 and Mailpit v1.34.0) through Bomscan's server path and checks package identity, version, and location parity; Umami takes roughly 10 minutes and 10 GiB of memory, so it stays manual.
-- `.github/workflows/engine.yml` runs on `ubuntu-26.04` when engine, tooling, server, shared, or script files change, running `check:engine` with pinned Syft plus `BOMSCAN_E2E=1` across `server/engine.test.ts`, `server/computed-sboms.test.ts`, and `server/import-targets.test.ts`.
+- `.github/workflows/engine.yml` runs on `ubuntu-26.04` for changes to the engine, its tooling, server and shared code, and the inputs to these checks. It runs `check:engine` with pinned Syft and sets `BOMSCAN_E2E=1` for `server/engine.test.ts`, `server/computed-sboms.test.ts`, and `server/import-targets.test.ts`. The tests use small local projects. Keep public repository builds and benchmarks out of CI.
 
 ### Browser and unkernel checks
 

@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
 import { engineVersion } from '../../tools/engine-version.ts'
+import { bundleSite } from './bundle.ts'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 const repository = join(browser, '..')
@@ -201,27 +202,6 @@ async function bundle(arch: 'amd64' | 'arm64'): Promise<{
   }
 }
 
-async function bundleScript(
-  entry: string,
-  format: 'esm' | 'iife',
-  name: string,
-  define: Record<string, string>,
-): Promise<void> {
-  const result = await Bun.build({
-    define,
-    entrypoints: [join(browser, entry)],
-    format,
-    minify: true,
-    naming: name,
-    outdir: out,
-    target: 'browser',
-  })
-  const problems = result.logs.filter((log) => log.level === 'error' || log.level === 'warning')
-  if (!result.success || problems.length > 0) {
-    fail(`bundling ${entry}: ${problems.map((log) => log.message).join('; ')}`)
-  }
-}
-
 async function place(path: string, bytes: Uint8Array | string): Promise<void> {
   const target = join(out, path)
   await mkdir(dirname(target), { recursive: true })
@@ -336,11 +316,7 @@ await Promise.all(
     place(`${directory}/SHA256SUMS`, `${sha256(tar)}  ${dashboard}\n`),
   ]),
 )
-await bundleScript('loader/main.ts', 'esm', 'loader.js', {
-  BOMSCAN_BUILD: JSON.stringify(info),
-  BOMSCAN_GITHUB_CLIENT_ID: JSON.stringify(process.env['BOMSCAN_GITHUB_CLIENT_ID']?.trim() ?? ''),
-})
-await bundleScript('sw/sw.ts', 'iife', 'sw.js', {})
+await bundleSite(out, JSON.stringify(info))
 const pages = join(cache, 'dashboard')
 await copyFile(join(pages, 'index.html'), join(out, 'demo.html'))
 await cp(join(pages, 'assets'), join(out, 'assets'), { recursive: true })
@@ -352,9 +328,7 @@ await place(
 await cp(join(browser, 'public'), out, { recursive: true })
 await copyFile(join(browser, 'loader', 'landing.html'), join(out, 'index.html'))
 await copyFile(join(browser, 'loader', 'landing.css'), join(out, 'landing.css'))
-await bundleScript('loader/landing.ts', 'esm', 'landing.js', {})
 await buildArchiveScanner()
-await bundleScript('loader/archive.ts', 'iife', 'archive.js', {})
 const fonts = join(repository, 'src', 'assets', 'fonts')
 await Promise.all(
   ['atkinson-hyperlegible-next', 'atkinson-hyperlegible-mono'].map(async (name) => {

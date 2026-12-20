@@ -1,27 +1,61 @@
 name: Browser build
 
-# Checks and builds the browser build (browser/) on pull requests that touch what it is made of,
-# and deploys it from main to the repository's GitHub Pages site. The github-pages
-# environment decides which branches may deploy.
+# Check the dashboard and browser tests on PRs. Package the full site for
+# deployment and when a PR changes the packaging or toolchain itself.
 on:
   pull_request:
     paths:
       - .github/workflows/browser-pages.yml
+      - LICENSE
       - browser/**
       - bun.lock
       - bunfig.toml
-      - engine/**
+      - engine/cmd/bomscan-browser/**
+      - engine/cmd/bomscan-pilot/**
+      - engine/go.mod
+      - engine/go.sum
       - engine-vm/pins.json
+      - index.html
       - package.json
       - server/**
       - shared/**
       - src/**
+      - '!server/**/*.test.ts'
+      - '!shared/**/*.test.ts'
+      - '!src/**/*.test.ts'
       - tools/build-engine.ts
       - tools/engine-version.ts
+      - tools/syft.json
+      - tsconfig.json
       - validation/public/*.json
+      - vite.config.ts
   push:
     branches:
       - main
+    paths:
+      - .github/workflows/browser-pages.yml
+      - LICENSE
+      - browser/**
+      - '!browser/test/**'
+      - bun.lock
+      - bunfig.toml
+      - engine/**
+      - '!engine/**/*_test.go'
+      - '!engine/**/testdata/**'
+      - engine-vm/pins.json
+      - index.html
+      - package.json
+      - server/**
+      - '!server/fixtures/**'
+      - shared/**
+      - src/**
+      - '!**/*.test.ts'
+      - tools/build-engine.ts
+      - tools/engine-version.ts
+      - tools/syft.json
+      - tsconfig.json
+      - validation/public/*.json
+      - vite.config.ts
   workflow_dispatch:
 
 concurrency:
@@ -48,6 +82,21 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check whether the PR changes site packaging
+        if: github.event_name == 'pull_request'
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet --no-renames "$BASE" HEAD -- \
+            .github/workflows/browser-pages.yml browser/scripts browser/patches \
+            browser/NOTICE.md browser/bun.lock browser/package.json browser/pins.json \
+            'browser/pilot/go-*.ts' \
+            engine/go.mod engine/go.sum engine/cmd/bomscan-browser engine/cmd/bomscan-pilot \
+            engine-vm/pins.json package.json tools/build-engine.ts tools/engine-version.ts; then
+            echo 'scripts_only=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -57,6 +106,8 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: engine/go.mod
+          # The plan test only runs go build -n on a local fixture.
+          cache: ${{ steps.scope.outputs.scripts_only != 'true' }}
           cache-dependency-path: engine/go.sum
 
       - name: Install
@@ -67,7 +118,14 @@ jobs:
       - name: Check the browser build
         run: bun run --cwd browser check
 
+      - name: Bundle the dashboard, loaders and workers
+        if: steps.scope.outputs.scripts_only == 'true'
+        run: |
+          bun run build --mode pages --base ./
+          bun browser/scripts/bundle.ts
+
       - name: Build the static site
+        if: steps.scope.outputs.scripts_only != 'true'
         env:
           BOMSCAN_GITHUB_CLIENT_ID: ${{ vars.BOMSCAN_GITHUB_CLIENT_ID }}
         run: bun run --cwd browser build

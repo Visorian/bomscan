@@ -4,6 +4,7 @@ import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promi
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { bundlePilot } from './bundle.ts'
 import { prepareCertificates } from './pilot-ca.ts'
 import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
 import { buildScanner, buildToolchains } from './pilot-wasm.ts'
@@ -13,21 +14,6 @@ const repository = join(browser, '..')
 const cwd = join(repository, 'engine')
 const out = join(browser, 'dist/pilot')
 const sdk = join(browser, 'node_modules/unkernel')
-
-async function bundle(name: string): Promise<void> {
-  const built = await Bun.build({
-    entrypoints: [join(browser, 'pilot', `${name}.ts`)],
-    outdir: out,
-    target: 'browser',
-    external: ['*/pnpm-install.js', '*/source-inventory.js', '*/runner.js'],
-    naming: `${name}.js`,
-    format: name === 'go-worker' ? 'iife' : 'esm',
-    minify: true,
-  })
-  if (!built.success) {
-    throw new Error(built.logs.map((entry) => entry.message).join('\n'))
-  }
-}
 
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'licenses/unkernel'), { recursive: true })
@@ -74,9 +60,7 @@ async function notices(): Promise<void> {
 
 await Promise.all([
   prepareLibraries(out),
-  ...['run', 'go-worker', 'pnpm-install', 'source-inventory', 'runner'].map(async (name) => {
-    await bundle(name)
-  }),
+  bundlePilot(out),
   ...['LICENSE', 'LICENSE-MIT', 'THIRD-PARTY.md'].map(async (file) => {
     await copyFile(join(sdk, file), join(out, 'licenses/unkernel', file))
   }),
