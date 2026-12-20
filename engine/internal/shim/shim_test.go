@@ -220,3 +220,105 @@ func TestGoStubNamedFilesMatchBuild(t *testing.T) {
 		WorkDir: dir, RunID: RunID(0, 3),
 	})
 }
+
+func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv(EnvRunID, RunID(0, 3))
+
+	// Give the fixture a reproducible revision without relying on the
+	// developer's identity, Git configuration, or the checkout's history.
+	if out, err := exec.Command("git", "init", "-b", "fixture").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	const mod = "module example.org/tool/v3\ngo 1.22\n"
+	importer := exec.Command("git", "fast-import", "--quiet")
+	importer.Stdin = strings.NewReader(fmt.Sprintf(`commit refs/heads/fixture
+committer Fixture <fixture@example.org> 1700000000 +0000
+data 0
+
+M 100644 inline go.mod
+data %d
+%s
+`, len(mod), mod))
+	if out, err := importer.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	for name, content := range map[string]string{
+		"go.mod":                    mod,
+		"main.go":                   "package main\nfunc main() {}\n",
+		"cmd/helper/main.go":        "package main\nfunc main() {}\n",
+		"cmd/testonly/main_test.go": "package main\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name, output string
+		args         []string
+	}{
+		{"module major", "tool", []string{"build"}},
+		{"package path", "helper", []string{"build", "-buildvcs=false", "-ldflags", "-s -w", "./cmd/helper"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if out, err := exec.Command("go", tc.args...).CombinedOutput(); err != nil {
+				t.Fatalf("go build: %v\n%s", err, out)
+			}
+			want, err := buildinfo.ReadFile(tc.output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(tc.output); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := tryGoBuildStub("go", tc.args); err != nil || !ok {
+				t.Fatalf("go stub: handled=%t err=%v", ok, err)
+			}
+			got, err := buildinfo.ReadFile(tc.output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Path != want.Path || got.Main != want.Main || !reflect.DeepEqual(got.Deps, want.Deps) {
+				t.Fatalf("implicit build differs from go build:\n%s\nwant:\n%s", got, want)
+			}
+			if err := os.Remove(tc.output); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"build", "-n", "."},
+		{"build", "./cmd/helper/..."},
+		{"build", ".", "./cmd/helper"},
+		{"build", "./cmd/testonly"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			if ok, err := tryGoBuildStub("go", args); ok || err != nil {
+				t.Fatalf("unexpected stub: handled=%t err=%v", ok, err)
+			}
+		})
+	}
+	if err := os.Symlink("missing", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+		t.Fatalf("stub followed existing symlink: handled=%t err=%v", ok, err)
+	}
+	if err := os.Remove("tool"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "update-ref", "refs/tags/v1.0.0", "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref: %v\n%s", err, out)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+		t.Fatalf("stub guessed a version in a tagged repository: handled=%t err=%v", ok, err)
+	}
+}

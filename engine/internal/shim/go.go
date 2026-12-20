@@ -57,7 +57,7 @@ func (in GoBuild) supported() bool {
 // GoListArgs returns the go list arguments used to resolve the actual dependency
 // graph for a go build command. Both argument lists omit the go executable.
 func GoListArgs(args []string) ([]string, error) {
-	parsed, ok := parseGoBuildArgs(args)
+	parsed, ok := parseGoBuildArgs(args, false)
 	if !ok {
 		return nil, errors.New("unsupported go build arguments")
 	}
@@ -67,7 +67,7 @@ func GoListArgs(args []string) ([]string, error) {
 // GoBuildELF encodes the same executable as the native lazy Go shim from
 // the unmodified output of go list invoked with GoListArgs.
 func GoBuildELF(in GoBuild, listing []byte) ([]byte, error) {
-	parsed, ok := parseGoBuildArgs(in.Args)
+	parsed, ok := parseGoBuildArgs(in.Args, false)
 	if !ok || !in.supported() {
 		return nil, errors.New("unsupported Go build")
 	}
@@ -95,7 +95,7 @@ type parsedGoBuild struct {
 	pkgArgs   []string
 }
 
-func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
+func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 	var res parsedGoBuild
 	if len(args) == 0 || args[0] != "build" {
 		return res, false
@@ -117,6 +117,7 @@ func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
 	for i < len(allArgs) {
 		a := allArgs[i]
 		if a == "--" {
+			allowImplicit = false
 			res.pkgArgs = append(res.pkgArgs, allArgs[i+1:]...)
 			break
 		}
@@ -127,6 +128,21 @@ func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
 		}
 		trimmed := strings.TrimLeft(a, "-")
 		name, val, hasEq := strings.Cut(trimmed, "=")
+		// Only infer an output for a single package and known build flags.
+		// In particular, never turn a dry run or a different build mode
+		// into a successful executable write.
+		switch name {
+		case "a", "v", "trimpath":
+			allowImplicit = allowImplicit && !hasEq
+		case "buildvcs":
+			allowImplicit = allowImplicit && (val == "false" || val == "auto")
+		case "ldflags", "tags", "mod":
+		default:
+			allowImplicit = false
+		}
+		if len(res.pkgArgs) != 0 || strings.HasPrefix(a, "---") {
+			allowImplicit = false
+		}
 		if valueFlags[name] {
 			if !hasEq {
 				if i+1 >= len(allArgs) {
@@ -172,7 +188,19 @@ func parseGoBuildArgs(args []string) (parsedGoBuild, bool) {
 		}
 		i++
 	}
-	return res, res.outPath != "" && !strings.HasSuffix(res.outPath, "/")
+	if res.outPath != "" {
+		return res, !strings.HasSuffix(res.outPath, "/")
+	}
+	if !allowImplicit || len(res.pkgArgs) > 1 || res.namedFiles() {
+		return res, false
+	}
+	if len(res.pkgArgs) == 1 {
+		arg := res.pkgArgs[0]
+		if arg == "all" || arg == "std" || arg == "cmd" || strings.Contains(arg, "...") {
+			return res, false
+		}
+	}
+	return res, true
 }
 
 type goListModule struct {
@@ -186,6 +214,8 @@ type goListModule struct {
 
 type goListPkg struct {
 	ImportPath     string        `json:"ImportPath"`
+	Target         string        `json:"Target"`
+	GoFiles        []string      `json:"GoFiles"`
 	Name           string        `json:"Name"`
 	DefaultGODEBUG string        `json:"DefaultGODEBUG"`
 	Module         *goListModule `json:"Module"`
@@ -206,6 +236,9 @@ func (parsed parsedGoBuild) namedFiles() bool {
 func (parsed parsedGoBuild) listArgs() []string {
 	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
 	fields := "-json=ImportPath,Name,Module,Error"
+	if parsed.outPath == "" {
+		fields += ",Target,GoFiles"
+	}
 	if parsed.namedFiles() {
 		fields += ",DefaultGODEBUG"
 	}
