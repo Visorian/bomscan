@@ -4,7 +4,7 @@ import { onScopeDispose, ref, shallowRef } from 'vue'
 import { buildProject } from '../../../browser/loader/build.ts'
 import type { BuildRequest } from '../../../browser/pilot/repository.ts'
 import { importTargetName } from '../../../shared/import-keys.ts'
-import { buildRunning } from '../../composables/engine.ts'
+import { buildRunning, jspi } from '../../composables/engine.ts'
 import { plural } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 
@@ -114,6 +114,10 @@ async function start(): Promise<void> {
     <p>
       Build a public Go, JavaScript or TypeScript project in this tab. Bomscan saves the SBOMs
       locally and sends package names and versions to OSV.
+    </p>
+    <p v-if="!jspi" class="notice" role="status">
+      This browser lacks WebAssembly JSPI. It can compile standalone Go commands. For runtime
+      images, JavaScript or TypeScript, use a browser with JSPI support.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">

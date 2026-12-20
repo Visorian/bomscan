@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Adapted from unkernel's web/public/vm-sw.js at 3ef745b6d1bbe3c0af1f96cb0ed5591bf7ea2d56:
 // Copyright (C) 2026 Pooya Parsa <pooya@pi0.io>. See browser/NOTICE.md.
-// Only the dashboard needs cross-origin isolation for the Linux worker. Leave
-// authentication redirects, range requests and every other page to the network.
+// Workers started by an isolated dashboard must have a matching embedder
+// policy, including compiler workers created by the build worker itself.
 declare const self: ServiceWorkerGlobalScope
 
 const DASHBOARD = new URL('demo.html', self.registration.scope).pathname
@@ -38,7 +38,10 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== location.origin) {
     return
   }
-  if (request.mode === 'navigate' && url.pathname === DASHBOARD) {
+  if (
+    (request.mode === 'navigate' && url.pathname === DASHBOARD) ||
+    (request.destination === 'worker' && url.href.startsWith(self.registration.scope))
+  ) {
     event.respondWith(isolated(request))
   }
 })

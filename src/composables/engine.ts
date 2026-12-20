@@ -17,6 +17,8 @@ const archiveSupported =
   typeof WebAssembly.instantiate === 'function' &&
   typeof Worker !== 'undefined'
 
+const jspi =
+  typeof WebAssembly === 'object' && 'Suspending' in WebAssembly && 'promising' in WebAssembly
 const canBuild = archiveSupported && globalThis.isSecureContext
 const buildMode = shallowRef(canBuild && new URLSearchParams(location.search).has('build'))
 
@@ -50,11 +52,7 @@ function missingCapabilities(): string[] {
   if (!globalThis.isSecureContext || !('serviceWorker' in navigator)) {
     missing.push('service workers over HTTPS')
   }
-  if (
-    typeof WebAssembly !== 'object' ||
-    !('Suspending' in WebAssembly) ||
-    !('promising' in WebAssembly)
-  ) {
+  if (!jspi) {
     missing.push('WebAssembly JSPI')
   }
   if (typeof Worker === 'undefined') {
@@ -87,6 +85,7 @@ export {
   buildMode,
   buildRunning,
   canBuild,
+  jspi,
   canRunLinux,
   direct,
   guest,

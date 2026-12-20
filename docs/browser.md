@@ -26,7 +26,7 @@ For a higher GitHub API limit on lockfile scans, enter a personal access token i
 
 ## Direct browser build
 
-Browser builds require a secure context, WebAssembly and web workers. Use desktop Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first Go build. Large projects can download more than a gigabyte of dependencies and take several minutes.
+Browser builds require a secure context, WebAssembly and web workers. JavaScript, TypeScript, project scripts and runtime reconstruction also require WebAssembly JSPI. Use desktop Chrome with several GB of available memory. The Go toolchain and standard library need about 130 MiB on the first Go build. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
 1. Choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, paste a public GitHub URL or enter `owner/repository`.
 2. Leave **Automatic** selected for a runtime inventory when supported. Under **Build options**, you can specify a branch, tag or commit, a project directory and an entry point. For a nested Go module, set the directory to the module root.
