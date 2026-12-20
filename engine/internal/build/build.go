@@ -1243,7 +1243,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if !e.options.Strict && !e.options.NoShims {
 			keyData += "\n" + sbomShimMarker
 			if goStubID != "" {
-				keyData += ":gostub-v3:" + goStubID
+				keyData += ":gostub-v4:" + goStubID
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
