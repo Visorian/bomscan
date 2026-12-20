@@ -1,5 +1,6 @@
 import type { FeedFinding } from '../../shared/findings-model.ts'
 import { array, fields, number } from '../../shared/json.ts'
+import { findingKey } from '../../shared/osv-findings.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import type { BrowserRecord } from './direct-inventory.ts'
 
@@ -116,11 +117,40 @@ async function save(scan: Snapshot): Promise<void> {
   })
 }
 
+/** Choose the suffix inside the write transaction, after OSV finishes. Other
+ * tabs may be saving the same revision with different options or inputs. */
+async function insertBuild(scan: Snapshot): Promise<string> {
+  const base = scan.repository.repository
+  let key = base
+  await change((rows) => {
+    const keys = rows.getAllKeys(IDBKeyRange.bound(base, `${base}\uFFFF`))
+    keys.addEventListener('success', () => {
+      const existing = new Set(keys.result)
+      for (let suffix = 2; existing.has(key); suffix += 1) {
+        key = `${base}-${suffix}`
+      }
+      rows.add(
+        {
+          ...scan,
+          repository: { ...scan.repository, repository: key },
+          findings: scan.findings.map((finding) => ({
+            ...finding,
+            repository: key,
+            key: `${key} ${findingKey(finding)}`,
+          })),
+        },
+        key,
+      )
+    })
+  })
+  return key
+}
+
 async function remove(name: string): Promise<void> {
   await change((rows) => {
     rows.delete(name)
   })
 }
 
-export { remove, save, select, selection, snapshot, snapshots }
+export { insertBuild, remove, save, select, selection, snapshot, snapshots }
 export type { Snapshot }

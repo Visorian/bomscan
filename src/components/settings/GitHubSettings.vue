@@ -1,5 +1,5 @@
 <script setup lang="ts" vapor>
-import { direct, canRunLinux, modeOpen } from '../../composables/engine.ts'
+import { direct, canRunLinux, buildRunning, modeOpen } from '../../composables/engine.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
 import GitHubSignIn from './GitHubSignIn.vue'
 import SecretField from './SecretField.vue'
@@ -31,8 +31,8 @@ function useCurrentAddress(): void {
     @save="saveGithub"
   >
     <template #description>
-      Public scans work without signing in. Use a personal access token (PAT) to raise your GitHub
-      API limit.
+      Use a personal access token (PAT) to raise the GitHub API limit for lockfile scans. Direct
+      browser builds always use public access.
     </template>
     <SecretField
       v-model="github.personalAccessToken"
@@ -46,8 +46,8 @@ function useCurrentAddress(): void {
     </p>
     <p v-if="canRunLinux" class="settings-help">
       For GitHub sign-in, private repositories or published Actions artifacts,
-      <button type="button" class="text-button" @click="modeOpen = true">
-        choose Tailscale or the Bomscan relay</button
+      <button type="button" class="text-button" :disabled="buildRunning" @click="modeOpen = true">
+        choose Tailscale</button
       >.
     </p>
     <p v-else class="settings-help">

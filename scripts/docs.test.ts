@@ -89,7 +89,6 @@ describe('published documentation hygiene', () => {
     ...repoDocs,
     join(root, 'browser/NOTICE.md'),
     join(root, 'browser/loader/landing.html'),
-    join(root, 'browser/proxy/main.ts'),
     join(root, 'actions/image-sbom/action.yml'),
     join(root, 'actions/image-sbom/image-sbom.sh'),
     join(root, '.github/workflows/browser-pages.yml'),

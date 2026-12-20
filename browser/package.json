@@ -2,16 +2,15 @@
   "name": "bomscan-browser",
   "version": "0.1.0",
   "private": true,
-  "description": "Runs bomscan in the browser inside an unkernel Linux guest, with Tailscale or a Wisp relay.",
+  "description": "Builds and scans projects in the browser with an optional Tailscale Linux guest.",
   "type": "module",
   "scripts": {
-    "build": "bun scripts/build.ts",
+    "build": "bun scripts/build.ts && bun run build:pilot",
     "build:pilot": "bun scripts/pilot.ts",
     "check:pilot": "bun scripts/check-pilot.ts",
     "check": "bun run fmt:check && bun run lint && bun run typecheck && bun test",
     "fmt:check": "cd .. && node_modules/.bin/oxfmt --check browser",
     "lint": "../node_modules/.bin/oxlint -c lint.config.ts",
-    "proxy": "bun proxy/main.ts",
     "serve": "bun scripts/serve.ts",
     "typecheck": "../node_modules/.bin/tsc -p . && ../node_modules/.bin/tsc -p sw"
   },

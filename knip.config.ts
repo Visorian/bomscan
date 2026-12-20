@@ -21,8 +21,8 @@ export default defineKnipConfig({
         // Bundled into browser/dist by browser/scripts/build.ts.
         'loader/{archive,landing,main}.ts',
         'sw/sw.ts',
-        // The pilot loads its page script and both workers by URL.
-        'pilot/{go-worker,main,run}.ts',
+        // The dashboard and compiler load these workers by URL.
+        'pilot/{go-worker,run}.ts',
       ],
     },
     'engine-vm': {

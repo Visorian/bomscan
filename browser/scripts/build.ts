@@ -206,16 +206,15 @@ async function bundleScript(
   format: 'esm' | 'iife',
   name: string,
   define: Record<string, string>,
-  target: 'browser' | 'bun' = 'browser',
 ): Promise<void> {
   const result = await Bun.build({
     define,
     entrypoints: [join(browser, entry)],
     format,
-    minify: target === 'browser',
+    minify: true,
     naming: name,
     outdir: out,
-    target,
+    target: 'browser',
   })
   const problems = result.logs.filter((log) => log.level === 'error' || log.level === 'warning')
   if (!result.success || problems.length > 0) {
@@ -356,7 +355,6 @@ await copyFile(join(browser, 'loader', 'landing.css'), join(out, 'landing.css'))
 await bundleScript('loader/landing.ts', 'esm', 'landing.js', {})
 await buildArchiveScanner()
 await bundleScript('loader/archive.ts', 'iife', 'archive.js', {})
-await bundleScript('proxy/main.ts', 'esm', 'bomscan-proxy.js', {}, 'bun')
 const fonts = join(repository, 'src', 'assets', 'fonts')
 await Promise.all(
   ['atkinson-hyperlegible-next', 'atkinson-hyperlegible-mono'].map(async (name) => {
@@ -374,7 +372,10 @@ await Promise.all(
     )
   }),
 )
-await place('licenses/NOTICE.md', notice)
+await place(
+  'licenses/NOTICE.md',
+  `${notice}\n## Direct browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
+)
 await Promise.all(
   ['THIRD-PARTY.md', 'LICENSE', 'LICENSE-MIT'].map(async (name) => {
     await place(`licenses/unkernel/${name}`, await readFile(join(sdk, name)))

@@ -99,7 +99,7 @@
             Compare packages with your lockfiles and check for vulnerabilities with OSV.
           </p>
           <div class="actions">
-            <a class="button primary launch" id="open-browser" href="./demo.html#findings">
+            <a class="button primary" id="open-browser" href="./demo.html#findings">
               <svg
                 width="17"
                 height="17"
@@ -130,10 +130,9 @@
             </a>
           </div>
           <p class="note">
-            Scan public lockfiles, SBOMs and image archives here or
-            <a href="#bun">run the dashboard locally</a>.
-            <a class="launch" href="./demo.html#settings-computed">Connect Tailscale or a relay</a>
-            for Dockerfile builds and registry pulls.
+            Scan public lockfiles, SBOMs and image archives or
+            <a href="./demo.html?build#findings">build a public project in this tab</a>. For
+            registry pulls, connect Tailscale or <a href="#bun">run the dashboard locally</a>.
           </p>
         </div>
 
@@ -322,7 +321,7 @@
             <button type="button" aria-pressed="true" data-panel="cli">CLI</button>
             <button type="button" aria-pressed="false" data-panel="action">GitHub Action</button>
             <button type="button" aria-pressed="false" data-panel="bun">Dashboard</button>
-            <button type="button" aria-pressed="false" data-panel="proxy">Browser modes</button>
+            <button type="button" aria-pressed="false" data-panel="modes">Browser modes</button>
           </div>
         </div>
         <div id="cli">
@@ -422,7 +421,7 @@
           <p>
             Download the dashboard and matching CLI. Choose Bun or Docker below, then open
             <code>http://127.0.0.1:3000</code>. The server stores its data separately from the
-            <a class="launch" href="./demo.html#findings">browser demo</a>.
+            <a href="./demo.html#findings">browser demo</a>.
           </p>
           <div class="downloads">
             <a class="button primary" href="./app/linux-amd64/bomscan-dashboard.tar.gz" download
@@ -589,30 +588,22 @@ concurrency:
             >.
           </p>
         </div>
-        <div id="proxy" hidden>
+        <div id="modes" hidden>
           <p>
             <strong>Direct</strong> is the default. Scan public GitHub lockfiles, SBOM files and
             image archives in this tab without installing anything.
           </p>
           <p>
-            For Dockerfile builds and registry pulls, the Linux engine runs in your browser.
-            <a class="launch" href="./demo.html#settings-computed"
-              >Choose a connection in Settings</a
-            >
-            on a supported device.
+            <strong>Direct browser build</strong> builds public Go, JavaScript and TypeScript
+            projects. <a href="./demo.html?build#findings">Build a project</a> to download its
+            CycloneDX inventory and check for vulnerabilities. Each result describes what the scan
+            covered.
           </p>
           <p>
-            <strong>Tailscale exit node</strong> uses an approved exit node on your tailnet. Sign in
-            to Tailscale and select the device that will carry the engine's traffic.
+            <strong>Tailscale</strong> connects the Linux engine in this tab to an approved exit
+            node for Dockerfile builds and registry pulls.
+            <a href="./demo.html#settings-computed">Choose a scan mode in Settings</a>.
           </p>
-          <p>
-            <strong>Bomscan relay</strong> forwards traffic to approved destinations through a
-            computer you trust. <a download href="./bomscan-proxy.js">Download the relay</a> and run
-            this command with Bun in your downloads folder.
-          </p>
-          <div class="command">
-            <code id="proxy-command">bun bomscan-proxy.js</code><button type="button">Copy</button>
-          </div>
         </div>
         <span class="sr" id="copy-status" role="status"></span>
       </section>

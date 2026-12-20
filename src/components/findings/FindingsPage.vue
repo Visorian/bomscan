@@ -1,7 +1,14 @@
 <script setup lang="ts" vapor>
 import { computed, shallowRef, useId, watch } from 'vue'
 
-import { direct, pages, modeOpen, canRunLinux, archiveSupported } from '../../composables/engine.ts'
+import {
+  direct,
+  pages,
+  modeOpen,
+  mode,
+  buildRunning,
+  archiveSupported,
+} from '../../composables/engine.ts'
 import { useFindings } from '../../composables/use-findings.ts'
 import { groupFindings, groupKey } from '../../utils/finding-groups.ts'
 import { investigationPrompt } from '../../utils/finding-prompt.ts'
@@ -26,6 +33,7 @@ import {
 import { lockfileIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
 import LockfileCoverage from '../app/LockfileCoverage.vue'
+import BrowserBuild from './BrowserBuild.vue'
 import CopyPrompt from './CopyPrompt.vue'
 import { findingRows, repositoryLabel } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
@@ -207,6 +215,14 @@ const failedReads = computed(() =>
       !isRateLimit(entry.lockfiles.problem),
   ),
 )
+const incompleteImports = computed(() =>
+  repositories.value.filter(
+    (entry) =>
+      entry.contract === 'imported' &&
+      entry.imageError &&
+      (!selectedRepository.value || selectedRepository.value === entry),
+  ),
+)
 const incomplete = computed(() =>
   repositories.value.filter(
     (entry) =>
@@ -238,6 +254,13 @@ function leaveMenu(): void {
     document.querySelector<HTMLElement>('#findings')?.focus({ preventScroll: true })
     scrollTo({ behavior: 'instant', top: 0 })
   }
+}
+
+async function showBuild(key: string): Promise<void> {
+  await load()
+  clear()
+  pick('repository', key)
+  emit('scanned')
 }
 
 function clear(): void {
@@ -273,8 +296,7 @@ function refreshed(value: number): string {
           <div>
             <template v-if="direct"
               >Checks npm, pnpm and Bun lockfiles and Go modules on GitHub, then matches them and
-              saved imports against OSV. Dockerfiles and Actions artifacts require the Linux
-              engine.</template
+              saved SBOMs against OSV. To rebuild a project, use Direct browser build.</template
             >
             <template v-else
               >Refresh all checks GitHub lockfiles and looks for published SBOMs through connected
@@ -325,24 +347,21 @@ function refreshed(value: number): string {
       :public-repositories="feed?.selection.publicRepositories ?? []"
       @retry="startRefresh($event)"
     />
-    <nav
-      v-if="targets.length || (pages && canRunLinux)"
-      class="scan-links"
-      aria-label="Scan settings"
-    >
+    <nav v-if="targets.length || pages" class="scan-links" aria-label="Scan settings">
       <a v-if="targets.length" href="#settings-repositories">Manage repositories</a>
       <a v-if="targets.length && direct" href="#settings-imports">Images and SBOMs</a>
       <a v-if="targets.length" href="#settings-computed">Computed SBOMs</a>
       <button
-        v-if="canRunLinux"
+        v-if="pages"
         type="button"
         class="text-button"
-        :disabled="refresh.running"
+        :disabled="refresh.running || buildRunning"
         @click="modeOpen = true"
       >
         Scan mode
       </button>
     </nav>
+    <BrowserBuild v-if="pages && mode === 'build'" @saved="showBuild" />
     <div class="findings-notices">
       <div v-if="limits.length && !refresh.running" class="notice" role="alert">
         <AppIcon name="warning" />
@@ -398,7 +417,7 @@ function refreshed(value: number): string {
       :refresh="refresh"
       @scan="startRefresh($event)"
     />
-    <div v-else-if="feed && targets.length === 0" class="empty-state">
+    <div v-else-if="feed && targets.length === 0 && mode !== 'build'" class="empty-state">
       <h2>No repositories or imported targets yet</h2>
       <p v-if="direct">
         Scan a public GitHub repository’s lockfiles or open
@@ -416,7 +435,10 @@ function refreshed(value: number): string {
         }}</a>
       </div>
     </div>
-    <div v-else-if="feed && repositories.length === 0 && !refresh.running" class="empty-state">
+    <div
+      v-else-if="feed && repositories.length === 0 && !refresh.running && mode !== 'build'"
+      class="empty-state"
+    >
       <h2>No vulnerability results yet</h2>
       <p>
         Choose Refresh all to scan the selected repositories. To generate image SBOMs, enable
@@ -426,7 +448,9 @@ function refreshed(value: number): string {
     </div>
     <template v-if="feed && repositories.length > 0">
       <div
-        v-if="matchErrors.length || incomplete.length || failedReads.length"
+        v-if="
+          matchErrors.length || incomplete.length || failedReads.length || incompleteImports.length
+        "
         class="findings-notices"
       >
         <div v-for="entry in failedReads" :key="entry.repository" class="notice" role="status">
@@ -439,12 +463,12 @@ function refreshed(value: number): string {
             </p>
             <template v-if="entry.lockfiles.failure === 'unsupported'">
               <a href="#settings-imports">Import an SBOM</a>
-              <template v-if="canRunLinux">
+              <template v-if="pages">
                 or
                 <button
                   type="button"
                   class="text-button"
-                  :disabled="refresh.running"
+                  :disabled="refresh.running || buildRunning"
                   @click="modeOpen = true"
                 >
                   change scan mode
@@ -454,6 +478,10 @@ function refreshed(value: number): string {
             <a v-else href="#settings-repositories">Manage repositories</a>
           </div>
         </div>
+        <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
+          <AppIcon name="warning" />
+          <span>{{ repositoryLabel(entry.repository) }}: {{ entry.imageError }}</span>
+        </p>
         <p v-for="entry in matchErrors" :key="entry.repository" class="notice error">
           <AppIcon name="warning" /><span
             >{{ repositoryLabel(entry.repository) }}:

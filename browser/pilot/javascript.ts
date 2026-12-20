@@ -322,7 +322,7 @@ export async function buildJS(
   const inputs = includeLocked ? await archives(files, log) : undefined
   const binary = await download(compiler)
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     memoryMiB: inputs ? 2048 : 1024,
     mounts: {
       [SOURCE]: { fs: src, readOnly: true },

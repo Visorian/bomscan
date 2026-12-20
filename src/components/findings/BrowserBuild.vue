@@ -1,0 +1,333 @@
+<script setup lang="ts" vapor>
+import { onScopeDispose, ref, shallowRef } from 'vue'
+
+import { buildProject } from '../../../browser/loader/build.ts'
+import type { BuildRequest } from '../../../browser/pilot/repository.ts'
+import { importTargetName } from '../../../shared/import-keys.ts'
+import { buildRunning, jspi } from '../../composables/engine.ts'
+import { plural } from '../../utils/findings-order.ts'
+import AppIcon from '../app/AppIcon.vue'
+
+const emit = defineEmits<{ saved: [key: string] }>()
+const repository = ref('')
+const revision = ref('')
+const directory = ref('')
+const entry = ref('')
+const scripts = ref<NonNullable<BuildRequest['scripts']>>('auto')
+const log = ref<string[]>([])
+const status = ref('')
+const error = ref('')
+const approval = shallowRef<{ url: string; respond: (allow: boolean) => void }>()
+const results = shallowRef<
+  {
+    name: string
+    artifact: string
+    sbom: string | null
+    filename: string | undefined
+    components: number | undefined
+    scope: string
+  }[]
+>([])
+let controller: AbortController | undefined
+
+function clearDownloads(): void {
+  for (const result of results.value) {
+    URL.revokeObjectURL(result.artifact)
+    if (result.sbom) {
+      URL.revokeObjectURL(result.sbom)
+    }
+  }
+  results.value = []
+}
+
+onScopeDispose(() => {
+  controller?.abort()
+  clearDownloads()
+})
+
+function report(message: string): void {
+  log.value.push(message)
+  status.value = message
+}
+
+function answer(allow: boolean): void {
+  approval.value?.respond(allow)
+  approval.value = undefined
+}
+
+async function start(): Promise<void> {
+  if (buildRunning.value) {
+    return
+  }
+  const request: BuildRequest = {
+    repository: repository.value.trim(),
+    directory: directory.value.trim(),
+    entry: entry.value.trim(),
+    ref: revision.value.trim(),
+    scripts: scripts.value,
+  }
+  clearDownloads()
+  controller = new AbortController()
+  const { signal } = controller
+  log.value = []
+  error.value = ''
+  status.value = 'Starting the build…'
+  buildRunning.value = true
+  try {
+    const build = await buildProject(request, signal, report, (url, respond) => {
+      approval.value = { url, respond }
+    })
+    results.value = build.outputs.map(({ artifact, sbom, components, scope }) => ({
+      name: artifact.name,
+      artifact: URL.createObjectURL(artifact),
+      sbom: sbom ? URL.createObjectURL(sbom) : null,
+      filename: sbom?.name,
+      components,
+      scope,
+    }))
+    report(`Reading SBOMs for commit ${build.sha}`)
+    const { saveBuild } = await import('../../../browser/loader/direct.ts')
+    const key = await saveBuild(request.repository, build, signal, report)
+    status.value = `Saved ${importTargetName(key)} in this browser.`
+    emit('saved', key)
+  } catch (error_) {
+    if (signal.aborted) {
+      status.value =
+        results.value.length > 0
+          ? 'OSV check cancelled. Results were not saved.'
+          : 'Build cancelled.'
+    } else {
+      status.value = ''
+      error.value = error_ instanceof Error ? error_.message : 'The build failed.'
+    }
+  } finally {
+    controller = undefined
+    approval.value = undefined
+    buildRunning.value = false
+  }
+}
+</script>
+
+<template>
+  <section class="browser-build" aria-labelledby="build-title">
+    <h2 id="build-title">Build from GitHub</h2>
+    <p>
+      Build a public Go, JavaScript or TypeScript project in this tab. Bomscan saves the SBOMs
+      locally and sends package names and versions to OSV.
+    </p>
+    <p v-if="!jspi" class="notice" role="status">
+      This browser lacks WebAssembly JSPI. It can compile standalone Go commands. For runtime
+      images, JavaScript or TypeScript, use a browser with JSPI support.
+    </p>
+    <form @submit.prevent="start">
+      <div class="build-source">
+        <label
+          >Public repository
+          <input
+            v-model="repository"
+            class="input"
+            required
+            :disabled="buildRunning"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="owner/repository or GitHub URL"
+          />
+        </label>
+        <label
+          >Build mode
+          <select v-model="scripts" class="input" :disabled="buildRunning">
+            <option value="auto">Automatic · 10 min limit</option>
+            <option value="run">Run project scripts · no time limit</option>
+            <option value="skip">Skip project scripts · 10 min limit</option>
+          </select>
+        </label>
+        <button v-if="buildRunning" type="button" class="button" @click="controller?.abort()">
+          Cancel
+        </button>
+        <button v-else type="submit" class="button button-primary">Build and scan</button>
+      </div>
+      <details>
+        <summary>Build options</summary>
+        <div class="build-options">
+          <label
+            >Branch, tag or commit<input
+              v-model="revision"
+              class="input"
+              :disabled="buildRunning"
+              spellcheck="false"
+              placeholder="Default branch"
+          /></label>
+          <label
+            >Project directory<input
+              v-model="directory"
+              class="input"
+              :disabled="buildRunning"
+              spellcheck="false"
+              placeholder="Repository root"
+          /></label>
+          <label
+            >Entry point<input
+              v-model="entry"
+              class="input"
+              :disabled="buildRunning"
+              spellcheck="false"
+              placeholder="Detect automatically"
+          /></label>
+        </div>
+        <p>
+          Set a Go package directory or comma-separated script paths relative to the project
+          directory to skip project scripts and runtime assembly.
+        </p>
+        <p>
+          The first Go build can download about 130 MiB of tools. Large projects can use several GB
+          of memory.
+          <a href="./pilot/licenses/NOTICE.md">Software notices</a>
+        </p>
+      </details>
+      <p v-if="scripts === 'auto'">
+        Automatic prioritizes the runtime SBOM. It may skip compilation or produce a partial
+        inventory. Check the coverage below each result.
+      </p>
+      <p v-else-if="scripts === 'run'">
+        Project scripts run in an isolated Linux guest. Builds can take over an hour. Keep this tab
+        open.
+      </p>
+    </form>
+    <div v-if="approval" class="approval" role="alert">
+      <strong>Allow this download for this build?</strong>
+      <p>
+        The project requested this URL. Check the address before sending a request. The browser
+        omits cookies and credentials.
+      </p>
+      <code>{{ approval.url }}</code>
+      <button type="button" class="button" @click="answer(false)">Deny</button>
+      <button type="button" class="button" @click="answer(true)">Allow download</button>
+    </div>
+    <div v-if="status" role="status" class="build-status">
+      <AppIcon v-if="buildRunning" name="refresh" class="spinning" />{{ status }}
+    </div>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <details v-if="log.length">
+      <summary>Build log</summary>
+      <pre tabindex="0">{{ log.join('\n') }}</pre>
+    </details>
+    <div v-for="result in results" :key="result.name" class="build-result">
+      <strong>{{
+        result.components === undefined ? 'Unscanned' : plural(result.components, 'component')
+      }}</strong>
+      <a :download="result.name" :href="result.artifact">{{ result.name }}</a>
+      <a v-if="result.sbom" :download="result.filename" :href="result.sbom">CycloneDX JSON</a>
+      <p>{{ result.scope }}</p>
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.browser-build {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: clamp(16px, 2vw, 24px);
+  margin-bottom: var(--section-gap);
+  overflow-wrap: anywhere;
+}
+h2 {
+  font-size: var(--text-lg);
+}
+p {
+  color: var(--muted);
+  margin: 5px 0 0;
+}
+form > p,
+details p {
+  font-size: var(--text-sm);
+}
+.build-source,
+.build-options {
+  display: grid;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  margin-top: 16px;
+}
+.build-options {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  font-weight: 600;
+}
+.input {
+  font-weight: 400;
+}
+details {
+  margin-top: 12px;
+}
+summary {
+  cursor: pointer;
+  width: fit-content;
+}
+a,
+summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+a:hover {
+  text-decoration: underline;
+}
+.approval,
+pre {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+  margin: 12px 0 0;
+}
+.approval {
+  border: 1px solid var(--warning);
+}
+.approval code {
+  display: block;
+  margin-block: 8px;
+}
+.approval button {
+  margin-right: 8px;
+}
+pre {
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.error {
+  color: var(--danger);
+}
+.build-status,
+.build-result {
+  display: flex;
+  gap: 4px 14px;
+  align-items: center;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.build-status svg {
+  flex: 0 0 16px;
+  height: 16px;
+  color: var(--accent);
+}
+.build-result {
+  flex-wrap: wrap;
+}
+.build-result p {
+  flex-basis: 100%;
+  margin: 0;
+}
+@media (max-width: 780px) {
+  .build-source,
+  .build-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

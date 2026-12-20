@@ -157,7 +157,7 @@ export async function runnerImports(
     source.writeFile(path, bytes)
   }
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     memoryMiB: 1024,
     mounts: { '/source': { fs: source, readOnly: true } },
   })

@@ -1,0 +1,89 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { directInventory, directSearch } from '../loader/direct-inventory.ts'
+import { buildTarget } from '../loader/direct-target.ts'
+import type { BuildResult } from '../pilot/messages.ts'
+import { sourceInventory } from '../pilot/source-inventory.ts'
+
+function output(): BuildResult {
+  const bundle = JSON.stringify({
+    bomFormat: 'CycloneDX',
+    components: [{ purl: 'pkg:npm/prod@1.0.0' }],
+  })
+  const lock = JSON.stringify({
+    packages: {
+      'node_modules/prod': { version: '1.0.0' },
+      'node_modules/tool': { version: '2.0.0', dev: true },
+    },
+  })
+  const sha = 'a'.repeat(40)
+  const files = new Map([['package-lock.json', new TextEncoder().encode(lock)]])
+  const declared = sourceInventory(files, 'app', sha)
+  if (!declared) {
+    throw new Error('Missing lockfile inventory')
+  }
+  return {
+    sha,
+    outputs: [
+      {
+        artifact: new File([], 'app.tar'),
+        scope: 'Bundle only.',
+        sbom: new File([bundle], 'app.cdx.json'),
+      },
+      declared,
+    ],
+  }
+}
+
+test('a build deduplicates versions and keeps declared dev tools out of shipped findings', async () => {
+  const { repository, packages } = await buildTarget('org/app', output())
+  const scan = { repository, matches: packages.map((pkg) => ({ ...pkg, advisories: [] })) }
+  assert.equal(packages.length, 2)
+  assert.deepEqual(
+    directSearch([scan], 'prod')
+      .hits.map((hit) => hit.kind)
+      .toSorted(),
+    ['image', 'lockfile'],
+  )
+  const [tool] = directSearch([scan], 'tool').hits
+  assert.equal(tool?.kind, 'lockfile')
+  assert.equal(tool.path, 'package-lock.json')
+  assert.equal(tool.versions[0]?.scope, 'dev')
+  const [inventory] = directInventory([scan])
+  assert.equal(inventory?.lockfiles.lockfiles[0]?.path, 'package-lock.json')
+  const service = inventory.services[0]
+  assert.equal(service?.lockfiles[0]?.path, 'package-lock.json')
+  assert.deepEqual(
+    service.declaredOnly.map((pkg) => pkg.name),
+    ['tool'],
+  )
+  assert.ok(service.reference.includes('including development packages'))
+})
+
+const noInventory = /No SBOM was generated/u
+
+test('an unscanned archive cannot stand in for a runtime inventory', async () => {
+  const result = output()
+  const missing = { artifact: new File([], 'rootfs.tar'), scope: 'No inventory available.' }
+  result.outputs.unshift(missing)
+  const { repository } = await buildTarget('org/app', result)
+  assert.equal(repository.imageError, 'rootfs.tar: No inventory available.')
+  assert.equal(repository.images[0]?.service, 'app.tar')
+  assert.ok(repository.images[0].reference.includes('Bundle only.'))
+  await assert.rejects(buildTarget('org/app', { ...result, outputs: [missing] }), noInventory)
+})
+
+test('a failed runtime assembly stays visible with only the executable available', async () => {
+  const { outputs, sha } = output()
+  const warning = 'Runtime assembly did not complete.'
+  const input = await buildTarget('org/app', {
+    outputs: outputs.slice(0, 1),
+    sha,
+    warnings: [warning],
+  })
+  assert.equal(input.repository.imageError, warning)
+  assert.equal(input.packages.length, 1)
+  const [inventory] = directInventory([{ repository: input.repository, matches: [] }])
+  assert.equal(inventory?.images.error, warning)
+})

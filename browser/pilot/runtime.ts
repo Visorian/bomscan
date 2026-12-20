@@ -417,7 +417,7 @@ done
 
 async function runtimeArchive(inputs: MemoryFs, populate: (vm: KernelHandle) => Promise<void>) {
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     memoryMiB: 1024,
     mounts: { '/inputs': { fs: inputs, readOnly: true } },
   })

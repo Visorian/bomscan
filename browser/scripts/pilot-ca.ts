@@ -67,7 +67,7 @@ export async function prepareCertificates(out: string): Promise<string> {
   const rows = await Promise.all(versions.map(async (version) => await stage(version)))
   return `## Debian certificate updates
 
-The pilot reads certificate files and package metadata from Debian's archived ca-certificates packages. It never installs these trust stores. Each package includes its copyright and license notices under usr/share/doc/ca-certificates. The corresponding sources accompany each archive.
+The browser reads certificate files and package metadata from Debian's archived ca-certificates packages. It never installs these trust stores. Each package includes its copyright and license notices under usr/share/doc/ca-certificates. The corresponding sources accompany each archive.
 
 ${rows.join('\n')}
 `

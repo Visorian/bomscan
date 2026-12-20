@@ -574,10 +574,10 @@ h3 .neutral {
   color: var(--accent);
   font-weight: 600;
 }
-#proxy p {
+#modes p {
   max-width: 76ch;
 }
-#proxy strong {
+#modes strong {
   color: var(--ink);
 }
 .checksums {

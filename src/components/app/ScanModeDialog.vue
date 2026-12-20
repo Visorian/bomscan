@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, useTemplateRef, watch } from 'vue'
 
 import { retryKey } from '../../../shared/browser-engine.ts'
-import type { GuestNetwork, GuestProgress } from '../../../shared/browser-engine.ts'
+import type { GuestProgress } from '../../../shared/browser-engine.ts'
 import {
   canRunLinux,
   direct,
@@ -11,16 +11,18 @@ import {
   modeName,
   modeNames,
   modeSummary,
-  guest,
+  buildMode,
+  buildRunning,
+  canBuild,
+  missing,
   tailnet,
   routeUnavailable,
 } from '../../composables/engine.ts'
-import { activate, disconnect, localRelay, testRelay } from '../../composables/relay.ts'
+import { activate, disconnect } from '../../composables/guest.ts'
 import AppIcon from './AppIcon.vue'
 
 const dialog = useTemplateRef<HTMLDialogElement>('dialog')
-const proposed = new URLSearchParams(location.search).get('wisp')
-const choice = ref<keyof typeof modeNames>(proposed ? 'relay' : 'direct')
+const choice = ref<keyof typeof modeNames>(mode.value)
 const starting = ref(false)
 const exit = ref('')
 const waitingForNode = computed(
@@ -31,16 +33,10 @@ const availableExit = computed(
     tailnet.value?.state === 'choose' &&
     tailnet.value.nodes.some((node) => !node.offline && node.address === exit.value),
 )
-const phone = navigator.maxTouchPoints > 0 && matchMedia('(pointer:coarse)').matches
-const address = ref(proposed || (phone ? '' : localRelay))
-const origin = location.origin
-const command = `bun bomscan-proxy.js --origin ${location.origin}`
-const copied = ref(false)
 const warning = ref('')
 const step = ref('')
 const detail = ref('')
 const log = ref<string[]>([])
-const verified = ref(false)
 const busy = ref(false)
 let check: AbortController | undefined
 
@@ -55,7 +51,7 @@ watch(
   (show) => {
     if (show && !dialog.value?.open) {
       if (!busy.value) {
-        choice.value = direct.value && proposed ? 'relay' : mode.value
+        choice.value = mode.value
       }
       dialog.value?.showModal()
     }
@@ -63,9 +59,8 @@ watch(
   { flush: 'post' },
 )
 
-watch([address, choice], () => {
+watch(choice, () => {
   warning.value = ''
-  verified.value = false
 })
 
 const progress: Omit<GuestProgress, 'signal'> = {
@@ -92,44 +87,42 @@ const progress: Omit<GuestProgress, 'signal'> = {
   },
 }
 
-async function copy(): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(command)
-    copied.value = true
-  } catch {
-    warning.value = 'Select the command and copy it manually.'
+function choose(): void {
+  if (buildRunning.value) {
+    return
+  }
+  if (choice.value === 'tailscale') {
+    void connect()
+    return
+  }
+  buildMode.value = choice.value === 'build'
+  const url = new URL(location.href)
+  if (buildMode.value) {
+    url.searchParams.set('build', '')
+  } else {
+    url.searchParams.delete('build')
+  }
+  history.replaceState(null, '', url)
+  close()
+  if (buildMode.value) {
+    location.hash = 'findings'
   }
 }
 
-async function connect(start: boolean, resume = false): Promise<void> {
+async function connect(resume = false): Promise<void> {
   if (busy.value || !canRunLinux) {
     return
   }
   warning.value = ''
-  verified.value = false
   busy.value = true
   check = new AbortController()
   log.value = []
   exit.value = ''
   tailnet.value = undefined
   try {
-    let network: GuestNetwork
-    if (choice.value === 'relay') {
-      progress.step('Testing the relay connection…')
-      const endpoint = await testRelay(address.value, check.signal)
-      verified.value = true
-      if (!start) {
-        return
-      }
-      network = { kind: 'relay', endpoint }
-    } else if (choice.value === 'tailscale') {
-      network = { kind: 'tailscale' }
-    } else {
-      return
-    }
     starting.value = true
     progress.step('Loading the Linux engine…')
-    await activate(network, { ...progress, signal: check.signal }, resume)
+    await activate({ ...progress, signal: check.signal }, resume)
     if (!warning.value) {
       close()
     }
@@ -153,7 +146,6 @@ async function stop(): Promise<void> {
   progress.step('Saving scans and stopping Linux…')
   try {
     await disconnect()
-    verified.value = false
     log.value = []
     warning.value = ''
     close()
@@ -184,35 +176,30 @@ onMounted(() => {
     return
   }
   const resume = sessionStorage.getItem(retryKey)
-  if (resume) {
-    sessionStorage.removeItem(retryKey)
-    if (resume === 'tailscale') {
-      choice.value = 'tailscale'
-    } else {
-      choice.value = 'relay'
-      address.value = resume
-    }
+  sessionStorage.removeItem(retryKey)
+  if (resume === 'tailscale') {
+    choice.value = 'tailscale'
     modeOpen.value = true
-    void connect(true, true)
+    void connect(true)
   }
 })
 </script>
 <template>
   <dialog
     ref="dialog"
-    class="relay-dialog"
-    aria-labelledby="relay-title"
+    class="mode-dialog"
+    aria-labelledby="mode-title"
     @cancel.prevent="cancel"
     @close="modeOpen = false"
   >
-    <div class="relay-head">
+    <div class="mode-head">
       <AppIcon name="engine" />
-      <h2 id="relay-title">Scan mode</h2>
+      <h2 id="mode-title">Scan mode</h2>
       <button type="button" class="button" aria-label="Close" @click="cancel">
         <AppIcon name="close" />
       </button>
     </div>
-    <div class="relay-body">
+    <div class="mode-body">
       <div class="active-mode" :class="{ offline: routeUnavailable }">
         <strong>{{ modeName }} {{ routeUnavailable ? 'disconnected' : 'active' }}</strong>
         <p>{{ modeSummary }}</p>
@@ -232,11 +219,19 @@ onMounted(() => {
           </button>
         </div>
         <p v-if="choice === 'direct'">
-          This tab reads files locally and contacts GitHub and OSV directly. To build from
-          Dockerfiles or pull registry images, choose Tailscale or the Bomscan relay. Both run Linux
-          in this tab.
+          Scan public GitHub lockfiles, SBOM files and local image archives. This tab contacts
+          GitHub and OSV directly.
         </p>
-        <div v-else-if="choice === 'tailscale'" class="relay-instructions">
+        <p v-else-if="choice === 'build' && canBuild">
+          Build a public Go, JavaScript or TypeScript project in this tab. Download the files and
+          CycloneDX SBOMs and see OSV matches in Findings. No sign-in or exit node required.
+        </p>
+        <p v-else-if="choice === 'build'">
+          Browser builds require HTTPS, WebAssembly and web workers. Try a supported desktop
+          browser.
+        </p>
+        <p v-else-if="!canRunLinux">The Linux engine requires {{ missing.join(', ') }}.</p>
+        <div v-else class="mode-instructions">
           <h3>Use an existing exit node</h3>
           <p>
             Sign in to Tailscale, then choose an
@@ -253,61 +248,7 @@ onMounted(() => {
             allows. Only run Dockerfiles you trust.
           </p>
         </div>
-        <template v-else>
-          <p>
-            Route Linux downloads through a trusted computer. The relay limits Dockerfile builds and
-            registry pulls to approved destinations.
-          </p>
-          <div v-if="!phone" class="relay-instructions">
-            <h3>1. Run the relay on this computer</h3>
-            <p>
-              <a download href="./bomscan-proxy.js">Download the relay</a>, then run this command
-              with Bun in your downloads folder. Leave the terminal open.
-            </p>
-            <div class="relay-command">
-              <code>{{ command }}</code>
-              <button type="button" class="button" @click="copy">
-                {{ copied ? 'Copied' : 'Copy' }}
-              </button>
-            </div>
-          </div>
-          <p v-else>
-            Use a trusted computer running the relay. The relay must allow {{ origin }} and be
-            reachable from this device over a secure WebSocket.
-          </p>
-          <div>
-            <label for="relay-address">{{
-              phone ? 'Secure relay address' : '2. Connect this browser'
-            }}</label>
-            <div class="relay-input">
-              <input
-                id="relay-address"
-                v-model="address"
-                :disabled="busy"
-                aria-label="Relay address"
-                placeholder="wss://…"
-                autocapitalize="off"
-                autocomplete="off"
-                spellcheck="false"
-              />
-              <button
-                class="button"
-                type="button"
-                :disabled="busy || !address.trim()"
-                @click="connect(false)"
-              >
-                Test relay
-              </button>
-            </div>
-            <p v-if="verified" class="relay-ok" role="status">
-              Relay reachable. Ready to start Linux.
-            </p>
-            <p v-else-if="proposed && address === proposed">
-              This link supplied a relay address. Check that you trust it before connecting.
-            </p>
-          </div>
-        </template>
-        <p v-if="choice !== 'direct'" class="relay-hint">
+        <p v-if="choice === 'tailscale' && canRunLinux" class="mode-hint">
           The first start may reload this tab and take a few minutes. Save edits first. Your public
           repository list carries over. Linux keeps its own scan history and credentials.
         </p>
@@ -317,7 +258,7 @@ onMounted(() => {
         <p v-else-if="tailnet.state === 'unavailable'" role="status">
           Waiting for exit node {{ tailnet.node }}. Linux downloads are blocked until it connects.
         </p>
-        <div v-else-if="tailnet.state === 'login'" class="relay-instructions">
+        <div v-else-if="tailnet.state === 'login'" class="mode-instructions">
           <h3>Authorize this browser</h3>
           <p>
             Open Tailscale in a new tab and approve the temporary bomscan device. Return here to
@@ -331,7 +272,7 @@ onMounted(() => {
             >Sign in to Tailscale</a
           >
         </div>
-        <div v-else-if="tailnet.state === 'choose'" class="relay-instructions">
+        <div v-else-if="tailnet.state === 'choose'" class="mode-instructions">
           <template v-if="tailnet.nodes.length">
             <label for="exit-node">Exit node</label>
             <select id="exit-node" v-model="exit" class="input">
@@ -359,27 +300,20 @@ onMounted(() => {
         </div>
       </template>
       <template v-if="!direct">
-        <p v-if="guest?.network.kind === 'relay'">
-          Linux connects through <strong>{{ guest.network.endpoint }}</strong>. Keep this relay
-          running. Only approved destinations are available.
-        </p>
-        <p v-else-if="tailnet && 'node' in tailnet">
+        <p v-if="tailnet && 'node' in tailnet">
           Exit node <strong>{{ tailnet.node }}</strong>.
           {{
             routeUnavailable
-              ? 'Waiting for the exit node to reconnect. No traffic is sent to the Bomscan relay.'
+              ? 'Waiting for the exit node to reconnect. Linux downloads are blocked.'
               : 'Tailnet access rules apply to all builds in this tab.'
           }}
         </p>
-        <p class="relay-hint">
-          Switch to Direct to stop Linux and return to your browser scans. You can then choose a
-          different connection.
-        </p>
+        <p class="mode-hint">Disconnect to stop Linux and return to your browser scans.</p>
       </template>
       <p
         v-if="busy && (!starting || !tailnet || tailnet.state === 'connected')"
         role="status"
-        class="relay-step"
+        class="mode-step"
       >
         <AppIcon name="refresh" class="spinning" />{{ step }} {{ detail }}
       </p>
@@ -388,19 +322,30 @@ onMounted(() => {
         <pre>{{ log.join('\n') }}</pre>
       </details>
     </div>
-    <div class="relay-actions">
+    <div class="mode-actions">
       <p v-if="warning" class="error" role="alert">{{ warning }}</p>
       <button type="button" class="button" :disabled="busy && !direct" @click="cancel">
         {{ starting ? 'Cancel setup' : 'Close' }}
       </button>
       <button
-        v-if="direct && !starting && choice !== 'direct'"
+        v-if="direct && !starting && (choice !== mode || choice === 'build')"
         type="button"
         class="button button-primary"
-        :disabled="busy || (choice === 'relay' && !address.trim())"
-        @click="connect(true)"
+        :disabled="
+          busy ||
+          buildRunning ||
+          (choice === 'tailscale' && !canRunLinux) ||
+          (choice === 'build' && !canBuild)
+        "
+        @click="choose"
       >
-        {{ choice === 'tailscale' ? 'Connect to Tailscale' : 'Start Linux engine' }}
+        {{
+          choice === 'tailscale'
+            ? 'Connect to Tailscale'
+            : choice === 'build'
+              ? 'Use browser build'
+              : 'Switch to Direct'
+        }}
       </button>
       <button
         v-else-if="waitingForNode"
@@ -418,13 +363,13 @@ onMounted(() => {
         :disabled="busy"
         @click="stop"
       >
-        Switch to Direct
+        Disconnect Tailscale
       </button>
     </div>
   </dialog>
 </template>
 <style scoped>
-.relay-dialog {
+.mode-dialog {
   width: min(548px, calc(100vw - 28px));
   max-width: none;
   max-height: calc(100dvh - 40px);
@@ -436,7 +381,7 @@ onMounted(() => {
   box-shadow: 0 24px 70px #0005;
   overflow-wrap: anywhere;
 }
-.relay-dialog[open] {
+.mode-dialog[open] {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   grid-template-columns: minmax(0, 1fr);
@@ -449,7 +394,7 @@ onMounted(() => {
 }
 .mode-options {
   display: grid;
-  grid-template-columns: 0.8fr 1fr 1.2fr;
+  grid-template-columns: 0.8fr 1.65fr 1fr;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   padding: 3px;
@@ -470,48 +415,46 @@ onMounted(() => {
   background: var(--surface);
   color: var(--text);
 }
-.relay-instructions p + p,
-.relay-instructions .button-primary {
+.mode-instructions p + p,
+.mode-instructions .button-primary {
   margin-top: 12px;
 }
-.relay-instructions select {
+.mode-instructions select {
   width: 100%;
 }
-.relay-dialog::backdrop {
+.mode-dialog::backdrop {
   background: #080b13a6;
 }
-.relay-head,
-.relay-actions,
-.relay-command,
-.relay-input,
-.relay-step {
+.mode-head,
+.mode-actions,
+.mode-step {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.relay-head,
-.relay-actions {
+.mode-head,
+.mode-actions {
   padding: 16px 22px;
 }
-.relay-head {
+.mode-head {
   padding-bottom: 0;
 }
-.relay-head > svg {
+.mode-head > svg {
   color: var(--accent);
   width: 22px;
   height: 22px;
 }
-.relay-head h2 {
+.mode-head h2 {
   flex: 1;
   font-size: 1.16rem;
   margin: 0;
 }
-.relay-head button {
+.mode-head button {
   padding: 6px;
   border-color: transparent;
   background: transparent;
 }
-.relay-body {
+.mode-body {
   overflow: auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -519,102 +462,64 @@ onMounted(() => {
   padding: 12px 22px 22px;
   line-height: 1.52;
 }
-.relay-body p,
-.relay-body h3 {
+.mode-body p,
+.mode-body h3 {
   margin: 0;
 }
-.relay-body h3,
-.relay-body label {
+.mode-body h3,
+.mode-body label {
   display: block;
   color: var(--text);
   font-size: var(--text-md);
   font-weight: 650;
   margin-bottom: 6px;
 }
-.relay-body p {
+.mode-body p {
   color: var(--muted);
 }
-.relay-body a:not(.button) {
+.mode-body a:not(.button) {
   font-weight: 600;
   color: var(--accent);
   text-decoration: underline;
 }
-.relay-actions .error {
+.mode-actions .error {
   margin: 0;
   flex-basis: 100%;
   max-height: 20dvh;
   overflow: auto;
   color: var(--danger);
 }
-.relay-body .relay-ok {
-  color: var(--ready);
-}
-.relay-body .relay-step {
+.mode-body .mode-step {
   color: var(--text);
 }
-.relay-step svg {
+.mode-step svg {
   width: 16px;
   height: 16px;
   flex-shrink: 0;
 }
-.relay-input input {
-  flex: 1;
-  min-width: 0;
-  width: 100%;
-  height: 38px;
-  border: 1px solid var(--line-strong);
-  border-radius: 7px;
-  padding: 0 10px;
-  background: var(--sunken);
-  color: var(--text);
-  font: inherit;
-}
-.relay-input + p {
-  margin-top: 7px;
-  font-size: var(--text-sm);
-}
-.relay-command,
 pre {
   padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--sunken);
   margin: 10px 0 0;
-}
-.relay-command code {
-  flex: 1;
-  min-width: 0;
-  font-size: var(--text-sm);
-  white-space: pre-wrap;
-}
-pre {
   max-height: 160px;
   overflow: auto;
   white-space: pre-wrap;
 }
-.relay-hint {
+.mode-hint {
   font-size: var(--text-sm);
 }
-.relay-actions {
+.mode-actions {
   border-top: 1px solid var(--line);
   justify-content: flex-end;
   flex-wrap: wrap;
 }
 @media (max-width: 500px) {
-  .relay-head,
-  .relay-actions,
-  .relay-body {
+  .mode-head,
+  .mode-actions,
+  .mode-body {
     padding-inline: 16px;
-  }
-  .relay-input input {
-    font-size: 16px;
-  }
-  .relay-command {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .relay-command button {
-    justify-self: end;
   }
 }
 </style>

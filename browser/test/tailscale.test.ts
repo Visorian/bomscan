@@ -101,7 +101,7 @@ test('setup rejects an unexpected sign-in host and can be cancelled with no exit
 })
 
 test('Tailscale uses a temporary identity and has no relay destinations', () => {
-  const spec = networkSpec({ kind: 'tailscale' })
+  const spec = networkSpec()
   assert.deepEqual(spec.backend, { kind: 'wisp', servers: [] })
   assert.equal(spec.tailscale?.ephemeral, true)
 })

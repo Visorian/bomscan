@@ -54,7 +54,7 @@ with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.
 
 ### Browser and unkernel checks
 
-- **Browser build:** install `browser/` (`bun install --cwd browser --frozen-lockfile`) and run `bun run --cwd browser check` (format check, oxlint, `tsc` for loader/proxy/scripts/service worker, and `bun test` covering the Wisp proxy against the pinned SDK client). The root check excludes `browser/`.
+- **Browser build.** Run `bun install --cwd browser --frozen-lockfile` and `bun run --cwd browser check`. The browser package has its own formatting, lint, type checks and Bun tests for the dashboard loader, build workers and Tailscale guest. The root check excludes `browser/`. To try the full flow, [build and serve the static site](browser.md#build-and-run-the-static-site-locally).
 - **unkernel runner:** run `bun run --cwd engine-vm check` to type-check against the pinned SDK. Manual guest boot and build checks are documented in [Inventory engine](engine.md#unkernel-runtime).
 
 ## Recording test fixtures
@@ -127,7 +127,7 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `shared/fixed-versions.ts`       | First version fixing a finding, shared by Remediation and Findings                  |
 | `shared/version-range.ts`        | SemVer ordering and package search range syntax                                     |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
-| `browser/`                       | Dashboard loader, Linux networking, Wisp proxy, and static browser build            |
+| `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |
 | `tools/`                         | Builds `bomscan-engine` and optional pinned Syft                                    |
 | `src/App.vue`                    | Page shell with hash navigation between tabs                                        |
 | `src/components/`                | Findings, Inventory, and Settings pages and section navigation                      |

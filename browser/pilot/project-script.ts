@@ -369,7 +369,7 @@ export async function projectBuild(
   const file = buildFiles(inputs, approve, log)
   const vm = await createKernel({
     commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     // Workspace type checking can exceed 1 GiB. Use the desktop guest limit
     // for pnpm workspaces only. Wasm pages are committed as the guest uses them.
     memoryMiB: pnpm !== undefined && files.has('pnpm-workspace.yaml') ? 3584 : 1024,

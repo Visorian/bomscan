@@ -9,7 +9,7 @@ import PackageVersions from './PackageVersions.vue'
 
 const { service, imported = false } = defineProps<{
   readonly service: ServiceComparison
-  /** Whether this service belongs to a directly imported external target without lockfiles. */
+  /** Whether this service belongs to a directly imported external target. */
   readonly imported?: boolean
 }>()
 const ids = useId()
@@ -213,6 +213,18 @@ function plural(count: number, one: string, many: string): string {
         </p>
       </section>
 
+      <section v-if="imported && service.declaredOnly.length" :aria-labelledby="`${ids}-locked`">
+        <h3 :id="`${ids}-locked`">Only in the lockfile</h3>
+        <p class="inventory-help">
+          These versions were absent from the scanned artifacts. They can include development tools
+          or dependencies bundled without package metadata.
+        </p>
+        <PackageTable
+          :label="`${service.service}: lockfile only`"
+          :packages="service.declaredOnly"
+          paths
+        />
+      </section>
       <section v-if="!imported" :aria-labelledby="`${ids}-declared`">
         <h3 :id="`${ids}-declared`">Declared at runtime but not observed</h3>
         <p class="inventory-help">

@@ -5,6 +5,7 @@ import type { ApplicationStatus } from '../../../server/status.ts'
 import {
   direct,
   canRunLinux,
+  buildRunning,
   modeOpen,
   missing,
   pages,
@@ -22,7 +23,8 @@ import RepositorySettings from './RepositorySettings.vue'
 import ServiceWorkspaces from './ServiceWorkspaces.vue'
 import SettingsNav from './SettingsNav.vue'
 
-const { active, current, mobile, error, loading, status } = defineProps<{
+const { active, current, mobile, error, loading, status, scanVersion } = defineProps<{
+  readonly scanVersion: number
   readonly current: string
   readonly active: boolean
   readonly mobile: boolean
@@ -32,6 +34,14 @@ const { active, current, mobile, error, loading, status } = defineProps<{
 }>()
 const emit = defineEmits<{ refresh: []; targetsChanged: [] }>()
 const imports = useImports(() => emit('targetsChanged'))
+watch(
+  () => scanVersion,
+  () => {
+    if (direct.value && imports.targets.value) {
+      void imports.load()
+    }
+  },
+)
 // A saved connection changes the status the top bar shows.
 const session = useSettings((part) => {
   emit('refresh')
@@ -96,9 +106,10 @@ onMounted(() => {
       </div>
       <div class="page-actions">
         <button
-          v-if="canRunLinux && (!direct || current !== 'settings-computed')"
+          v-if="pages && (!direct || current !== 'settings-computed')"
           class="button"
           type="button"
+          :disabled="buildRunning"
           @click="modeOpen = true"
         >
           <AppIcon name="engine" />Scan mode
@@ -144,27 +155,26 @@ onMounted(() => {
               <div class="settings-section-heading">
                 <h2>Computed SBOMs</h2>
                 <p>
-                  Build from a trusted repository’s Dockerfile without a prebuilt application image.
-                  The Linux engine runs in this tab. Choose a Tailscale exit node or a Bomscan relay
-                  to download base images and dependencies.
+                  Choose Direct browser build to scan a public Go, JavaScript or TypeScript project
+                  in Findings. Coverage depends on the project and its Dockerfile.
                 </p>
               </div>
               <div class="settings-fields">
-                <template v-if="canRunLinux">
-                  <p>
-                    Start the engine, then choose which repositories can run Dockerfiles. Public
-                    lockfile scans and file imports also work in Direct mode.
-                  </p>
-                  <div>
-                    <button class="button button-primary" type="button" @click="modeOpen = true">
-                      <AppIcon name="engine" />Choose scan mode
-                    </button>
-                  </div>
-                </template>
-                <p v-else>
-                  This browser lacks {{ missing.join(', ') }}. For Dockerfile builds, open this
-                  dashboard in a supported desktop browser or use the <a href="./#cli">CLI</a>.
+                <p v-if="canRunLinux">
+                  To run Dockerfile commands with network access or pull registry images, connect
+                  the Linux engine to a Tailscale exit node. Only run Dockerfiles you trust.
                 </p>
+                <p v-else>The networked Linux engine requires {{ missing.join(', ') }}.</p>
+                <div>
+                  <button
+                    class="button button-primary"
+                    type="button"
+                    :disabled="buildRunning"
+                    @click="modeOpen = true"
+                  >
+                    <AppIcon name="engine" />Choose scan mode
+                  </button>
+                </div>
                 <p><a href="#settings-imports">Scan an image or SBOM file</a></p>
               </div>
             </section>

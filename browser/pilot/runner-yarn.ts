@@ -329,7 +329,7 @@ export async function runnerYarn(
   let phase1Tar: Uint8Array<ArrayBuffer>
   const dir = plan.workdir === '/' ? '' : plan.workdir
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     net: fetchRoutes(undefined, { 'npm.invalid': yarnManifestHandler(pins, names, log) }),
     memoryMiB: 2048,
     mounts: { '/archives': { fs: inputs, readOnly: true } },

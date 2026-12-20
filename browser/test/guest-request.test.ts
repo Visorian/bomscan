@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import { fetchOver } from 'unkernel/web'
 
-import { guestRequest } from '../loader/relay.ts'
+import { guestRequest } from '../loader/guest-request.ts'
 
 test('rejects non-API destinations', () => {
   for (const path of [

@@ -1,14 +1,25 @@
 /** The Pages implementation of the same operations the Vue dashboard uses on the server. */
-import type { FeedRepository, FeedImage } from '../../shared/findings-model.ts'
+import type { FeedRepository } from '../../shared/findings-model.ts'
 import { importStorageKey, importTargetName, isImportStorageKey } from '../../shared/import-keys.ts'
-import { array, fields, string } from '../../shared/json.ts'
+import { fields, string } from '../../shared/json.ts'
 import { RepositoryProblem } from '../../shared/repository-problem.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import type { Settings } from '../../shared/settings-model.ts'
+import type { BuildResult } from '../pilot/messages.ts'
 import { directFindings, UNAVAILABLE } from './advisories.ts'
 import { directInventory, directSearch } from './direct-inventory.ts'
-import { remove, save, select, selection, snapshot, snapshots } from './direct-store.ts'
+import {
+  insertBuild,
+  remove,
+  save,
+  select,
+  selection,
+  snapshot,
+  snapshots,
+} from './direct-store.ts'
 import type { Snapshot } from './direct-store.ts'
+import { blank, buildTarget, localTarget } from './direct-target.ts'
+import type { ScanInput } from './direct-target.ts'
 import { checkRepository, githubSbom } from './repository.ts'
 import { inventory, matchPackages } from './scan.ts'
 import type { LocatedPackage, ScanRequest } from './scan.ts'
@@ -19,7 +30,6 @@ interface Options {
   readonly signal?: AbortSignal
 }
 
-const TARGET = /^[a-z0-9][a-z0-9._/-]{0,199}$/u
 let githubToken = ''
 
 async function settings(): Promise<Settings> {
@@ -80,36 +90,10 @@ async function changeSettings(body: unknown, signal: AbortSignal): Promise<Setti
         throw new Error(`GitHub could not verify this token (HTTP ${result.status}).`)
       }
     }
-    // Never persist the token in the scan database, or send it to the optional relay.
+    // Never persist the token in the scan database.
     githubToken = token
   }
   return await settings()
-}
-
-function blank(repository: string): FeedRepository {
-  return {
-    repository,
-    artifactId: null,
-    contract: null,
-    ignores: [],
-    imageError: null,
-    imageState: 'none',
-    images: [],
-    importKind: null,
-    lockfiles: {
-      checkedAt: null,
-      collected: false,
-      complete: false,
-      lockfiles: [],
-      problem: null,
-      treeProblem: null,
-    },
-    matchedAt: null,
-    matchError: null,
-    position: null,
-    scannedAt: null,
-    unresolved: 0,
-  }
 }
 
 type Progress = (step: string) => void
@@ -122,7 +106,7 @@ async function match(
   progress: Progress,
 ): Promise<Snapshot> {
   if (packages.length === 0) {
-    throw new Error('No supported package versions found. Vulnerability status is unknown.')
+    throw new Error('No supported package versions found.')
   }
   const update = (checked: number): void => {
     progress(`Checking ${checked} of ${packages.length} package versions with OSV`)
@@ -139,83 +123,6 @@ async function match(
     matches,
     findings,
     document,
-  }
-}
-
-function localTarget(body: unknown): {
-  repository: FeedRepository
-  document: unknown
-  packages: LocatedPackage[]
-} {
-  const input = fields(body)
-  const name = string(input.get('target')).trim()
-  if (!TARGET.test(name) || name.includes('..') || name.includes('//') || name.endsWith('/')) {
-    throw new Error(
-      'Use a lowercase target name with letters, digits, dots, underscores, slashes or hyphens.',
-    )
-  }
-  const items = array(input.get('items'))
-  const images: FeedImage[] = []
-  const packages = new Map<string, LocatedPackage>()
-  const entries = items.flatMap((item) => {
-    const data = fields(item)
-    const document = data.get('document')
-    const sbom = fields(document)
-    if (sbom.get('schema') === 'bomscan.sboms/v1') {
-      return array(sbom.get('images'))
-    }
-    const service = string(data.get('service') ?? name)
-    return [
-      {
-        service,
-        reference: service,
-        source: data.get('source') === 'archive' ? 'bomscan Wasm' : 'file',
-        sbom: document,
-      },
-    ]
-  })
-  for (const entry of entries) {
-    const image = fields(entry)
-    const service = string(image.get('service'))
-    if (images.some((existing) => existing.service === service)) {
-      throw new Error(`Duplicate service “${service}”. Choose unique filenames.`)
-    }
-    const info = inventory(image.get('sbom'), service)
-    for (const pkg of info.packages) {
-      const key = JSON.stringify([pkg.ecosystem, pkg.name, pkg.version])
-      const previous = packages.get(key)
-      packages.set(
-        key,
-        previous
-          ? { ...pkg, locations: [...(previous.locations ?? []), ...(pkg.locations ?? [])] }
-          : pkg,
-      )
-    }
-    images.push({
-      service,
-      source: string(image.get('source') ?? 'file'),
-      reference: string(image.get('reference') ?? service),
-      components: info.components,
-      unmatched: info.skipped,
-      computed: false,
-    })
-  }
-  const document =
-    items.length === 1
-      ? fields(items[0]).get('document')
-      : { schema: 'bomscan.sboms/v1', images: entries }
-  return {
-    repository: {
-      ...blank(importStorageKey(name)),
-      contract: 'imported',
-      imageState: 'read',
-      images,
-      importKind: 'local',
-      scannedAt: Date.now(),
-      unresolved: images.reduce((sum, image) => sum + image.unmatched, 0),
-    },
-    document,
-    packages: [...packages.values()],
   }
 }
 
@@ -289,13 +196,61 @@ function failedRead(
   }
 }
 
+function failedMatch(input: ScanInput, error: unknown, saved?: Snapshot): Snapshot {
+  const message = problem(error)
+  // Keep the last complete report on failed refreshes. On a first scan the
+  // inventory and download are still useful even when OSV is unavailable.
+  const retained =
+    saved && saved.repository.matchedAt !== null
+      ? saved
+      : {
+          repository: input.repository,
+          document: input.document,
+          matches: Array.from(input.packages, (pkg) => ({ ...pkg, advisories: [] })),
+          findings: [],
+        }
+  return {
+    ...retained,
+    repository: {
+      ...retained.repository,
+      matchError:
+        retained.repository.matchedAt === null
+          ? `Vulnerability status unknown. ${message}`
+          : `Showing the previous scan. ${message}`,
+    },
+  }
+}
+
+/** Keep artifact downloads in the tab. Persist only the SBOMs and OSV snapshot. */
+export async function saveBuild(
+  repository: string,
+  build: BuildResult,
+  signal: AbortSignal,
+  progress: Progress,
+): Promise<string> {
+  const [repo] = publicRepositoryNames([repository])
+  if (repo === undefined) {
+    throw new Error('Enter a public GitHub repository.')
+  }
+  const target = `${repo.replaceAll(/\.{2,}/gu, '-')}-${build.sha.slice(0, 10)}`
+  const input = await buildTarget(target, build)
+  signal.throwIfAborted()
+  let result: Snapshot
+  try {
+    result = await match(input.repository, input.document, input.packages, signal, progress)
+  } catch (error) {
+    signal.throwIfAborted()
+    result = failedMatch(input, error)
+  }
+  signal.throwIfAborted()
+  return await insertBuild(result)
+}
+
 async function check(name: string, signal: AbortSignal, progress: Progress): Promise<void> {
   const saved = await snapshot(name)
   const previous = saved?.repository ?? blank(name)
   const imported = isImportStorageKey(name)
-  let input:
-    | { repository: FeedRepository; document: unknown; packages: readonly LocatedPackage[] }
-    | undefined
+  let input: ScanInput | undefined
   let result: Snapshot
   try {
     if (imported) {
@@ -321,29 +276,8 @@ async function check(name: string, signal: AbortSignal, progress: Progress): Pro
     result = await match(input.repository, input.document, input.packages, signal, progress)
   } catch (error) {
     signal.throwIfAborted()
-    const message = problem(error)
     if (input) {
-      // Keep the last complete report on failed refreshes. On a first scan the
-      // inventory and download are still useful even when OSV is unavailable.
-      const retained =
-        saved && saved.repository.matchedAt !== null
-          ? saved
-          : {
-              repository: input.repository,
-              document: input.document,
-              matches: Array.from(input.packages, (pkg) => ({ ...pkg, advisories: [] })),
-              findings: [],
-            }
-      result = {
-        ...retained,
-        repository: {
-          ...retained.repository,
-          matchError:
-            retained.repository.matchedAt === null
-              ? `Vulnerability status unknown. ${message}`
-              : `Showing the previous scan. ${message}`,
-        },
-      }
+      result = failedMatch(input, error, saved)
     } else {
       result = failedRead(previous, saved, error)
     }
@@ -464,9 +398,7 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
       }
     }
     default: {
-      throw new Error(
-        'This operation requires the Linux engine. Choose Tailscale or Bomscan relay in Scan mode.',
-      )
+      throw new Error('This operation requires the Linux engine. Choose Tailscale in Scan mode.')
     }
   }
 }
