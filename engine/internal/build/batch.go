@@ -13,6 +13,42 @@ import (
 	"github.com/moby/patternmatcher"
 )
 
+// BaseSelections carries verified platform image digests from host preflight
+// to the worker in the same CLI invocation. Only the host writes the map.
+type BaseSelections struct {
+	mu      sync.Mutex
+	Digests map[string]v1.Hash
+}
+
+func (b *BaseSelections) record(reference string, platform v1.Platform, digest v1.Hash) {
+	if b == nil || strings.Contains(reference, "@") {
+		return
+	}
+	canonical, ok := canonicalBaseRef(reference)
+	if !ok {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.Digests == nil {
+		b.Digests = make(map[string]v1.Hash)
+	}
+	b.Digests[platform.String()+"\n"+canonical] = digest
+}
+
+func (b *BaseSelections) resolve(reference string, platform v1.Platform) string {
+	if b == nil || len(b.Digests) == 0 {
+		return reference
+	}
+	canonical, ok := canonicalBaseRef(reference)
+	if ok {
+		if digest, found := b.Digests[platform.String()+"\n"+canonical]; found {
+			return reference + "@" + digest.String()
+		}
+	}
+	return reference
+}
+
 type baseCacheKey struct {
 	cacheRoot string
 	reference string

@@ -249,7 +249,7 @@ func checkCachedSyftFetch(t *testing.T, mode string) {
 		out := filepath.Join(t.TempDir(), "out")
 		var stdout bytes.Buffer
 		if err := run(t.Context(), []string{"fetch", "--image", ref.Name(), "--cache", cache, "--output", out,
-			"--no-export-image", "--cataloger", mode, "--syft", syft}, false, &stdout, io.Discard); err != nil {
+			"--no-export-image", "--cataloger", mode, "--syft", syft}, nil, &stdout, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(filepath.Join(out, "image")); !errors.Is(err, os.ErrNotExist) {
@@ -319,7 +319,7 @@ func TestFetchReusesCachedSBOMAndPreservesIndependentLayout(t *testing.T) {
 		err := run(t.Context(), []string{
 			"fetch", "--image", repo, "--platform", "linux/amd64",
 			"--cataloger", "syft", "--syft", fakeSyft, "--cache", cache, "--output", output,
-		}, false, &stdout, &stderr)
+		}, nil, &stdout, &stderr)
 		if err != nil {
 			t.Fatalf("fetch failed: %v\n%s", err, stderr.String())
 		}

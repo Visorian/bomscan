@@ -55,7 +55,7 @@ func TestMain(m *testing.M) {
 			}
 		case "__engine":
 			// Stands in for the outer engine process that the test kills.
-			if err := Enter(context.Background(), os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			if err := Enter(context.Background(), os.Args[2:], nil, os.Stdout, os.Stderr); err != nil {
 				os.Exit(1)
 			}
 			os.Exit(0)
@@ -136,7 +136,7 @@ func TestExitedRunReleasesLargeSpecWriter(t *testing.T) {
 	defer cancel()
 	var logs bytes.Buffer
 	start := time.Now()
-	if err := Enter(ctx, []string{"pipe-exit"}, io.Discard, &logs); err != nil {
+	if err := Enter(ctx, []string{"pipe-exit"}, nil, io.Discard, &logs); err != nil {
 		t.Fatalf("worker did not release the spec writer: %v\n%s", err, &logs)
 	}
 	if time.Since(start) >= 4*time.Second {

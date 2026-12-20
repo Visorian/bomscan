@@ -83,6 +83,7 @@ type Options struct {
 	Log              io.Writer
 	StageConcurrency int
 	Batch            *BatchCache
+	PrecheckedBases  *BaseSelections
 	EngineSHA256     string
 	Verify           bool
 	Strict           bool
@@ -874,7 +875,8 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 				return s, "", false, errWarmMiss
 			}
 		} else {
-			img, err = store.ResolveBase(ctx, reference, e.options.Platform)
+			pinned := e.options.PrecheckedBases.resolve(reference, e.options.Platform)
+			img, err = store.ResolveBase(ctx, pinned, e.options.Platform)
 			if err != nil {
 				return s, "", false, err
 			}
@@ -884,6 +886,9 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 			return s, "", false, err
 		}
 		digest = hash.String()
+		if e.warmCheckOnly {
+			e.options.PrecheckedBases.record(reference, e.options.Platform, hash)
+		}
 		config, err := img.ConfigFile()
 		if err != nil {
 			return s, "", false, err

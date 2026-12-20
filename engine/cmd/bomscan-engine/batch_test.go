@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Visorian/bomscan/engine/internal/build"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -58,7 +59,7 @@ func TestBatchManifestValidation(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stdout, stderr bytes.Buffer
-			err := run(t.Context(), []string{"build-batch", "--manifest", path, "--syft", fakeSyft}, false, &stdout, &stderr)
+			err := run(t.Context(), []string{"build-batch", "--manifest", path, "--syft", fakeSyft}, nil, &stdout, &stderr)
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want substring %q", err, tc.wantErr)
 			}
@@ -109,7 +110,7 @@ func TestSyftBatchPreparesTargetsConcurrently(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	err = run(ctx, []string{"build-batch", "--manifest", path, "--cache", t.TempDir(), "--cataloger", "syft", "--syft", "true"}, true, &stdout, &stderr)
+	err = run(ctx, []string{"build-batch", "--manifest", path, "--cache", t.TempDir(), "--cataloger", "syft", "--syft", "true"}, &build.BaseSelections{}, &stdout, &stderr)
 	mu.Lock()
 	defer mu.Unlock()
 	if !errors.Is(err, context.Canceled) || !maps.Equal(lookups, map[string]bool{"first": true, "second": true}) {
@@ -386,7 +387,7 @@ func TestBatchModeParityReusePipeliningAndCancellation(t *testing.T) {
 				t.Fatalf("%s mut2 bases = %v, want %v", label, got, want)
 			}
 			if heads, gets := tagHeads.Load(), tagGets.Load(); heads != wantHeads || gets != wantGets {
-				t.Fatalf("%s tag requests = %d HEAD, %d GET, want %d HEAD, %d GET", label, heads, gets, wantHeads, wantGets)
+				t.Errorf("%s tag requests = %d HEAD, %d GET, want %d HEAD, %d GET", label, heads, gets, wantHeads, wantGets)
 			}
 			if n := pinnedRequests.Load(); n > 1 || (label != "cold" && n != 0) {
 				t.Fatalf("%s batch made %d pinned manifest requests", label, n)
@@ -395,10 +396,37 @@ func TestBatchModeParityReusePipeliningAndCancellation(t *testing.T) {
 
 		runBatch("cold", d1, 0, 1)
 		runBatch("warm", d1, 1, 0)
+
+		// A changed step needs a worker, but preflight already checked the tag
+		// and selected its platform image for this invocation.
+		changeStep := func(dir string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(ctxDir, "Dockerfile.mut2"), []byte("FROM "+mutRefImplicit+"\nWORKDIR /"+dir+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		changeStep("batch")
+		runBatch("changed-step", d1, 1, 0)
+		t.Run("single build with a changed step", func(t *testing.T) {
+			changeStep("single")
+			tagHeads.Store(0)
+			tagGets.Store(0)
+			out := filepath.Join(workspace, "single")
+			cmd := exec.CommandContext(t.Context(), binary, "build", "--cache", cache, "--output", out, "--file", "Dockerfile.mut2", "--syft", syft, ctxDir)
+			if logs, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("single build failed: %v\n%s", err, logs)
+			}
+			if got := readBases(out); !maps.Equal(got, map[string]string{mutRefImplicit: d1.String()}) {
+				t.Fatalf("single build bases = %v", got)
+			}
+			if heads, gets := tagHeads.Load(), tagGets.Load(); heads != 1 || gets != 0 {
+				t.Fatalf("single build tag requests = %d HEAD, %d GET, want 1 HEAD, 0 GET", heads, gets)
+			}
+		})
 		if err := remote.Write(tag, img2); err != nil {
 			t.Fatal(err)
 		}
-		// A miss discards the host results. The worker resolves the tag again.
+		// The new manifest is not cached, so the worker must fetch it.
 		runBatch("moved", d2, 1, 1)
 		runBatch("warm-moved", d2, 1, 0)
 	})

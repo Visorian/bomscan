@@ -17,7 +17,6 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/build"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
-	"github.com/Visorian/bomscan/engine/internal/kernel"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sync/errgroup"
 )
@@ -81,7 +80,7 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-func runBuildBatch(ctx context.Context, args []string, worker bool, stdout, stderr io.Writer) error {
+func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelections, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("build-batch", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var manifestPath, cache, defaultPlatform, syft, catalogerMode string
@@ -178,15 +177,16 @@ func runBuildBatch(ctx context.Context, args []string, worker bool, stdout, stde
 	} else {
 		syft = ""
 	}
-	if !worker {
-		if ok, preErr := tryBatchWarmPrecheck(ctx, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr); preErr != nil {
+	if worker == nil {
+		bases := new(build.BaseSelections)
+		if ok, preErr := tryBatchWarmPrecheck(ctx, bases, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr); preErr != nil {
 			return preErr
 		} else if ok {
 			return nil
 		}
-		return kernel.Enter(ctx, args, stdout, stderr)
+		return enterWorker(ctx, args, bases, stdout, stderr)
 	}
-	return executeBatch(ctx, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr)
+	return executeBatch(ctx, worker, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr)
 }
 
 // tryBatchWarmPrecheck attempts to satisfy an entire warm batch directly on the
@@ -194,6 +194,7 @@ func runBuildBatch(ctx context.Context, args []string, worker bool, stdout, stde
 // staging directories are removed and the caller falls back to kernel.Enter.
 func tryBatchWarmPrecheck(
 	ctx context.Context,
+	bases *build.BaseSelections,
 	targets []resolvedBatchTarget,
 	privateContexts []string,
 	goProxyCfg depcache.GoProxyConfig,
@@ -260,6 +261,7 @@ func tryBatchWarmPrecheck(
 				Args:             tgt.BuildArgs,
 				Log:              &hit.logs,
 				Batch:            batchCache,
+				PrecheckedBases:  bases,
 				EngineSHA256:     engineSHA,
 				Strict:           strict,
 				NoShims:          noShims,
@@ -412,6 +414,7 @@ type batchFailure struct {
 
 func executeBatch(
 	ctx context.Context,
+	bases *build.BaseSelections,
 	targets []resolvedBatchTarget,
 	privateContexts []string,
 	goProxyCfg depcache.GoProxyConfig,
@@ -490,7 +493,7 @@ func executeBatch(
 				if batchCtx.Err() != nil {
 					return
 				}
-				runBatchTarget(batchCtx, i, targets[i], batchCache, goProxyCfg, engineSHA, cache, syft, mode, strict, noShims, syncStderr, emit, recordFailure, catalogCh)
+				runBatchTarget(batchCtx, bases, i, targets[i], batchCache, goProxyCfg, engineSHA, cache, syft, mode, strict, noShims, syncStderr, emit, recordFailure, catalogCh)
 			}
 		})
 	}
@@ -517,6 +520,7 @@ func executeBatch(
 
 func runBatchTarget(
 	batchCtx context.Context,
+	bases *build.BaseSelections,
 	index int,
 	target resolvedBatchTarget,
 	batchCache *build.BatchCache,
@@ -564,6 +568,7 @@ func runBatchTarget(
 		Args:             target.BuildArgs,
 		Log:              stderr,
 		Batch:            batchCache,
+		PrecheckedBases:  bases,
 		EngineSHA256:     engineSHA,
 		Verify:           target.Verify,
 		Strict:           strict,
