@@ -7,6 +7,7 @@ import { checkoutVersion, inventorySDK, requestedSDK, selectSDK } from './go-sdk
 import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
 import { buildJS, nextRoutes } from './javascript.ts'
+import type { BuildMessage, Inventory } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
@@ -20,19 +21,6 @@ declare class Go {
   readonly importObject: WebAssembly.Imports
   run(instance: WebAssembly.Instance): Promise<void>
 }
-
-export interface Inventory {
-  artifact: File
-  sbom?: File
-  components?: number
-  scope: string
-}
-
-export type BuildMessage =
-  | { log: string }
-  | { approval: string }
-  | { error: string }
-  | { outputs: Inventory[]; sha: string }
 
 async function approve(url: string): Promise<boolean> {
   return await new Promise<boolean>((resolve) => {

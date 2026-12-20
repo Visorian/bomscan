@@ -89,6 +89,7 @@ onMounted(() => {
       </div>
       <div v-if="visited.has('settings')" v-show="activeSection === 'settings'" class="page">
         <SettingsPage
+          :scan-version="scanVersion"
           :current="currentSetting"
           :mobile="mobile"
           :active="activeSection === 'settings'"

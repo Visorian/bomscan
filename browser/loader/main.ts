@@ -3,7 +3,8 @@ import { checkSupport, createKernel, isMobile } from 'unkernel/web'
 import type { Subprocess, WorkerKernel } from 'unkernel/web'
 
 import { retryKey } from '../../shared/browser-engine.ts'
-import type { GuestSession, GuestProgress, GuestNetwork } from '../../shared/browser-engine.ts'
+import type { GuestSession, GuestProgress } from '../../shared/browser-engine.ts'
+import { guestRequest } from './guest-request.ts'
 import {
   GuestError,
   buildDisk,
@@ -15,7 +16,6 @@ import {
   startServer,
   waitForServer,
 } from './guest.ts'
-import { guestRequest } from './relay.ts'
 import { connectTailnet, networkSpec } from './tailscale.ts'
 
 /** What the build pins; scripts/build.ts defines it. */
@@ -54,7 +54,7 @@ async function controlled(): Promise<boolean> {
  * Registers the service worker and waits until it controls this page. A page loaded before that
  * isn't isolated: it reloads once, and the worker answers the reload with the isolation headers.
  */
-async function isolate(network: GuestNetwork, resume: boolean): Promise<void> {
+async function isolate(resume: boolean): Promise<void> {
   await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
   if (!(await controlled())) {
     throw new GuestError('The service worker could not take control of this tab. Reload and retry.')
@@ -67,7 +67,7 @@ async function isolate(network: GuestNetwork, resume: boolean): Promise<void> {
       'This browser did not apply isolation headers. Public scans are still available.',
     )
   }
-  sessionStorage.setItem(retryKey, network.kind === 'tailscale' ? 'tailscale' : network.endpoint)
+  sessionStorage.setItem(retryKey, 'tailscale')
   location.reload()
   await new Promise<never>(() => {
     // Navigation replaces this page. Only the next page load resumes this explicit request.
@@ -143,7 +143,6 @@ async function shutDown(vm: WorkerKernel, release: () => void): Promise<void> {
 async function boot(
   info: BuildInfo,
   release: () => void,
-  network: GuestNetwork,
   ui: GuestProgress,
 ): Promise<GuestSession> {
   ui.step('Booting Debian')
@@ -161,14 +160,10 @@ async function boot(
     kernel: new URL(info.kernel.path, location.href).href,
     // Keep phones on the SDK's device budget. The desktop guest also runs build tools.
     ...(mobile ? {} : { memoryMiB: DESKTOP_MEMORY_MIB }),
-    net: networkSpec(network),
-    ...(network.kind === 'tailscale'
-      ? {
-          log: () => {
-            // Keep authentication data out of the console.
-          },
-        }
-      : {}),
+    net: networkSpec(),
+    log: () => {
+      // Keep authentication data out of the console.
+    },
     onDiskError: (index, error) => {
       if (error instanceof Error && error.name === 'QuotaExceededError') {
         ui.warn(
@@ -201,16 +196,14 @@ async function boot(
     )
   }
   try {
-    if (network.kind === 'tailscale') {
-      if (!vm.tailscale) {
-        throw new GuestError('This Linux guest could not start its Tailscale client.')
-      }
-      ui.step('Connecting to Tailscale')
-      const connection = connectTailnet(vm.tailscale, ui)
-      detach = connection.dispose
-      await connection.ready
-      ui.step('Opening browser storage')
+    if (!vm.tailscale) {
+      throw new GuestError('This Linux guest could not start its Tailscale client.')
     }
+    ui.step('Connecting to Tailscale')
+    const connection = connectTailnet(vm.tailscale, ui)
+    detach = connection.dispose
+    await connection.ready
+    ui.step('Opening browser storage')
     await checkDataMount(vm, ui.log)
     const installed = await installedVersion(vm, ui.log)
     if (installed === info.bundle.version) {
@@ -240,7 +233,6 @@ async function boot(
     }
     void monitor()
     return {
-      network,
       request: async (path, init) => {
         const mapped = guestRequest(path, init)
         return await vm.fetch(mapped.url, mapped.init)
@@ -253,26 +245,22 @@ async function boot(
   }
 }
 
-/** @public Loaded dynamically by src/composables/relay.ts from the built loader.js bundle. */
-export async function startGuest(
-  network: GuestNetwork,
-  ui: GuestProgress,
-  resume: boolean,
-): Promise<GuestSession> {
+/** @public Loaded dynamically by src/composables/guest.ts from the built loader.js bundle. */
+export async function startGuest(ui: GuestProgress, resume: boolean): Promise<GuestSession> {
   ui.step('Checking browser support')
   const support = await checkSupport()
   if (!support.ok) {
     throw new GuestError(support.problems.join(' '))
   }
   ui.step('Preparing the browser')
-  await isolate(network, resume)
+  await isolate(resume)
   ui.step('Opening browser storage')
   const release = await takeLock()
   if (!release) {
     throw new GuestError('The Linux engine is open in another tab. Close it and retry.')
   }
   try {
-    return await boot(BOMSCAN_BUILD, release, network, ui)
+    return await boot(BOMSCAN_BUILD, release, ui)
   } catch (error) {
     release()
     throw error

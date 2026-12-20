@@ -18,7 +18,6 @@
     "*.config.ts",
     "loader/**/*.ts",
     "pilot/**/*.ts",
-    "proxy/**/*.ts",
     "scripts/**/*.ts",
     "test/**/*.ts"
   ]

@@ -1,11 +1,9 @@
-/** Build the standalone experiment without downloading a guest OS or publishing it with the dashboard. */
+/** Build the compiler and workers for the dashboard without downloading Debian. */
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { fields, parse } from '../../shared/json.ts'
 import { prepareCertificates } from './pilot-ca.ts'
 import { prepareLibraries, runtimeNotices } from './pilot-libs.ts'
 import { buildScanner, buildToolchains } from './pilot-wasm.ts'
@@ -31,11 +29,6 @@ async function bundle(name: string): Promise<void> {
   }
 }
 
-const kernel = await readFile(join(sdk, 'dist/unkernel.wasm'))
-const pins = fields(parse(await readFile(join(repository, 'engine-vm/pins.json'), 'utf8')))
-if (createHash('sha256').update(kernel).digest('hex') !== pins.get('kernelSha256')) {
-  throw new Error('Pilot kernel does not match the pinned unkernel release.')
-}
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'licenses/unkernel'), { recursive: true })
 buildToolchains(out)
@@ -81,24 +74,12 @@ async function notices(): Promise<void> {
 
 await Promise.all([
   prepareLibraries(out),
-  ...['main', 'run', 'go-worker', 'pnpm-install', 'source-inventory', 'runner'].map(
-    async (name) => {
-      await bundle(name)
-    },
-  ),
-  ...['index.html', 'pilot.css'].map(async (file) => {
-    await copyFile(join(browser, 'pilot', file), join(out, file))
+  ...['run', 'go-worker', 'pnpm-install', 'source-inventory', 'runner'].map(async (name) => {
+    await bundle(name)
   }),
   ...['LICENSE', 'LICENSE-MIT', 'THIRD-PARTY.md'].map(async (file) => {
     await copyFile(join(sdk, file), join(out, 'licenses/unkernel', file))
   }),
-  ...['atkinson-hyperlegible-next', 'atkinson-hyperlegible-mono'].map(async (name) => {
-    const font = join(repository, 'src/assets/fonts', name)
-    await copyFile(`${font}.woff2`, join(out, `${name}.woff2`))
-    await copyFile(`${font}-OFL.txt`, join(out, 'licenses', `${name}-OFL.txt`))
-  }),
   notices(),
-  copyFile(join(browser, 'public/favicon.svg'), join(out, 'favicon.svg')),
-  writeFile(join(out, 'unkernel.wasm'), kernel),
 ])
-process.stdout.write('Built the browser compiler pilot in browser/dist/pilot/index.html\n')
+process.stdout.write('Built the browser compiler and workers in browser/dist/pilot/\n')

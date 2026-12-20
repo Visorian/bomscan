@@ -5,23 +5,21 @@ import type {
   TailscaleClient,
 } from 'unkernel/web'
 
-import type { GuestNetwork, GuestProgress } from '../../shared/browser-engine.ts'
+import type { GuestProgress } from '../../shared/browser-engine.ts'
 
 /** The browser SDK requires a backend. With an exit node it carries IPv4 and
  * DNS over the tunnel. No WebSocket destination is available as a fallback. */
-export function networkSpec(network: GuestNetwork): NetSpec {
-  return network.kind === 'relay'
-    ? { kind: 'net', backend: { kind: 'wisp', servers: network.endpoint } }
-    : {
-        kind: 'net',
-        backend: { kind: 'wisp', servers: [] },
-        tailscale: {
-          hostname: 'bomscan',
-          ephemeral: true,
-          acceptRoutes: false,
-          guestAddress: false,
-        },
-      }
+export function networkSpec(): NetSpec {
+  return {
+    kind: 'net',
+    backend: { kind: 'wisp', servers: [] },
+    tailscale: {
+      hostname: 'bomscan',
+      ephemeral: true,
+      acceptRoutes: false,
+      guestAddress: false,
+    },
+  }
 }
 
 type Status = Pick<TailscaleStatus, 'state' | 'authURL' | 'exitNodes' | 'exitNode' | 'error'>

@@ -2,16 +2,7 @@ import catalog from '../../validation/public/catalog-comparison.json'
 import source from '../../validation/public/source-comparison.json'
 import { element, route } from './ui.ts'
 
-// Keep shared dashboard links and a suggested relay address without opening any connection.
 const demo = new URL('demo.html', location.href)
-element('proxy-command', HTMLElement).append(` --origin ${location.origin}`)
-const wisp = new URLSearchParams(location.search).get('wisp')
-if (wisp !== null && wisp !== '') {
-  demo.searchParams.set('wisp', wisp)
-}
-for (const link of document.querySelectorAll<HTMLAnchorElement>('.launch')) {
-  link.href = demo.href + link.hash
-}
 if (route.test(location.hash)) {
   location.replace(demo.href + location.hash)
 }

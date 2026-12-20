@@ -423,7 +423,7 @@ export async function runnerNext(
     )
   }
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     net: fetchRoutes(undefined, { 'npm.invalid': serve }),
     memoryMiB: 3072,
     mounts: { '/archives': { fs: inputs, readOnly: true } },

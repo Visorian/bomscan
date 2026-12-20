@@ -2,7 +2,6 @@
 import { computed, ref, useId, watch } from 'vue'
 
 import type { ComputedDockerfile, ComputedRepository } from '../../../shared/computed-model.ts'
-import { mode } from '../../composables/engine.ts'
 import { useComputedSettings } from '../../composables/use-computed.ts'
 import type { ComputedChange } from '../../composables/use-computed.ts'
 import SettingsSection from './SettingsSection.vue'
@@ -124,12 +123,7 @@ watch(
           and may download base images and dependencies.
         </p>
         <p v-if="settings.browser" class="settings-help">
-          WebAssembly · Linux arm64 ·
-          {{
-            mode === 'tailscale'
-              ? 'Tailscale exit node · Tailnet policy applies'
-              : 'Bomscan relay · Approved destinations only'
-          }}
+          WebAssembly · Linux arm64 · Tailscale exit node · Tailnet policy applies
         </p>
         <p v-else>
           Engine runtime: <code>{{ settings.engine.runtime }}</code>,

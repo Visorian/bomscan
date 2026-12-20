@@ -1,6 +1,6 @@
 import { sha256 } from './inputs.ts'
+import type { Inventory } from './messages.ts'
 import { dockerLibraryReport } from './nginx-report.ts'
-import type { Inventory } from './run.ts'
 
 interface Package {
   name: string

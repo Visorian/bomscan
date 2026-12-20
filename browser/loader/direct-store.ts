@@ -110,9 +110,13 @@ async function snapshot(name: string): Promise<Snapshot | undefined> {
   return isSnapshot(entry) ? entry : undefined
 }
 
-async function save(scan: Snapshot): Promise<void> {
+async function save(scan: Snapshot, create = false): Promise<void> {
   await change((rows) => {
-    rows.put(scan, scan.repository.repository)
+    if (create) {
+      rows.add(scan, scan.repository.repository)
+    } else {
+      rows.put(scan, scan.repository.repository)
+    }
   })
 }
 

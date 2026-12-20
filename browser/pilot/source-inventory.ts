@@ -1,5 +1,6 @@
+import type { FindingLocation } from '../../shared/osv-findings.ts'
 import { extractLockfile } from '../loader/repository.ts'
-import type { Inventory } from './run.ts'
+import type { Inventory } from './messages.ts'
 
 /** Reuse the direct scanner on the same checkout. Keep declared dependencies
  * separate from the components Bomscan actually found in the compiled files. */
@@ -24,12 +25,21 @@ export function sourceInventory(
     }
   }
   const components = new Map<string, unknown>()
-  const skipped = extractLockfile(path, decoder.decode(bytes), manifests, (component, scope) => {
-    components.set(component.purl, {
-      ...component,
-      ...(scope ? { properties: [{ name: 'bomscan:scope', value: scope }] } : {}),
-    })
-  })
+  const declarations = new Map<string, FindingLocation[]>()
+  const skipped = extractLockfile(
+    path,
+    decoder.decode(bytes),
+    manifests,
+    (component, scope, peer) => {
+      const places = declarations.get(component.purl) ?? []
+      places.push({ kind: 'lockfile', path, scope, ...(peer === true ? { peer: true } : {}) })
+      declarations.set(component.purl, places)
+      components.set(component.purl, {
+        ...component,
+        ...(scope ? { properties: [{ name: 'bomscan:scope', value: scope }] } : {}),
+      })
+    },
+  )
   const doc = {
     bomFormat: 'CycloneDX',
     specVersion: '1.6',
@@ -45,6 +55,7 @@ export function sourceInventory(
     artifact: new File([bytes.slice()], path),
     sbom: new File([JSON.stringify(doc)], `${name}.lock.cdx.json`, { type: 'application/json' }),
     components: components.size,
+    declarations,
     scope: `Declared dependencies in ${path}, including development packages. Some may be absent from the build.${warning}`,
   }
 }

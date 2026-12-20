@@ -1,7 +1,5 @@
 export const retryKey = 'bomscan-start-network'
 
-export type GuestNetwork = { kind: 'relay'; endpoint: string } | { kind: 'tailscale' }
-
 interface ExitNode {
   readonly address: string
   readonly name: string
@@ -27,7 +25,6 @@ export interface GuestProgress {
 }
 
 export interface GuestSession {
-  readonly network: GuestNetwork
   readonly request: (path: string, init: RequestInit) => Promise<Response>
   readonly stop: () => Promise<void>
 }

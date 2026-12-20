@@ -175,7 +175,7 @@ export async function runnerPnpm(
     }
   }
   const vm = await createKernel({
-    kernel: new URL('unkernel.wasm', location.href).href,
+    kernel: new URL('../unkernel.wasm', location.href).href,
     ...(onlyTrace ? {} : { net: fetchRoutes(undefined, { 'npm.invalid': runnerRegistry(log) }) }),
     memoryMiB: onlyTrace ? 256 : 2048,
     mounts: { '/archives': { fs: inputs, readOnly: true } },

@@ -3,25 +3,37 @@ import { computed, shallowRef } from 'vue'
 import type { GuestSession, Tailnet } from '../../shared/browser-engine.ts'
 
 // Pages renders the same Vue app as the server. Only a user-started Linux guest
-// changes the API destination. A shared ?wisp= link can prefill the dialog only.
+// changes the API destination.
 const pages = import.meta.env.MODE === 'pages'
 const guest = shallowRef<GuestSession>()
 const direct = computed(() => pages && guest.value === undefined)
 const modeOpen = shallowRef(false)
 const tailnet = shallowRef<Tailnet>()
-const mode = computed(() => guest.value?.network.kind ?? 'direct')
-const modeNames = { direct: 'Direct', tailscale: 'Tailscale', relay: 'Bomscan relay' }
-const modeName = computed(() => modeNames[mode.value])
-const routeUnavailable = computed(
-  () => mode.value === 'tailscale' && tailnet.value?.state === 'unavailable',
-)
+const buildRunning = shallowRef(false)
+const modeNames = { direct: 'Direct', build: 'Direct browser build', tailscale: 'Tailscale' }
 const archiveSupported =
   pages &&
   typeof WebAssembly === 'object' &&
   typeof WebAssembly.instantiate === 'function' &&
   typeof Worker !== 'undefined'
 
+const canBuild = archiveSupported && globalThis.isSecureContext
+const buildMode = shallowRef(canBuild && new URLSearchParams(location.search).has('build'))
+
+const mode = computed(() => {
+  if (guest.value) {
+    return 'tailscale'
+  }
+  return buildMode.value ? 'build' : 'direct'
+})
+const modeName = computed(() => modeNames[mode.value])
+const routeUnavailable = computed(
+  () => mode.value === 'tailscale' && tailnet.value?.state === 'unavailable',
+)
 const modeSummary = computed(() => {
+  if (mode.value === 'build') {
+    return 'Public Go, JavaScript and TypeScript projects'
+  }
   if (mode.value === 'direct') {
     return archiveSupported
       ? 'Public lockfiles, SBOMs and image archives'
@@ -72,6 +84,9 @@ export {
   routeUnavailable,
   tailnet,
   archiveSupported,
+  buildMode,
+  buildRunning,
+  canBuild,
   canRunLinux,
   direct,
   guest,

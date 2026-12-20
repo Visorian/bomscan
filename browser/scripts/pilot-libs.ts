@@ -41,7 +41,7 @@ async function download(url: string, expected: string): Promise<Uint8Array> {
   return bytes
 }
 
-// The pilot boots unkernel's BusyBox. Only Bun needs these three extra files.
+// The browser boots unkernel's BusyBox. Only Bun needs these three extra files.
 export async function prepareLibraries(out: string): Promise<void> {
   const packages = await Promise.all(
     libraries.map(async ({ pkg, sha256, member, path }) => ({
@@ -98,13 +98,13 @@ export async function runtimeNotices(licenses: string): Promise<string> {
     writeFile(join(licenses, 'COPYING.RUNTIME'), exception),
     writeFile(join(licenses, 'bun.md'), bun),
   ])
-  return `## Compiler pilot runtime
+  return `## Browser build runtime
 
-The pilot downloads [Bun 1.4.2](https://github.com/oven-sh/bun/tree/bun-v1.4.2) from npm as @oven/bun-linux-aarch64-musl. Bun uses the MIT license. Its [license notices](bun.md) cover the bundled libraries and explain how to relink JavaScriptCore.
+The browser downloads [Bun 1.4.2](https://github.com/oven-sh/bun/tree/bun-v1.4.2) from npm as @oven/bun-linux-aarch64-musl. Bun uses the MIT license. Its [license notices](bun.md) cover the bundled libraries and explain how to relink JavaScriptCore.
 
-For projects that request pnpm, the pilot downloads the project's exact [pnpm](https://github.com/pnpm/pnpm) release from npm as @pnpm/exe.linux-arm64-musl. The npm registry lists the MIT license for this executable.
+For projects that request pnpm, the browser downloads the project's exact [pnpm](https://github.com/pnpm/pnpm) release from npm as @pnpm/exe.linux-arm64-musl. The npm registry lists the MIT license for this executable.
 
-The pilot includes three unmodified AArch64 libraries from Alpine Linux 3.25.
+The browser includes three unmodified AArch64 libraries from Alpine Linux 3.25.
 
 - The musl loader and C library come from musl 1.2.6-r7. See the [MIT license and credits](musl.txt), [source archive](${sources}/musl-1.2.6.tar.gz) and [Alpine build script and patches](https://github.com/alpinelinux/aports/tree/68e3a21a1aa6cc7d2b493f6dcf2e3489d85bccac/main/musl).
 - libgcc and libstdc++ come from GCC 15.2.0-r9. See the [GNU GPL version 3](COPYING3), [GCC Runtime Library Exception 3.1](COPYING.RUNTIME), [source archive](${sources}/gcc-15.2.0.tar.xz) and [Alpine build script and patches](https://github.com/alpinelinux/aports/tree/21530a8b7b00b34c648a6b3744d461f32203a885/main/gcc).
