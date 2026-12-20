@@ -118,17 +118,21 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
 }
 
 /** Local imports and browser builds share the same package and location index. */
-async function buildTarget(target: string, { outputs, sha }: BuildResult): Promise<ScanInput> {
+async function buildTarget(
+  target: string,
+  { outputs, sha, warnings = [] }: BuildResult,
+): Promise<ScanInput> {
   const declared = outputs.find((output) => output.declarations)
   const missing = outputs
     .filter((output) => !output.sbom)
     .map(({ artifact, scope }) => `${artifact.name}: ${scope}`)
+  missing.push(...warnings)
   const images = await Promise.all(
     outputs
       .filter((output): output is Inventory & { sbom: File } => output.sbom !== undefined)
-      .map(async ({ artifact, sbom, scope }) => ({
+      .map(async ({ artifact, sbom, scope }, index) => ({
         service: artifact.name,
-        reference: [sha, scope, declared?.artifact === artifact ? undefined : declared?.scope]
+        reference: [sha, scope, index === 0 ? declared?.scope : undefined]
           .filter(Boolean)
           .join(' · '),
         source: 'Direct browser build',

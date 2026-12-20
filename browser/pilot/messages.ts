@@ -12,6 +12,8 @@ export interface Inventory {
 
 export interface BuildResult {
   outputs: Inventory[]
+  /** Scans that failed before producing an artifact. */
+  warnings?: string[]
   sha: string
 }
 

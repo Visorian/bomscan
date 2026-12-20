@@ -481,6 +481,7 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const standalone = await inventory(data, filename, scope, go ? 'executable' : 'tar')
   const outputs: Inventory[] = [standalone]
+  const warnings: string[] = []
   if (routes && !generated) {
     try {
       const { sourceInventory } = await import('./source-inventory.js')
@@ -489,6 +490,7 @@ async function run(request: BuildRequest): Promise<void> {
         outputs.push(locked)
       }
     } catch (error) {
+      warnings.push('The lockfile scan failed. Results cover the generated bundles only.')
       log(`Lockfile scan unavailable. ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -527,10 +529,12 @@ async function run(request: BuildRequest): Promise<void> {
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       log(`Runtime scan unavailable. ${reason}`)
-      standalone.scope += ' Runtime assembly did not complete.'
+      const warning = `Runtime assembly did not complete. Results cover only ${filename}.`
+      standalone.scope += ` ${warning}`
+      warnings.push(warning)
     }
   }
-  postMessage({ outputs, sha })
+  postMessage({ outputs, sha, warnings })
 }
 
 async function start(request: BuildRequest): Promise<void> {

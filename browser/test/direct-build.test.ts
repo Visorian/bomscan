@@ -73,3 +73,17 @@ test('an unscanned archive cannot stand in for a runtime inventory', async () =>
   assert.ok(repository.images[0].reference.includes('Bundle only.'))
   await assert.rejects(buildTarget('org/app', { ...result, outputs: [missing] }), noInventory)
 })
+
+test('a failed runtime assembly stays visible with only the executable available', async () => {
+  const { outputs, sha } = output()
+  const warning = 'Runtime assembly did not complete.'
+  const input = await buildTarget('org/app', {
+    outputs: outputs.slice(0, 1),
+    sha,
+    warnings: [warning],
+  })
+  assert.equal(input.repository.imageError, warning)
+  assert.equal(input.packages.length, 1)
+  const [inventory] = directInventory([{ repository: input.repository, matches: [] }])
+  assert.equal(inventory?.images.error, warning)
+})

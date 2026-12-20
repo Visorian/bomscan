@@ -92,7 +92,7 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
         : 'No lockfile is linked to this import.',
     status: 'unknown',
   } as const
-  return record.repository.images.map((image) => ({
+  return record.repository.images.map((image, index) => ({
     service: image.service,
     reference: image.reference,
     digest: null,
@@ -104,7 +104,8 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
       origin,
       packages: items.toSorted((a, b) => order.compare(a.name, b.name)),
     })),
-    declaredOnly,
+    // The lockfile describes the build as a whole. List its packages once.
+    declaredOnly: index === 0 ? declaredOnly : [],
     drift: { branch: drift, image: drift },
   }))
 }
