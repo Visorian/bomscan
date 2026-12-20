@@ -242,7 +242,11 @@ func isPotentialELFPath(clean, base string, mode fs.FileMode) bool {
 // ScanLayerTar catalogs an uncompressed filesystem layer through EOF. The
 // caller owns decoding and closing the stream, and verifying any digests.
 func ScanLayerTar(ctx context.Context, rc io.Reader) (*LayerSummary, error) {
-	summary, err := ScanLayerEntries(ctx, tar.NewReader(rc))
+	return scanLayerTar(ctx, rc, false)
+}
+
+func scanLayerTar(ctx context.Context, rc io.Reader, replayable bool) (*LayerSummary, error) {
+	summary, err := scanLayerEntries(ctx, tar.NewReader(rc), replayable)
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +268,10 @@ type LayerEntries interface {
 // ScanLayerEntries catalogs a layer in walk order, including indexed files
 // that the browser can read directly without spooling them to disk.
 func ScanLayerEntries(ctx context.Context, tr LayerEntries) (*LayerSummary, error) {
+	return scanLayerEntries(ctx, tr, false)
+}
+
+func scanLayerEntries(ctx context.Context, tr LayerEntries, replayable bool) (*LayerSummary, error) {
 	summary := &LayerSummary{SchemaVersion: LayerCacheSchemaVersion, DpkgFiles: make(dpkgFiles)}
 	// Bun can install the same package at several paths as hard links. Keep
 	// each observation independent so an upper layer can replace just one.
@@ -476,21 +484,11 @@ func ScanLayerEntries(ctx context.Context, tr LayerEntries) (*LayerSummary, erro
 					summary.Findings = append(summary.Findings, inspectELF(leadingPath, bytes.NewReader(buf), h.Size, isExec)...)
 				}
 			} else {
-				// Spool large ELF binaries (>16 MiB) to a disposable temp file for O(1) section seeks.
-				tmp, err := os.CreateTemp("", "bomscan-elf-*")
+				found, err := inspectLargeELF(ctx, leadingPath, tr, magic[:], h.Size, isExec, replayable)
 				if err != nil {
-					return nil, fmt.Errorf("spool %s: %w", leadingPath, err)
+					return nil, err
 				}
-				tmpName := tmp.Name()
-				err = spoolELF(ctx, tmp, io.MultiReader(bytes.NewReader(magic[:]), tr), h.Size)
-				if err == nil {
-					summary.Findings = append(summary.Findings, inspectELF(leadingPath, tmp, h.Size, isExec)...)
-				}
-				err = errors.Join(err, tmp.Close())
-				_ = os.Remove(tmpName)
-				if err != nil {
-					return nil, fmt.Errorf("spool %s: %w", leadingPath, err)
-				}
+				summary.Findings = append(summary.Findings, found...)
 			}
 		}
 	}
@@ -500,6 +498,41 @@ func ScanLayerEntries(ctx context.Context, tr LayerEntries) (*LayerSummary, erro
 	slices.Sort(summary.Whiteouts)
 	slices.Sort(summary.OpaqueDirs)
 	return summary, nil
+}
+
+func inspectLargeELF(ctx context.Context, path string, src io.Reader, prefix []byte, size int64, isExec, replayable bool) ([]Finding, error) {
+	if replayable {
+		first := make([]byte, elfPageSize)
+		copy(first, prefix)
+		if _, err := io.ReadFull(src, first[len(prefix):]); err != nil {
+			return nil, err
+		}
+		if pages := goELFPages(first); pages != nil {
+			if err := pages.readRest(ctx, src, size); err != nil {
+				return nil, err
+			}
+			found := inspectELF(path, pages, size, isExec)
+			if pages.missed {
+				return nil, errELFPageMiss
+			}
+			return found, nil
+		}
+		prefix = first
+	}
+	tmp, err := os.CreateTemp("", "bomscan-elf-*")
+	if err != nil {
+		return nil, fmt.Errorf("spool %s: %w", path, err)
+	}
+	defer os.Remove(tmp.Name())
+	var found []Finding
+	err = spoolELF(ctx, tmp, io.MultiReader(bytes.NewReader(prefix), src), size)
+	if err == nil {
+		found = inspectELF(path, tmp, size, isExec)
+	}
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return nil, fmt.Errorf("spool %s: %w", path, err)
+	}
+	return found, nil
 }
 
 // spoolELF overlaps decompression with writing a large executable. The handoff

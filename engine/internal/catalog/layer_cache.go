@@ -426,28 +426,30 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 	return summary, nil
 }
 
-// ScanOCILayer streams a layer once, spooling only large ELF files for seeking.
-func ScanOCILayer(ctx context.Context, layer v1.Layer) (_ *LayerSummary, retErr error) {
+// ScanOCILayer can replay a verified local blob if an ELF parser needs
+// more than the retained pages. A streamed layer is always read just once.
+func ScanOCILayer(ctx context.Context, layer v1.Layer) (*LayerSummary, error) {
+	_, local := layer.(fileLayer)
+	sum, err := scanOCILayer(ctx, layer, local)
+	if err == errELFPageMiss {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return scanOCILayer(ctx, layer, false)
+	}
+	return sum, err
+}
+
+func scanOCILayer(ctx context.Context, layer v1.Layer, replayable bool) (*LayerSummary, error) {
 	rc, err := rootfs.OpenLayerTar(layer)
 	if err != nil {
 		return nil, err
 	}
-	closed := false
-	defer func() {
-		if !closed {
-			retErr = errors.Join(retErr, rc.Close())
-		}
-	}()
-
-	summary, err := ScanLayerTar(ctx, rc)
-	if err != nil {
-		return nil, err
+	summary, err := scanLayerTar(ctx, rc, replayable)
+	if closeErr := rc.Close(); closeErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("close layer stream: %w", closeErr))
 	}
-	closed = true
-	if err := rc.Close(); err != nil {
-		return nil, fmt.Errorf("close layer stream: %w", err)
-	}
-	return summary, nil
+	return summary, err
 }
 
 // ScanOverlayLayers scans (or loads from <cacheRoot>/layer-catalogs/v1/<ver>/)
