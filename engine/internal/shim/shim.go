@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/version"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,7 +138,7 @@ func execGoShim(args []string) error {
 		return unix.Exec(realGo, append([]string{realGo}, args...), os.Environ())
 	}
 
-	// Fast SBOM stub path for `go build -o <file>` when CGO_ENABLED=0 and stubbing is allowed.
+	// Fast SBOM stub path for `go build` when CGO_ENABLED=0 and stubbing is allowed.
 	if sub == "build" && os.Getenv(EnvGoStub) == "1" {
 		if handled, err := tryGoBuildStub(realGo, args); handled {
 			return err
@@ -171,22 +172,24 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		effective = append([]string{args[0]}, flags...)
 		effective = append(effective, args[1:]...)
 	}
-	parsed, ok := parseGoBuildArgs(effective)
+	parsed, ok := parseGoBuildArgs(effective, true)
 	if !ok {
 		return false, nil
 	}
+	implicit := parsed.outPath == ""
 	if info, err := os.Stat(parsed.outPath); err == nil && info.IsDir() {
 		return false, nil
 	}
 
 	// Query real Go env for GOVERSION and target GOARCH.
-	envCmd := exec.Command(realGo, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64")
+	envCmd := exec.Command(realGo, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64", "GOFLAGS")
 	envOut, err := envCmd.Output()
 	if err != nil {
 		return false, nil
 	}
 	var goEnv struct {
 		GoVersion  string `json:"GOVERSION"`
+		GoFlags    string `json:"GOFLAGS"`
 		GOOS       string `json:"GOOS"`
 		GOARCH     string `json:"GOARCH"`
 		GOAMD64    string `json:"GOAMD64"`
@@ -194,6 +197,10 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		CGOEnabled string `json:"CGO_ENABLED"`
 	}
 	if json.Unmarshal(envOut, &goEnv) != nil {
+		return false, nil
+	}
+	// GOFLAGS stored by go env -w can supply an unseen -o or -n.
+	if implicit && goEnv.GoFlags != os.Getenv("GOFLAGS") {
 		return false, nil
 	}
 	in := GoBuild{
@@ -210,7 +217,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		return false, nil
 	}
 
-	listCmd := exec.Command(realGo, parsed.listArgs()...)
+	listCmd := exec.Command(realGo, parsed.listArgs(true)...)
 	listCmd.Stderr = os.Stderr
 	listOut, err := listCmd.Output()
 	if err != nil {
@@ -221,16 +228,42 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if mainPkg.Module != nil && parsed.buildVCS != "false" {
-		in.MainVersion, in.VCS = detectMainVCS(mainPkg.Module.Dir)
+	if implicit {
+		// cmd/go uses the executable basename of Target, including its
+		// handling of major-version suffixes such as example.org/tool/v3.
+		parsed.outPath = filepath.Base(mainPkg.Target)
+		if len(mainPkg.GoFiles) == 0 || !filepath.IsAbs(mainPkg.Target) ||
+			!filepath.IsLocal(parsed.outPath) || parsed.outPath == "." {
+			return false, nil
+		}
 	}
 	in.WorkDir, err = os.Getwd()
 	if err != nil {
 		return false, nil
 	}
+	if mainPkg.Module != nil && parsed.buildVCS != "false" && !in.detectMainVCS(mainPkg.Module, implicit) {
+		return false, nil
+	}
 	absOut, metaPath := parsed.paths(in)
 	elf, err := parsed.elf(in, mainPkg, deps, metaPath)
 	if err != nil {
+		return false, nil
+	}
+
+	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
+		return false, nil
+	}
+	if implicit {
+		// Leave existing files, directories and symlinks to the real tool.
+		f, err := os.OpenFile(absOut, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+		if err != nil {
+			return false, nil
+		}
+		_, err = f.Write(elf)
+		if closeErr := f.Close(); err != nil || closeErr != nil {
+			return false, nil
+		}
+	} else if err := os.WriteFile(absOut, elf, 0o755); err != nil {
 		return false, nil
 	}
 
@@ -248,18 +281,13 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		}
 	}
 
-	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
-		return false, nil
-	}
-	if err := os.WriteFile(absOut, elf, 0o755); err != nil {
-		return false, nil
-	}
 	return true, nil
 }
 
-func detectMainVCS(dir string) (string, []debug.BuildSetting) {
+func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
+	dir := mod.Dir
 	if dir == "" {
-		return "(devel)", nil
+		return true
 	}
 	gitOut := func(gitArgs ...string) (string, bool) {
 		cmd := exec.Command("git", append([]string{"-C", dir}, gitArgs...)...)
@@ -271,12 +299,13 @@ func detectMainVCS(dir string) (string, []debug.BuildSetting) {
 	}
 	rev, ok := gitOut("rev-parse", "HEAD")
 	if !ok || len(rev) < 12 {
-		return "(devel)", nil
+		return true
 	}
-	dirty := false
-	if status, ok := gitOut("status", "--porcelain"); ok && status != "" {
-		dirty = true
+	status, ok := gitOut("status", "--porcelain")
+	if implicit && !ok {
+		return false
 	}
+	dirty := status != ""
 	settings := []debug.BuildSetting{
 		{Key: "vcs", Value: "git"},
 		{Key: "vcs.revision", Value: rev},
@@ -297,21 +326,59 @@ func detectMainVCS(dir string) (string, []debug.BuildSetting) {
 	} else {
 		settings = append(settings, debug.BuildSetting{Key: "vcs.modified", Value: "false"})
 	}
-	if tag, ok := gitOut("describe", "--tags", "--exact-match", "HEAD"); ok && strings.HasPrefix(tag, "v") {
-		ver := tag
-		if dirty {
-			ver += "+dirty"
+	in.VCS = settings
+	if implicit {
+		root, ok := gitOut("rev-parse", "--show-toplevel")
+		rel, err := filepath.Rel(dir, in.WorkDir)
+		if !ok || root != dir || err != nil || !filepath.IsLocal(rel) {
+			return false
 		}
-		return ver, settings
 	}
-	if hasTime {
-		ver := fmt.Sprintf("v0.0.0-%s-%s", utcTime.Format("20060102150405"), rev[:12])
-		if dirty {
-			ver += "+dirty"
+	// Go 1.24 started embedding main module versions. Leave unfamiliar
+	// toolchain versions to Go instead of treating them as old releases.
+	if !version.IsValid(in.GoVersion) {
+		return false
+	}
+	if version.Compare(in.GoVersion, "go1.24") < 0 {
+		return true
+	}
+	if implicit {
+		// Tags on ancestors can affect cmd/go's pseudo-version, even
+		// without a tag at HEAD.
+		if tag, ok := gitOut("for-each-ref", "--count=1", "refs/tags"); !ok || tag != "" || strings.HasPrefix(mod.Path, "gopkg.in/") {
+			return false
 		}
-		return ver, settings
+		// A newly added or renamed module can yield (devel) even when
+		// cmd/go records the Git revision.
+		atHead, ok := gitOut("show", "HEAD:go.mod")
+		current, err := os.ReadFile(filepath.Join(dir, "go.mod"))
+		if !ok || err != nil || atHead != strings.TrimSpace(string(current)) {
+			return false
+		}
+	} else if tag, ok := gitOut("describe", "--tags", "--exact-match", "HEAD"); ok && strings.HasPrefix(tag, "v") {
+		in.MainVersion = tag
 	}
-	return "(devel)", settings
+	if in.MainVersion == "" {
+		if !hasTime {
+			return !implicit
+		}
+		major := "v0"
+		if i := strings.LastIndex(mod.Path, "/v"); i >= 0 {
+			if digits := mod.Path[i+2:]; digits != "" && strings.Trim(digits, "0123456789.") == "" {
+				// cmd/go can build a main module with an invalid major
+				// suffix but cannot derive its pseudo-version.
+				if digits[0] == '0' || digits == "1" || strings.Contains(digits, ".") {
+					return false
+				}
+				major = mod.Path[i+1:]
+			}
+		}
+		in.MainVersion = fmt.Sprintf("%s.0.0-%s-%s", major, utcTime.Format("20060102150405"), rev[:12])
+	}
+	if dirty {
+		in.MainVersion += "+dirty"
+	}
+	return true
 }
 
 // execRealize is invoked by the ELF64 stub trampoline when a subsequent command

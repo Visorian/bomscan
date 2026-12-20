@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -34,7 +35,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	args := os.Args[1:]
-	worker := false
+	var worker *build.BaseSelections
 	if len(args) > 0 && args[0] == "__shim" {
 		if err := shim.Exec(args[1:]); err != nil {
 			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
@@ -54,18 +55,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
 			os.Exit(1)
 		}
-		worker = true
-		args = args[1:]
 	}
 	if len(args) > 0 && args[0] == "__mapped" {
 		if err := kernel.InitMapped(); err != nil {
 			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
 			os.Exit(1)
 		}
-		worker = true
+		worker = new(build.BaseSelections)
+		if err := json.NewDecoder(os.Stdin).Decode(&worker.Digests); err != nil {
+			fmt.Fprintln(os.Stderr, "bomscan-engine: read prechecked bases:", err)
+			os.Exit(1)
+		}
 		args = args[1:]
 	}
-	if !worker {
+	if worker == nil {
 		if err := kernel.WatchParent(); err != nil {
 			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
 			os.Exit(1)
@@ -114,7 +117,17 @@ type receipt struct {
 	} `json:"sbom"`
 }
 
-func run(ctx context.Context, args []string, worker bool, stdout, stderr io.Writer) error {
+// Only the mapped worker receives this private stdin pipe. Never persist tag
+// selections or pass them down to a Dockerfile RUN.
+func enterWorker(ctx context.Context, args []string, bases *build.BaseSelections, stdout, stderr io.Writer) error {
+	data, err := json.Marshal(bases.Digests)
+	if err != nil {
+		return err
+	}
+	return kernel.Enter(ctx, args, bytes.NewReader(data), stdout, stderr)
+}
+
+func run(ctx context.Context, args []string, worker *build.BaseSelections, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(stdout, "bomscan-engine fetch --image REF --output DIRECTORY [--platform linux/amd64]")
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
@@ -128,10 +141,10 @@ func run(ctx context.Context, args []string, worker bool, stdout, stderr io.Writ
 		return nil
 	}
 	if args[0] == "check-namespaces" {
-		if worker {
+		if worker != nil {
 			return nil
 		}
-		return kernel.Enter(ctx, args, io.Discard, io.Discard)
+		return enterWorker(ctx, args, &build.BaseSelections{}, io.Discard, io.Discard)
 	}
 	if args[0] == "build-batch" {
 		return runBuildBatch(ctx, args, worker, stdout, stderr)
@@ -236,11 +249,16 @@ func run(ctx context.Context, args []string, worker bool, stdout, stderr io.Writ
 		syft = ""
 	}
 
+	bases := worker
+	if bases == nil {
+		bases = new(build.BaseSelections)
+	}
 	// buildOptions configures this build to stage its artifacts in artifacts.
 	buildOptions := func(contextPath, dockerfile, engineSHA, artifacts string) build.Options {
 		sbom := filepath.Join(artifacts, "sbom.cdx.json")
 		return build.Options{
 			Context:          contextPath,
+			PrecheckedBases:  bases,
 			Dockerfile:       dockerfile,
 			Target:           target,
 			Cache:            cache,
@@ -263,7 +281,7 @@ func run(ctx context.Context, args []string, worker bool, stdout, stderr io.Writ
 
 	// Lazy namespace entry: on a warm build hit, avoid entering Linux user
 	// namespaces / spawning newuidmap+newgidmap altogether.
-	if args[0] == "build" && !worker {
+	if args[0] == "build" && worker == nil {
 		if !verify {
 			contextPath, absErr := filepath.Abs(flags.Arg(0))
 			if absErr == nil {
@@ -286,7 +304,7 @@ func run(ctx context.Context, args []string, worker bool, stdout, stderr io.Writ
 				}
 			}
 		}
-		return kernel.Enter(ctx, args, stdout, stderr)
+		return enterWorker(ctx, args, bases, stdout, stderr)
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return err

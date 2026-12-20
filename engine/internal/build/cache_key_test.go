@@ -3,6 +3,8 @@ package build
 import (
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -70,14 +72,31 @@ RUN make check
 		{name: "COPY --chown with primary group", want: "6ae84d6c18480be501bee6cb247d92f5bc10bfa12d5ea48bb8f8d010f7a85c9c"},
 		{name: "trailing COPY --chown", trailingCopy: true, want: "b7e02f49e16d416ded9190b39032edaa6de2eb6ba8f8584712d98ab018739fab"},
 		{name: "RUN with shims", want: "d7ff7802557e3f4feeac4b77c48104c9d5339f2330408582cf57e3aa383ccf5b"},
-		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "313f3eac7f209c2a5a1b43cab063896b1efc9dee793c855ce1034fb25eb2bcab"},
-		{name: "RUN without shims", noShims: true, want: "03602acc7c5be2ad33b70b84e2aa6ca7335e20a3241cdf5a9835c3e1f4f8861f"},
+		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "af050bed262b1095a8d795da45f89322b74a0776d49aa05451b60bab43397285"},
+		{name: "RUN without shims", noShims: true, want: "5221a2f35824d07c5dfeebffaa8d8c202b4c07a53e2a7f8d156f18c2903993f7"},
 	}
 	if len(steps) != len(commands) {
 		t.Fatalf("%d steps for %d commands", len(steps), len(commands))
 	}
 	for i, step := range steps {
 		e.options.NoShims = step.noShims
+		if step.goStubID != "" {
+			// The last RUN is eligible for the shim even in a Node-only image.
+			// Reuse the pre-upgrade key unless a Go toolchain might be on PATH.
+			layer := t.TempDir()
+			s.Layers = []string{layer}
+			const oldKey = "313f3eac7f209c2a5a1b43cab063896b1efc9dee793c855ce1034fb25eb2bcab"
+			plain, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], false, step.goStubID, true)
+			if !errors.Is(err, errWarmMiss) || plain.Key != oldKey {
+				t.Errorf("RUN without Go lost its existing snapshot key: %s (%v)", plain.Key, err)
+			}
+			if err := os.Mkdir(filepath.Join(layer, "bin"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(layer, "bin", "go"), nil, 0755); err != nil {
+				t.Fatal(err)
+			}
+		}
 		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStubID, true)
 		if err != nil && !errors.Is(err, errWarmMiss) {
 			t.Fatalf("%s: %v", step.name, err)
@@ -97,5 +116,37 @@ RUN make check
 			}
 		}
 		s = next
+	}
+}
+
+func TestGoStubCachePathAcrossLayers(t *testing.T) {
+	upper, lower := t.TempDir(), t.TempDir()
+	s := state{Layers: []string{upper, lower}}
+	s.Config.Env = []string{"PATH=/tools/bin"}
+	if err := os.MkdirAll(filepath.Join(lower, "tools/bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if mayHaveGo(s) {
+		t.Fatal("no layer supplies a Go toolchain")
+	}
+	if err := os.WriteFile(filepath.Join(lower, "tools/bin/go"), nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if !mayHaveGo(s) {
+		t.Fatal("missed Go in a lower layer")
+	}
+	s.Config.Env = []string{"PATH=/bin"}
+	if mayHaveGo(s) {
+		t.Fatal("Go outside PATH should not invalidate the snapshot")
+	}
+	if err := os.Symlink("/tools/bin", filepath.Join(upper, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if !mayHaveGo(s) {
+		t.Fatal("a symlink in one layer can point to Go in another")
+	}
+	s.Layers = []string{filepath.Join(upper, "missing")}
+	if !mayHaveGo(s) {
+		t.Fatal("an unreadable layer cannot prove Go is absent")
 	}
 }

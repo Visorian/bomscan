@@ -658,3 +658,20 @@ func TestPackagedInitScriptDoesNotRequireSyft(t *testing.T) {
 		})
 	}
 }
+
+func TestNPMManifestLicenses(t *testing.T) {
+	for _, tc := range []struct {
+		fields string
+		want   []string
+	}{
+		{`"licenses":[{"type":"MIT","url":"LICENSE"}]`, []string{"MIT"}},
+		{`"licenses":["ISC",{"type":"MIT"}]`, []string{"ISC", "MIT"}},
+		{`"license":"BSD-3-Clause","licenses":["ISC"]`, []string{"BSD-3-Clause"}},
+		{`"licenses":{}`, nil},
+	} {
+		got := parsePackageJSON("/node_modules/ssh2/package.json", []byte(`{"name":"ssh2","version":"1.17.0",`+tc.fields+`}`))
+		if len(got) != 1 || !slices.Equal(got[0].Licenses, tc.want) {
+			t.Errorf("%s: got %+v, want licenses %v", tc.fields, got, tc.want)
+		}
+	}
+}

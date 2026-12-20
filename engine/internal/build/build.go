@@ -83,6 +83,7 @@ type Options struct {
 	Log              io.Writer
 	StageConcurrency int
 	Batch            *BatchCache
+	PrecheckedBases  *BaseSelections
 	EngineSHA256     string
 	Verify           bool
 	Strict           bool
@@ -874,7 +875,8 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 				return s, "", false, errWarmMiss
 			}
 		} else {
-			img, err = store.ResolveBase(ctx, reference, e.options.Platform)
+			pinned := e.options.PrecheckedBases.resolve(reference, e.options.Platform)
+			img, err = store.ResolveBase(ctx, pinned, e.options.Platform)
 			if err != nil {
 				return s, "", false, err
 			}
@@ -884,6 +886,9 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 			return s, "", false, err
 		}
 		digest = hash.String()
+		if e.warmCheckOnly {
+			e.options.PrecheckedBases.record(reference, e.options.Platform, hash)
+		}
 		config, err := img.ConfigFile()
 		if err != nil {
 			return s, "", false, err
@@ -1238,7 +1243,11 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if !e.options.Strict && !e.options.NoShims {
 			keyData += "\n" + sbomShimMarker
 			if goStubID != "" {
-				keyData += ":gostub-v3:" + goStubID
+				if mayHaveGo(s) {
+					keyData += ":gostub-v4:" + goStubID
+				} else {
+					keyData += ":gostub-v3:" + goStubID
+				}
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
@@ -1617,14 +1626,51 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 	return nil
 }
 
-func detectImageToolchains(root string, env []string) (hasGo, hasCargo bool) {
-	pathVal := "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+func toolchainPath(env []string) string {
 	for _, item := range env {
 		if rest, ok := strings.CutPrefix(item, "PATH="); ok && rest != "" {
-			pathVal = rest
-			break
+			return rest
 		}
 	}
+	return "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+}
+
+// The last RUN of any stage may be eligible for a Go stub. Keep its old
+// snapshot key if no layer could supply Go. Symlinks can join paths across
+// layers, so treat them and any lookup uncertainty as a possible toolchain.
+func mayHaveGo(s state) bool {
+	if len(s.Layers) == 0 || !hasEnv(s.Config.Env, "PATH") {
+		return true
+	}
+	dirs := strings.Split(toolchainPath(s.Config.Env), ":")
+	for _, layer := range s.Layers {
+		root, err := unix.Open(layer, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return true
+		}
+		for _, dir := range dirs {
+			if dir == "" || dir == shim.MountDir {
+				continue
+			}
+			fd, err := unix.Openat2(root, path.Join(dir, "go"), &unix.OpenHow{
+				Flags:   unix.O_PATH | unix.O_CLOEXEC,
+				Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_SYMLINKS,
+			})
+			if err == nil {
+				unix.Close(fd)
+			}
+			if err != unix.ENOENT {
+				unix.Close(root)
+				return true
+			}
+		}
+		unix.Close(root)
+	}
+	return false
+}
+
+func detectImageToolchains(root string, env []string) (hasGo, hasCargo bool) {
+	pathVal := toolchainPath(env)
 	fs, err := rootfs.Open(root)
 	if err != nil {
 		return false, false

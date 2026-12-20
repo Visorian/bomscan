@@ -129,6 +129,17 @@ COPY app /app
 		}
 	})
 
+	t.Run("auto cache separates builds without Syft", func(t *testing.T) {
+		// The same stack can include a helper that only the no-Syft
+		// build catalogs natively. Neither lookup may bypass that choice.
+		for _, label := range []string{"first", "repeat"} {
+			r, _, logs, err := runBuild(t, cacheDir, ctxDir, filepath.Join(workspace, "without-syft-"+label), "")
+			if err != nil || r.SBOM.Cached != (label == "repeat") {
+				t.Fatalf("%s without Syft: cached=%v err=%v\n%s", label, r.SBOM.Cached, err, logs)
+			}
+		}
+	})
+
 	// 3. --verify always recomputes evidence and fingerprint before catalog lookup.
 	t.Run("verify flag forces evidence and fingerprint recomputation", func(t *testing.T) {
 		verOut := filepath.Join(workspace, "out-verify")

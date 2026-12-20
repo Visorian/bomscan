@@ -54,7 +54,7 @@ func WatchParent() error {
 }
 
 // Enter runs the builder as namespace root, with image UIDs mapped to subordinate IDs.
-func Enter(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+func Enter(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -66,7 +66,7 @@ func Enter(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer r.Close()
 	defer w.Close()
 	cmd := exec.CommandContext(ctx, executable, append([]string{"__worker"}, args...)...)
-	cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stdout, stderr, []*os.File{r}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stdin, stdout, stderr, []*os.File{r}
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 15 * time.Second
 	cmd.SysProcAttr = &syscall.SysProcAttr{

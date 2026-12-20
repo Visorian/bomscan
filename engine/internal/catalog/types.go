@@ -14,11 +14,11 @@ import (
 const (
 	// LayerCacheSchemaVersion invalidates cached per-layer catalog summaries
 	// whenever parser output semantics change.
-	LayerCacheSchemaVersion = "bomscan.layer-catalog/v3"
+	LayerCacheSchemaVersion = "bomscan.layer-catalog/v4"
 
 	// NativeCatalogSchemaVersion scopes top-level SBOM cache keys for the
 	// native cataloger.
-	NativeCatalogSchemaVersion = "bomscan-native-catalog-v2"
+	NativeCatalogSchemaVersion = "bomscan-native-catalog-v3"
 )
 
 // OSInfo holds parsed /etc/os-release identity for a layer or composed image.
@@ -65,6 +65,7 @@ type OwnedFileList struct {
 type UnsupportedMarker struct {
 	Path   string `json:"path"`
 	Reason string `json:"reason"`
+	SHA256 string `json:"sha256,omitempty"`
 	// RequiresUnowned indicates the marker triggers fallback only if Path is not
 	// owned by an already-cataloged OS package (e.g., dpkg).
 	RequiresUnowned bool `json:"requiresUnowned,omitempty"`
@@ -147,6 +148,7 @@ type Component struct {
 	Name       string          `json:"name"`
 	Version    string          `json:"version,omitempty"`
 	PURL       string          `json:"purl,omitempty"`
+	CPE        string          `json:"cpe,omitempty"`
 	Licenses   []LicenseChoice `json:"licenses,omitempty"`
 	Evidence   *Evidence       `json:"evidence,omitempty"`
 	Properties []Property      `json:"properties,omitempty"`
@@ -195,6 +197,8 @@ func (f Finding) BuildPURL(osInfo *OSInfo) string {
 		return f.PURLOverride
 	}
 	switch f.Ecosystem {
+	case "pe":
+		return "" // Syft reports a CPE only for the Windows helper.
 	case "apk":
 		distroID := f.DistroID
 		distroVer := f.DistroVersion

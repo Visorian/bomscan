@@ -220,3 +220,176 @@ func TestGoStubNamedFilesMatchBuild(t *testing.T) {
 		WorkDir: dir, RunID: RunID(0, 3),
 	})
 }
+
+func implicitModule(t *testing.T, name string) {
+	t.Helper()
+	t.Chdir(t.TempDir())
+	t.Setenv("CGO_ENABLED", "0")
+	t.Setenv("GOOS", "linux")
+	t.Setenv("GOARCH", "amd64")
+	t.Setenv("GOWORK", "off")
+	t.Setenv("GOFLAGS", "")
+	t.Setenv(EnvRunID, RunID(0, 3))
+
+	// Give the fixture a reproducible revision without relying on the
+	// developer's identity, Git configuration, or the checkout's history.
+	if out, err := exec.Command("git", "init", "-b", "fixture").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v\n%s", err, out)
+	}
+	mod := "module " + name + "\ngo 1.22\n"
+	importer := exec.Command("git", "fast-import", "--quiet")
+	importer.Stdin = strings.NewReader(fmt.Sprintf(`commit refs/heads/fixture
+committer Fixture <fixture@example.org> 1700000000 +0000
+data 0
+
+M 100644 inline go.mod
+data %d
+%s
+`, len(mod), mod))
+	if out, err := importer.CombinedOutput(); err != nil {
+		t.Fatalf("git fast-import: %v\n%s", err, out)
+	}
+	for name, content := range map[string]string{
+		"go.mod":                    mod,
+		"main.go":                   "package main\nfunc main() {}\n",
+		"cmd/helper/main.go":        "package main\nfunc main() {}\n",
+		"cmd/testonly/main_test.go": "package main\n",
+		"cmd/assets/main.go": `package main
+import _ "embed"
+//go:embed missing.txt
+var text string
+func main() {}
+`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestGoStubDeclinesInvalidModuleMajor(t *testing.T) {
+	for _, suffix := range []string{"v0", "v1", "v01", "v2.1"} {
+		t.Run(suffix, func(t *testing.T) {
+			implicitModule(t, "example.org/tool/"+suffix)
+			if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+				t.Fatalf("stub guessed a version for /%s: handled=%t err=%v", suffix, ok, err)
+			}
+		})
+	}
+}
+
+func TestGoListWithoutGeneratedAssets(t *testing.T) {
+	implicitModule(t, "example.org/tool")
+	args := []string{"build", "-o", "assets", "./cmd/assets"}
+	list, err := GoListArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("go", list...).CombinedOutput(); err != nil {
+		t.Fatalf("browser package discovery needs no generated assets: %v\n%s", err, out)
+	}
+	if ok, err := tryGoBuildStub("go", args); ok || err != nil {
+		t.Fatalf("native build ignored a missing embedded file: handled=%t err=%v", ok, err)
+	}
+}
+
+func TestGoStubToolchainVersion(t *testing.T) {
+	implicitModule(t, "example.org/tool")
+	// Report a different toolchain version while keeping the real module listing.
+	const wrapper = `#!/bin/sh
+if [ "$1" = env ]; then
+	printf '{"GOVERSION":"%s","GOOS":"linux","GOARCH":"amd64","CGO_ENABLED":"0"}\n' "$TEST_VERSION"
+else
+	exec go "$@"
+fi
+`
+	if err := os.WriteFile("test-go", []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_VERSION", "devel go1.28-abc")
+	for _, args := range [][]string{{"build"}, {"build", "-o", "explicit"}} {
+		if ok, err := tryGoBuildStub("./test-go", args); ok || err != nil {
+			t.Errorf("%v: guessed module version for a development toolchain: handled=%t err=%v", args, ok, err)
+		}
+	}
+	t.Setenv("TEST_VERSION", "go1.23.12")
+	if ok, err := tryGoBuildStub("./test-go", []string{"build", "-o", "old"}); !ok || err != nil {
+		t.Fatalf("go stub: handled=%t err=%v", ok, err)
+	}
+	info, err := buildinfo.ReadFile("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Main.Version != "(devel)" {
+		t.Errorf("Go 1.23 module version = %q, want (devel)", info.Main.Version)
+	}
+}
+
+func TestGoStubOutputMatchesBuild(t *testing.T) {
+	implicitModule(t, "example.org/tool/v3")
+	for _, tc := range []struct {
+		name, output string
+		args         []string
+	}{
+		{"module major", "tool", []string{"build"}},
+		{"explicit module major", "out", []string{"build", "-o", "out"}},
+		{"package path", "helper", []string{"build", "-buildvcs=false", "-ldflags", "-s -w", "./cmd/helper"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if out, err := exec.Command("go", tc.args...).CombinedOutput(); err != nil {
+				t.Fatalf("go build: %v\n%s", err, out)
+			}
+			want, err := buildinfo.ReadFile(tc.output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(tc.output); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := tryGoBuildStub("go", tc.args); err != nil || !ok {
+				t.Fatalf("go stub: handled=%t err=%v", ok, err)
+			}
+			got, err := buildinfo.ReadFile(tc.output)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Path != want.Path || got.Main != want.Main || !reflect.DeepEqual(got.Deps, want.Deps) {
+				t.Fatalf("stub differs from go build:\n%s\nwant:\n%s", got, want)
+			}
+			if err := os.Remove(tc.output); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for _, args := range [][]string{
+		{"build", "-n", "."},
+		{"build", "./cmd/helper/..."},
+		{"build", ".", "./cmd/helper"},
+		{"build", "./cmd/testonly"},
+		{"build", "./cmd/assets"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			if ok, err := tryGoBuildStub("go", args); ok || err != nil {
+				t.Fatalf("unexpected stub: handled=%t err=%v", ok, err)
+			}
+		})
+	}
+	if err := os.Symlink("missing", "tool"); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+		t.Fatalf("stub followed existing symlink: handled=%t err=%v", ok, err)
+	}
+	if err := os.Remove("tool"); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "update-ref", "refs/tags/v1.0.0", "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("git update-ref: %v\n%s", err, out)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+		t.Fatalf("stub guessed a version in a tagged repository: handled=%t err=%v", ok, err)
+	}
+}

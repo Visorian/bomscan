@@ -32,6 +32,7 @@ type ComposeOptions struct {
 	SourceType          string // "file" for filesystem builds, "container" for OCI images
 	ToolVersion         string
 	CacheVersion        string // engine identity SHA-256 scoping layer-catalog cache entries
+	AllowSSH2Helper     bool   // native build without Syft can report the verified Windows helper
 	FailOnUnsupported   bool   // return *UnsupportedEcosystemError when unsupported artifacts survive
 	SeparateNPMInstalls bool   // Syft reports a separate package for each installed npm manifest.
 	ExtraDocuments      [][]byte
@@ -163,8 +164,25 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 	}
 
 	if opts.FailOnUnsupported && len(survivingUnsupported) > 0 {
+		var helpers map[string]bool
 		reasonSet := make(map[string]struct{})
 		for _, m := range survivingUnsupported {
+			if opts.AllowSSH2Helper && m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
+				if helpers == nil {
+					helpers = ssh2HelperPaths(surviving)
+				}
+				if helpers[m.Path] {
+					opts.SeparateNPMInstalls = true
+					surviving = append(surviving, Finding{
+						Path: m.Path, Type: "application", Ecosystem: "pe",
+						Name: "pagent", Version: "UNKNOWN", PackageType: "binary",
+						FoundBy:    "pe-binary-package-cataloger",
+						ExtraProps: []Property{{Name: "syft:package:metadataType", Value: "pe-binary"}},
+						SourceMeta: map[string]string{"cpe": "cpe:2.3:a:pagent:pagent:*:*:*:*:*:*:*:*"},
+					})
+					continue
+				}
+			}
 			if m.RequiresUnowned {
 				if _, owned := ownedELFPaths[m.Path]; owned {
 					continue
@@ -362,6 +380,7 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 			Name:       f.Name,
 			Version:    f.Version,
 			PURL:       e.purl,
+			CPE:        f.SourceMeta["cpe"],
 			Licenses:   lics,
 			Properties: props,
 		}
@@ -439,6 +458,29 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 		return nil, err
 	}
 	return append(out, '\n'), nil
+}
+
+// Only the published ssh2@1.17.0 helper has verified Syft metadata.
+// Other executables can carry versions, managed code or Go modules.
+const (
+	ssh2HelperPath   = "/node_modules/ssh2/util/pagent.exe"
+	ssh2HelperSHA256 = "282aa0848b35408f8aa3caca0d7185d2c79abf1ec07fec8038893d0d4e16b796"
+)
+
+func ssh2HelperPaths(findings []Finding) map[string]bool {
+	helpers := make(map[string]bool)
+	for i := range findings {
+		f := &findings[i]
+		if f.SourceMeta["npm:author"] == "unsupported" {
+			return map[string]bool{}
+		}
+		if f.Ecosystem == "npm" && f.Name == "ssh2" {
+			if root, ok := strings.CutSuffix(f.Path, "/node_modules/ssh2/package.json"); ok {
+				helpers[root+ssh2HelperPath] = true
+			}
+		}
+	}
+	return helpers
 }
 
 func resolveDependencies(entries []*compEntry) []Dependency {
