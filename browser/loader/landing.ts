@@ -79,9 +79,14 @@ element('catalog-tools', HTMLElement).textContent = `Syft v${catalog.syft.versio
 element('cold-tools', HTMLElement).textContent =
   `Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
+element('cold-trials', HTMLElement).textContent = String(source.method.trials)
 const template = element('chart', HTMLTemplateElement)
 const nativeButton = element('catalog', HTMLButtonElement)
 const coldButton = element('cold', HTMLButtonElement)
+
+function timeRange(samples: number[]): string {
+  return `${Math.min(...samples).toFixed(1)}–${Math.max(...samples).toFixed(1)} s`
+}
 
 function plot(cold: boolean): void {
   nativeButton.setAttribute('aria-pressed', String(!cold))
@@ -90,22 +95,22 @@ function plot(cold: boolean): void {
   element('cold-detail', HTMLElement).hidden = !cold
   element('cold-results', HTMLElement).hidden = !cold
   const cases = cold
-    ? source.cases.map(({ name, bomscan, dockerSyft, packages }) => ({
-        name,
+    ? source.cases.map((item) => ({
+        name: item.name,
         version: source.tools.bomscan.version,
-        packages,
-        times: [bomscan.wallSeconds, dockerSyft.wallSeconds] as const,
+        build: item,
+        times: [item.bomscan.wallSeconds, item.dockerSyft.wallSeconds] as const,
       }))
     : catalog.cases.map((item) => ({
         name: item.name,
-        version: (item.engine ?? catalog.engine).version,
-        packages: null,
+        version: catalog.engine.version,
+        build: null,
         times: [item.auto.medianMs, item.syft.medianMs] as const,
       }))
   const labels = ['Bomscan', cold ? 'Docker + Syft' : 'Syft']
   const max = Math.max(...cases.flatMap((item) => item.times))
   charts.replaceChildren()
-  for (const { name, version, times, packages } of cases) {
+  for (const { name, version, times, build } of cases) {
     const chart = document.importNode(template.content, true)
     const speed = document.createElement('span')
     if (cold) {
@@ -126,9 +131,13 @@ function plot(cold: boolean): void {
     }
     const detail = document.createElement('small')
     detail.append(`Bomscan v${version}`)
-    if (packages !== null) {
+    if (build !== null) {
+      const { bomscan, dockerSyft, packages } = build
       const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
       detail.append(
+        ` · ${timeRange(bomscan.samplesSeconds)}`,
+        document.createElement('br'),
+        `Docker + Syft · ${timeRange(dockerSyft.samplesSeconds)}`,
         document.createElement('br'),
         `${packages.shared} of ${total} package IDs matched`,
       )

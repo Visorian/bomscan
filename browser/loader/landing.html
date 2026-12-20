@@ -293,13 +293,12 @@
         </div>
         <p id="catalog-detail">
           <span id="catalog-tools"></span> · Local Kubernetes images · Linux · 2 CPU cores · Median
-          of <span id="trials"></span> runs<br />
-          We kept earlier results unless Bomscan took less time and increased its lead.
+          of <span id="trials"></span> runs
         </p>
         <p id="cold-detail" hidden>
-          Both tools start with the original Dockerfile and empty caches. Docker builds an image for
-          Syft to scan. Bomscan scans the target filesystem directly. CoreDNS requires a prebuilt
-          binary. Both runs use the same binary and exclude compilation time.
+          Each run starts with the original Dockerfile and an empty build cache. Docker builds an
+          image for Syft to scan. Bomscan scans the target filesystem directly. Both tools use the
+          same prebuilt CoreDNS executable. The CoreDNS timings exclude compilation.
         </p>
         <div id="charts"></div>
         <template id="chart">
@@ -310,8 +309,9 @@
           </div>
         </template>
         <p id="cold-results" hidden>
-          <span id="cold-tools"></span> · One cold run per tool and project on Linux with 24 CPUs,
-          including downloads.
+          <span id="cold-tools"></span> · Linux · 24 CPUs · Bars show the median of
+          <span id="cold-trials"></span> cold runs per tool and project, including downloads. Ranges
+          show the fastest and slowest runs.
         </p>
       </section>
 
@@ -333,22 +333,22 @@
           <div class="downloads" role="group" aria-label="Download the CLI">
             <a
               class="button primary"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.6.1/bomscan-engine_0.6.1_linux_amd64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.7.0/bomscan-engine_0.7.0_linux_amd64.tar.gz"
               aria-label="Download the CLI for Linux x64"
               download
               >Linux x64</a
             >
             <a
               class="button"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.6.1/bomscan-engine_0.6.1_linux_arm64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.7.0/bomscan-engine_0.7.0_linux_arm64.tar.gz"
               aria-label="Download the CLI for Linux ARM64"
               download
               >Linux ARM64</a
             >
             <span class="checksums">
-              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.6.1">Release v0.6.1</a>
+              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.7.0">Release v0.7.0</a>
               <a
-                href="https://github.com/Visorian/bomscan/releases/download/v0.6.1/SHA256SUMS"
+                href="https://github.com/Visorian/bomscan/releases/download/v0.7.0/SHA256SUMS"
                 download
                 >SHA-256 checksums</a
               >
@@ -519,7 +519,7 @@ bun run --cwd browser serve</code></pre>
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM
-  uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b
+  uses: Visorian/bomscan/actions/image-sbom@a3eff516597f3fa88d56eee3aa6f8e5d4eb84e03
   with:
     images: &gt;-
       [{"service": "api",
@@ -565,7 +565,7 @@ concurrency:
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@03eb5605e7c9fdd41c463cf9d26e4298564dca9b
+  uses: Visorian/bomscan/actions/image-sbom@a3eff516597f3fa88d56eee3aa6f8e5d4eb84e03
   with:
     images: &gt;-
       [{"service": "api",
