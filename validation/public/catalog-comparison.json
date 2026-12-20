@@ -6,7 +6,7 @@
   "cpus": 2,
   "engine": {
     "version": "0.7.0",
-    "revision": "daed2dfc1759b7bbc5bed91bc02bbe5a3595e6fd",
+    "revision": "a90d9821ec64bb4090add0468835d03a0b28e9aa",
     "sha256": "8b8238cb28d1e9df97c2befaad1236eb130bf999379693cd26f485639d10c724",
     "goVersion": "go1.27.5"
   },
