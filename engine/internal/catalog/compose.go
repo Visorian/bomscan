@@ -32,6 +32,7 @@ type ComposeOptions struct {
 	SourceType          string // "file" for filesystem builds, "container" for OCI images
 	ToolVersion         string
 	CacheVersion        string // engine identity SHA-256 scoping layer-catalog cache entries
+	AllowSSH2Helper     bool   // native build without Syft can report the verified Windows helper
 	FailOnUnsupported   bool   // return *UnsupportedEcosystemError when unsupported artifacts survive
 	SeparateNPMInstalls bool   // Syft reports a separate package for each installed npm manifest.
 	ExtraDocuments      [][]byte
@@ -166,7 +167,7 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 		var helpers map[string]bool
 		reasonSet := make(map[string]struct{})
 		for _, m := range survivingUnsupported {
-			if m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
+			if opts.AllowSSH2Helper && m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
 				if helpers == nil {
 					helpers = ssh2HelperPaths(surviving)
 				}

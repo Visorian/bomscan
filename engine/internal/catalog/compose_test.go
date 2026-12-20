@@ -30,7 +30,7 @@ func TestVisibleSSH2HelperInAutoCatalog(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auto := ComposeOptions{FailOnUnsupported: true}
+	auto := ComposeOptions{FailOnUnsupported: true, AllowSSH2Helper: true}
 	requireFallback := func(layers ...*LayerSummary) {
 		t.Helper()
 		var unsupported *UnsupportedEcosystemError
@@ -54,6 +54,10 @@ func TestVisibleSSH2HelperInAutoCatalog(t *testing.T) {
 	}`
 	if err := json.Unmarshal([]byte(cached), &upper); err != nil {
 		t.Fatal(err)
+	}
+	// Preserve Syft's richer package metadata when it is available.
+	if _, err := Compose([]*LayerSummary{&upper, base}, ComposeOptions{FailOnUnsupported: true}); err == nil {
+		t.Fatal("verified helper bypassed configured Syft")
 	}
 	data, err := Compose([]*LayerSummary{&upper, base}, auto)
 	if err != nil {

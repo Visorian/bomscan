@@ -90,10 +90,15 @@ func fetchCatalogKey(ctx context.Context, cacheRoot, syft, sourceName string) (s
 	return toolScopedCatalogKey(ctx, cacheRoot, syft, "bomscan-fetch-catalog-v2", sourceName, "squashed")
 }
 
-func nativeCatalogKey(ctx context.Context, cacheRoot, sourceName, extraSHA string, failClosed bool) (string, error) {
+func nativeCatalogKey(ctx context.Context, cacheRoot, sourceName, extraSHA string, mode catalogMode, syft string) (string, error) {
 	modeTag := "image"
-	if failClosed {
+	if mode == catalogModeAuto {
 		modeTag = "image-auto"
+		// A scan without Syft can catalog the verified ssh2 helper
+		// natively. Never reuse that result in place of Syft metadata.
+		if syft == "" {
+			modeTag = "image-auto-no-syft"
+		}
 	}
 	return nativeScopedCatalogKey(ctx, cacheRoot, catalog.NativeCatalogSchemaVersion, sourceName, modeTag, extraSHA)
 }
@@ -347,10 +352,8 @@ func tryWarmDigestReuse(
 	var key string
 	var err error
 	switch used {
-	case "auto":
-		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, true)
-	case "native":
-		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, false)
+	case "auto", "native":
+		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, mode, syft)
 	case "syft":
 		if syft == "" {
 			return "", false, nil
@@ -762,7 +765,7 @@ func fingerprintAndCatalogNative(
 	sourceName := "filesystem@" + digest
 
 	catStart := time.Now()
-	key, err := nativeCatalogKey(ctx, cacheRoot, sourceName, extraSHA, failOnUnsupported)
+	key, err := nativeCatalogKey(ctx, cacheRoot, sourceName, extraSHA, mode, syft)
 	if err != nil {
 		return "", false, "", "", err
 	}
@@ -773,6 +776,7 @@ func fingerprintAndCatalogNative(
 			ToolVersion:       version,
 			CacheVersion:      engineSHA,
 			FailOnUnsupported: failOnUnsupported,
+			AllowSSH2Helper:   syft == "",
 			ExtraDocuments:    prepared.ExtraDocuments,
 		}
 		if !prepared.SnapshotMissed {
