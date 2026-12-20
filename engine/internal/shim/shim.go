@@ -351,7 +351,12 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 			return false
 		}
 		if i := strings.LastIndex(mod.Path, "/v"); i >= 0 {
-			if digits := mod.Path[i+2:]; digits != "" && strings.Trim(digits, "0123456789") == "" {
+			if digits := mod.Path[i+2:]; digits != "" && strings.Trim(digits, "0123456789.") == "" {
+				// cmd/go can build a main module with an invalid major
+				// suffix but cannot derive its pseudo-version.
+				if digits[0] == '0' || digits == "1" || strings.Contains(digits, ".") {
+					return false
+				}
 				major = mod.Path[i+1:]
 			}
 		}

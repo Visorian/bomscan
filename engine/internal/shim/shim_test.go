@@ -221,7 +221,8 @@ func TestGoStubNamedFilesMatchBuild(t *testing.T) {
 	})
 }
 
-func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
+func implicitModule(t *testing.T, name string) {
+	t.Helper()
 	t.Chdir(t.TempDir())
 	t.Setenv("CGO_ENABLED", "0")
 	t.Setenv("GOOS", "linux")
@@ -235,7 +236,7 @@ func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
 	if out, err := exec.Command("git", "init", "-b", "fixture").CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	const mod = "module example.org/tool/v3\ngo 1.22\n"
+	mod := "module " + name + "\ngo 1.22\n"
 	importer := exec.Command("git", "fast-import", "--quiet")
 	importer.Stdin = strings.NewReader(fmt.Sprintf(`commit refs/heads/fixture
 committer Fixture <fixture@example.org> 1700000000 +0000
@@ -267,6 +268,21 @@ func main() {}
 			t.Fatal(err)
 		}
 	}
+}
+
+func TestGoStubDeclinesInvalidModuleMajor(t *testing.T) {
+	for _, suffix := range []string{"v0", "v1", "v01", "v2.1"} {
+		t.Run(suffix, func(t *testing.T) {
+			implicitModule(t, "example.org/tool/"+suffix)
+			if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
+				t.Fatalf("stub guessed a version for /%s: handled=%t err=%v", suffix, ok, err)
+			}
+		})
+	}
+}
+
+func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
+	implicitModule(t, "example.org/tool/v3")
 	for _, tc := range []struct {
 		name, output string
 		args         []string
