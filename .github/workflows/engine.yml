@@ -2,12 +2,11 @@ name: Engine
 
 # Builds the Go engine, installs the lazy-license Syft with native Go, and runs `go vet`,
 # Go tests (including native build tests via `BOMSCAN_E2E_SYFT`), and Bun-to-Go-to-Syft E2E tests
-# (`BOMSCAN_E2E=1`) on changes to the engine, tooling, server, shared or script code, or test setup.
-# The E2E tests load most server modules, so the filter takes whole directories.
+# (`BOMSCAN_E2E=1`) against local fixtures. Public repository builds stay manual.
 
 on:
   pull_request:
-    paths:
+    paths: &engine-inputs
       - .github/workflows/engine.yml
       - engine/**
       - browser/scripts/check-pilot.ts
@@ -15,7 +14,10 @@ on:
       - tools/**
       - server/**
       - shared/**
-      - scripts/**
+      - '!**/*.test.ts'
+      - server/engine.test.ts
+      - server/computed-sboms.test.ts
+      - server/import-targets.test.ts
       - package.json
       - bun.lock
       - bunfig.toml
@@ -23,21 +25,13 @@ on:
   push:
     branches:
       - main
-    paths:
-      - .github/workflows/engine.yml
-      - engine/**
-      - browser/scripts/check-pilot.ts
-      - browser/scripts/pilot-wasm.ts
-      - tools/**
-      - server/**
-      - shared/**
-      - scripts/**
-      - package.json
-      - bun.lock
-      - bunfig.toml
-      - vite.config.ts
+    paths: *engine-inputs
 
 permissions: {}
+
+concurrency:
+  group: engine-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   engine:
@@ -66,9 +60,6 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile
-
-      - name: Build application
-        run: bun run build
 
       - name: Enable unprivileged user namespaces on ephemeral runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

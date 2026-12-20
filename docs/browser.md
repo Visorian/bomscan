@@ -224,7 +224,9 @@ The guest identifies itself through `/api/status`. In **Settings → GitHub acce
 
 ## GitHub Pages
 
-`.github/workflows/browser-pages.yml` checks and builds the site on relevant pull requests and deploys `browser/dist` from `main`. Open `demo.html#findings` for **Direct** or `demo.html?build#findings` for **Direct browser build**.
+On relevant pull requests, `.github/workflows/browser-pages.yml` runs the browser tests and bundles the dashboard. Changes to packaging or the toolchain also build the full site. Each full build checks the packaged Go driver against a local module response to catch requests that Safari would block. The CoreDNS demo uses a saved SBOM. CI never builds CoreDNS.
+
+Changes to site inputs on `main` deploy `browser/dist`. Open `demo.html#findings` for **Direct** or `demo.html?build#findings` for **Direct browser build**.
 
 ## Linux engine requirements and limits
 

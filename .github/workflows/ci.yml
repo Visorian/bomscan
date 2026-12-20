@@ -8,6 +8,11 @@ on:
 
 permissions: {}
 
+concurrency:
+  # Releases verify the push run for each exact main commit.
+  group: quality-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   quality:
     name: Quality
