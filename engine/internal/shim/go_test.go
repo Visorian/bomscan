@@ -19,7 +19,7 @@ func TestGoBuildELFReproduciblePerCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"list", "-deps", "-json=ImportPath,Name,Module,Error", "-mod=readonly", "-tags=netgo", "./cmd/server"}; !slices.Equal(listArgs, want) {
+	if want := []string{"list", "-deps", "-json=ImportPath,Name,Module,Error,EmbedFiles", "-mod=readonly", "-tags=netgo", "./cmd/server"}; !slices.Equal(listArgs, want) {
 		t.Fatalf("go list arguments = %q, want %q", listArgs, want)
 	}
 	listing := []byte(`{"Name":"lib","Module":{"Path":"example.org/lib","Version":"v1.3.2"}}

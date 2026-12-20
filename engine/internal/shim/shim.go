@@ -327,19 +327,24 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 		settings = append(settings, debug.BuildSetting{Key: "vcs.modified", Value: "false"})
 	}
 	in.VCS = settings
-	major := "v0"
 	if implicit {
 		root, ok := gitOut("rev-parse", "--show-toplevel")
 		rel, err := filepath.Rel(dir, in.WorkDir)
 		if !ok || root != dir || err != nil || !filepath.IsLocal(rel) {
 			return false
 		}
-		// Go 1.24 started embedding main module versions. Only infer
-		// versions for untagged module roots. Tags on ancestors can also
-		// affect cmd/go's pseudo-version, even without a tag at HEAD.
-		if version.Compare(in.GoVersion, "go1.24") < 0 {
-			return true
-		}
+	}
+	// Go 1.24 started embedding main module versions. Leave unfamiliar
+	// toolchain versions to Go instead of treating them as old releases.
+	if !version.IsValid(in.GoVersion) {
+		return false
+	}
+	if version.Compare(in.GoVersion, "go1.24") < 0 {
+		return true
+	}
+	if implicit {
+		// Tags on ancestors can affect cmd/go's pseudo-version, even
+		// without a tag at HEAD.
 		if tag, ok := gitOut("for-each-ref", "--count=1", "refs/tags"); !ok || tag != "" || strings.HasPrefix(mod.Path, "gopkg.in/") {
 			return false
 		}
@@ -350,6 +355,14 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 		if !ok || err != nil || atHead != strings.TrimSpace(string(current)) {
 			return false
 		}
+	} else if tag, ok := gitOut("describe", "--tags", "--exact-match", "HEAD"); ok && strings.HasPrefix(tag, "v") {
+		in.MainVersion = tag
+	}
+	if in.MainVersion == "" {
+		if !hasTime {
+			return !implicit
+		}
+		major := "v0"
 		if i := strings.LastIndex(mod.Path, "/v"); i >= 0 {
 			if digits := mod.Path[i+2:]; digits != "" && strings.Trim(digits, "0123456789.") == "" {
 				// cmd/go can build a main module with an invalid major
@@ -359,13 +372,6 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 				}
 				major = mod.Path[i+1:]
 			}
-		}
-	} else if tag, ok := gitOut("describe", "--tags", "--exact-match", "HEAD"); ok && strings.HasPrefix(tag, "v") {
-		in.MainVersion = tag
-	}
-	if in.MainVersion == "" {
-		if !hasTime {
-			return !implicit
 		}
 		in.MainVersion = fmt.Sprintf("%s.0.0-%s-%s", major, utcTime.Format("20060102150405"), rev[:12])
 	}

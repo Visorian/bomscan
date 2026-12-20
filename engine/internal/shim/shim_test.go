@@ -281,13 +281,46 @@ func TestGoStubDeclinesInvalidModuleMajor(t *testing.T) {
 	}
 }
 
-func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
+func TestGoStubToolchainVersion(t *testing.T) {
+	implicitModule(t, "example.org/tool")
+	// Report a different toolchain version while keeping the real module listing.
+	const wrapper = `#!/bin/sh
+if [ "$1" = env ]; then
+	printf '{"GOVERSION":"%s","GOOS":"linux","GOARCH":"amd64","CGO_ENABLED":"0"}\n' "$TEST_VERSION"
+else
+	exec go "$@"
+fi
+`
+	if err := os.WriteFile("test-go", []byte(wrapper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_VERSION", "devel go1.28-abc")
+	for _, args := range [][]string{{"build"}, {"build", "-o", "explicit"}} {
+		if ok, err := tryGoBuildStub("./test-go", args); ok || err != nil {
+			t.Errorf("%v: guessed module version for a development toolchain: handled=%t err=%v", args, ok, err)
+		}
+	}
+	t.Setenv("TEST_VERSION", "go1.23.12")
+	if ok, err := tryGoBuildStub("./test-go", []string{"build", "-o", "old"}); !ok || err != nil {
+		t.Fatalf("go stub: handled=%t err=%v", ok, err)
+	}
+	info, err := buildinfo.ReadFile("old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Main.Version != "(devel)" {
+		t.Errorf("Go 1.23 module version = %q, want (devel)", info.Main.Version)
+	}
+}
+
+func TestGoStubOutputMatchesBuild(t *testing.T) {
 	implicitModule(t, "example.org/tool/v3")
 	for _, tc := range []struct {
 		name, output string
 		args         []string
 	}{
 		{"module major", "tool", []string{"build"}},
+		{"explicit module major", "out", []string{"build", "-o", "out"}},
 		{"package path", "helper", []string{"build", "-buildvcs=false", "-ldflags", "-s -w", "./cmd/helper"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -309,7 +342,7 @@ func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.Path != want.Path || got.Main != want.Main || !reflect.DeepEqual(got.Deps, want.Deps) {
-				t.Fatalf("implicit build differs from go build:\n%s\nwant:\n%s", got, want)
+				t.Fatalf("stub differs from go build:\n%s\nwant:\n%s", got, want)
 			}
 			if err := os.Remove(tc.output); err != nil {
 				t.Fatal(err)
@@ -322,6 +355,7 @@ func TestGoStubImplicitOutputMatchesBuild(t *testing.T) {
 		{"build", ".", "./cmd/helper"},
 		{"build", "./cmd/testonly"},
 		{"build", "./cmd/assets"},
+		{"build", "-o", "assets", "./cmd/assets"},
 	} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
 			if ok, err := tryGoBuildStub("go", args); ok || err != nil {
