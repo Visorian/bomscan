@@ -1,6 +1,41 @@
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
 import type { BuildRequest } from '../pilot/repository.ts'
 
+const goFetchFailure = /\bGet "(https:\/\/[^"\s]+)": net\/http: fetch\(\) failed/gu
+
+/** Keep compiler output in the log so one failed command cannot fill the page. */
+export function buildFailure(error: unknown): { message: string; details?: string } {
+  const fallback = 'The build failed.'
+  if (!(error instanceof Error)) {
+    return { message: fallback }
+  }
+  // cmd/go includes the download progress already streamed to the log.
+  const details = error.message
+    .split('\n')
+    .filter((line) => !line.startsWith('go: downloading '))
+    .join('\n')
+    .trim()
+  for (const [, address] of details.matchAll(goFetchFailure)) {
+    if (URL.parse(address ?? '')?.origin !== 'https://proxy.golang.org') {
+      continue
+    }
+    return {
+      message:
+        'Could not download Go modules from proxy.golang.org. See the build log for details.',
+      details,
+    }
+  }
+  const end = details.indexOf('\n')
+  if (end !== -1 || details.length > 240) {
+    const first = end > 0 && end <= 240 ? details.slice(0, end) : fallback
+    return {
+      message: `${first} See the build log for details.`,
+      details,
+    }
+  }
+  return { message: details || fallback }
+}
+
 /** One disposable compiler per build. Only an explicit answer releases the requested URL. */
 export async function buildProject(
   request: BuildRequest,

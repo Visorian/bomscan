@@ -1,10 +1,28 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
+import { buildFailure } from '../loader/build.ts'
 import { directInventory, directSearch } from '../loader/direct-inventory.ts'
 import { buildTarget } from '../loader/direct-target.ts'
 import type { BuildResult } from '../pilot/messages.ts'
 import { sourceInventory } from '../pilot/source-inventory.ts'
+
+test('a failed Go download keeps diagnostics in the log without replaying progress', () => {
+  const failure =
+    'plugin/tls/acme.go:28:2: Get "https://proxy.golang.org/golang.org/x/net/@v/v0.65.0.zip": net/http: fetch() failed: TypeError: Load failed'
+  const details = `${failure}\nplugin/trace/trace.go:22:2: another error`
+  const result = buildFailure(new Error(`go: downloading golang.org/x/net v0.65.0\n${details}`))
+  assert.deepEqual(result, {
+    message: 'Could not download Go modules from proxy.golang.org. See the build log for details.',
+    details,
+  })
+})
+
+test('a proxy URL in another request’s query does not blame the Go proxy', () => {
+  const message =
+    'Get "https://example.org/?source=https://proxy.golang.org/module": net/http: fetch() failed: TypeError: Load failed'
+  assert.deepEqual(buildFailure(new Error(message)), { message })
+})
 
 function output(): BuildResult {
   const bundle = JSON.stringify({

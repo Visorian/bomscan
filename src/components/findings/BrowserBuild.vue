@@ -1,7 +1,7 @@
 <script setup lang="ts" vapor>
-import { onScopeDispose, ref, shallowRef } from 'vue'
+import { nextTick, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 
-import { buildProject } from '../../../browser/loader/build.ts'
+import { buildFailure, buildProject } from '../../../browser/loader/build.ts'
 import type { BuildRequest } from '../../../browser/pilot/repository.ts'
 import { importTargetName } from '../../../shared/import-keys.ts'
 import { buildRunning, jspi } from '../../composables/engine.ts'
@@ -15,6 +15,7 @@ const directory = ref('')
 const entry = ref('')
 const scripts = ref<NonNullable<BuildRequest['scripts']>>('auto')
 const log = ref<string[]>([])
+const logOutput = useTemplateRef<HTMLPreElement>('logOutput')
 const status = ref('')
 const error = ref('')
 const approval = shallowRef<{ url: string; respond: (allow: boolean) => void }>()
@@ -45,8 +46,21 @@ onScopeDispose(() => {
   clearDownloads()
 })
 
-function report(message: string): void {
+async function appendLog(message: string): Promise<void> {
+  const output = logOutput.value
+  const follow =
+    output &&
+    output.clientHeight > 0 &&
+    output.scrollHeight - output.clientHeight - output.scrollTop <= 2
   log.value.push(message)
+  if (follow) {
+    await nextTick()
+    output.scrollTop = output.scrollHeight
+  }
+}
+
+function report(message: string): void {
+  void appendLog(message)
   status.value = message
 }
 
@@ -98,7 +112,11 @@ async function start(): Promise<void> {
           : 'Build cancelled.'
     } else {
       status.value = ''
-      error.value = error_ instanceof Error ? error_.message : 'The build failed.'
+      const failure = buildFailure(error_)
+      error.value = failure.message
+      if (failure.details) {
+        void appendLog(failure.details)
+      }
     }
   } finally {
     controller = undefined
@@ -210,7 +228,7 @@ async function start(): Promise<void> {
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <details v-if="log.length">
       <summary>Build log</summary>
-      <pre tabindex="0">{{ log.join('\n') }}</pre>
+      <pre ref="logOutput" tabindex="0">{{ log.join('\n') }}</pre>
     </details>
     <div v-for="result in results" :key="result.name" class="build-result">
       <strong>{{

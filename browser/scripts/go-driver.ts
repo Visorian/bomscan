@@ -32,6 +32,15 @@ function buildCommand(out: string, root: string) {
     const patched = body
       .replace('import (', 'import (\n"runtime"')
       .replace(target, `${target}\nif cfg.BuildN {return name+" version "+runtime.Version()}`)
+    // Let the browser supply User-Agent. Go 1.27 sets it explicitly, which
+    // makes WebKit preflight a header the Go module proxy does not allow.
+    const http = join(base, 'web/http.go')
+    const web = readFileSync(http, 'utf8').replace('req.Header.Set("User-Agent", userAgent)', '')
+    if (web.includes('"User-Agent"')) {
+      throw new Error('Unrecognized Go SDK User-Agent handling.')
+    }
+    const webFile = join(temp, 'http.go')
+    writeFileSync(webFile, web)
     const lockFile = join(temp, 'filelock_other.go')
     const buildIDFile = join(temp, 'buildid.go')
     writeFileSync(lockFile, locks)
@@ -43,6 +52,7 @@ function buildCommand(out: string, root: string) {
         Replace: {
           ...originOverlay(temp, base),
           ...vcsOverlay(temp, base),
+          [http]: webFile,
           [source]: buildIDFile,
           [join(base, 'lockedfile/internal/filelock/filelock_other.go')]: lockFile,
         },
