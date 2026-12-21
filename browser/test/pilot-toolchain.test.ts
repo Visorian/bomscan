@@ -25,6 +25,14 @@ test('shallow builds use the module major only for implicit Go output', () => {
   assert.equal(checkoutVersion(sha, date, unversioned, true, 'v1.2.3'), 'v1.2.3')
   assert.equal(checkoutVersion(sha, date, mod, true, 'v4.2.1'), 'v4.2.1')
   assert.equal(checkoutVersion(sha, date, mod, false, 'v3.2.1'), 'v3.2.1')
+  const dotted = encode('module gopkg.in/example/tool.v3\n')
+  assert.equal(checkoutVersion(sha, date, dotted, true, 'v3.2.1'), 'v3.2.1')
+  assert.equal(
+    checkoutVersion(sha, date, dotted, true, 'v1.0.0'),
+    'v3.0.0-20260309140701-abcdabcdabcd',
+  )
+  const ordinary = encode('module example.org/tool.v3\n')
+  assert.equal(checkoutVersion(sha, date, ordinary, true, 'v1.0.0'), 'v1.0.0')
 })
 
 test('maps an amd64 Distroless tag to its index and rejects other architectures', () => {

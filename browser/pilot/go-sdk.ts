@@ -6,11 +6,18 @@ const goImage =
 const pin = /^go(?=1\.)/u
 const release = /^1\.\d+(?:\.\d+)?$/u
 const imageVersion = /^ENV GOLANG_VERSION=(1\.\d+\.\d+)$/mu
-const majorModule = /^\s*module\s+["`]?[^`"\s]+\/(v[2-9]\d*|v1\d+)["`]?\s*(?:\/\/.*)?$/mu
+const modulePath = /^\s*module\s+["`]?([^`"\s]+)["`]?\s*(?:\/\/.*)?$/mu
+const majorSuffix = /\/(v[2-9]\d*|v1\d+)$/u
+const gopkgSuffix = /\.(v\d+)(?:-unstable)?$/u
 const nonDigits = /\D/gu
 
 function moduleMajor(mod?: Uint8Array): string | undefined {
-  return mod && majorModule.exec(new TextDecoder().decode(mod))?.[1]
+  const path = mod && modulePath.exec(new TextDecoder().decode(mod))?.[1]
+  if (path === undefined) {
+    return undefined
+  }
+  // Go recognizes dotted major versions only on gopkg.in.
+  return (path.startsWith('gopkg.in/') ? gopkgSuffix : majorSuffix).exec(path)?.[1]
 }
 
 export function matchesModule(tag: string, mod?: Uint8Array): boolean {
