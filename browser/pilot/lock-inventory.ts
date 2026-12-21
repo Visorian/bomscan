@@ -36,7 +36,9 @@ export function dependencyInventory(
   if (components.length === 0) {
     throw new Error(`No supported pinned packages in ${input}. ${coverage}`)
   }
-  const warning = skipped ? ` Skipped ${String(skipped)} unsupported entries.` : ''
+  const warning = skipped
+    ? ` Skipped ${String(skipped)} unsupported ${skipped === 1 ? 'entry' : 'entries'}.`
+    : ''
   const scope = `${coverage}${warning} This inventory excludes the base image and does not verify installed files.`
   return lockInventory(input, bytes, name, sha, { components, declarations, skipped, scope })
 }

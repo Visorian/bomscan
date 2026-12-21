@@ -112,6 +112,9 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
   }
+  if (!list.some((item) => item.mode === '120000')) {
+    project.clear()
+  }
   return { list, input, include }
 }
 
