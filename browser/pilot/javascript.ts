@@ -135,16 +135,35 @@ function exportMap(value: unknown) {
     : new Map<string, unknown>()
 }
 
-const DIST_REQUIRE = /require\(\s*['"]\.\/(dist\/[^'"]+)['"]\s*\)/u
+const DIST_REQUIRE = /^module\.exports\s*=\s*require\(\s*['"]\.\/(dist\/[^'"]+)['"]\s*\);?$/u
+const WRAPPER_LINE =
+  /^(?:['"]use strict['"];?|if\s*\(process\.env\.NODE_ENV\s*===\s*['"]production['"]\)\s*\{|\}\s*else\s*\{|\})$/u
+
+function missingWrapper(files: Files, path: string, dir: string) {
+  let missing = false
+  for (const line of new TextDecoder().decode(files.get(path)).split('\n')) {
+    const text = line.trim()
+    if (!text || WRAPPER_LINE.test(text)) {
+      continue
+    }
+    const dist = DIST_REQUIRE.exec(text)?.[1]
+    if (dist === undefined) {
+      return false
+    }
+    missing ||= !files.has(dir + dist)
+  }
+  return missing
+}
 
 function workspaceTarget(files: Files, path: string, manifest: Manifest) {
   const dir = path.slice(0, path.lastIndexOf('/') + 1)
   // Some workspaces commit only the CommonJS wrapper of their published entry.
-  if (path === `${dir}index.js` && files.has(`${dir}src/index.ts`)) {
-    const dist = DIST_REQUIRE.exec(new TextDecoder().decode(files.get(path)))?.[1]
-    if (dist !== undefined && !files.has(dir + dist)) {
-      return `${dir}src/index.ts`
-    }
+  if (
+    path === `${dir}index.js` &&
+    files.has(`${dir}src/index.ts`) &&
+    missingWrapper(files, path, dir)
+  ) {
+    return `${dir}src/index.ts`
   }
   // A file alias would append the imported subpath to index.ts.
   if (
@@ -165,12 +184,17 @@ function selfImports(files: Files, root: Manifest) {
   }
   for (const [key, conditions] of exportMap(root.get('exports'))) {
     const subpath = clean(key)
-    const source = exportMap(conditions).get('dev')
+    const exports = exportMap(conditions)
+    const source = exports.get('dev')
+    const output = exports.get('default')
     if (
       key.startsWith('./') &&
       relative(subpath) &&
       !subpath.includes('=') &&
       !subpath.includes('*') &&
+      !declared(conditions).some((path) => files.has(clean(path))) &&
+      typeof output === 'string' &&
+      output.startsWith('./') &&
       typeof source === 'string' &&
       source.startsWith('./') &&
       sourceFile(clean(source)) &&
@@ -284,7 +308,7 @@ interface DependencyLink {
   name: string
   directory: string
   spec: string
-  context: string | undefined
+  pin: PackagePin | undefined
 }
 
 interface BundleGraph {
@@ -334,10 +358,10 @@ export function missingPackages(
   graph?: BundleGraph,
 ): Map<string, DependencyLink> {
   const pending = new Map<string, DependencyLink>()
-  function enqueue(directory: string, name: string, spec: string, context?: string) {
+  function enqueue(directory: string, name: string, spec: string, pin?: PackagePin) {
     const key = `${directory}node_modules/${name}`
     if (!installed.has(key)) {
-      pending.set(key, { name, directory, spec, context })
+      pending.set(key, { name, directory, spec, pin })
     }
   }
   for (const match of diagnostics.matchAll(MISSING)) {
@@ -383,11 +407,33 @@ export function missingPackages(
       }
       const pin = lockedDependency(graph.locked, directory, context, name, spec ?? '*')
       if (pin) {
-        enqueue(dir, name, pin.version, pin.key)
+        enqueue(dir, name, pin.version, pin)
       }
     }
   }
   return pending
+}
+
+// The scanner understands Bun's 16-hex peer suffix. Give each physical npm
+// location or pnpm snapshot its own links, even for the same package version.
+export function packageDirectory(
+  name: string,
+  pin: PackagePin,
+  stores: Map<string, string>,
+  contexts: Map<string, string>,
+): string {
+  const id = `${STORE}${name.replace('/', '+')}@${pin.version}`
+  if (pin.context === undefined) {
+    return `${id}/node_modules/${name}/`
+  }
+  const known = stores.get(pin.context)
+  if (known !== undefined) {
+    return known
+  }
+  const path = `${id}+${stores.size.toString(16).padStart(16, '0')}/node_modules/${name}/`
+  stores.set(pin.context, path)
+  contexts.set(path, pin.context)
+  return path
 }
 
 // Keep each package's links next to its real versioned directory. The source maps
@@ -398,12 +444,12 @@ async function install(
   directory: string,
   src: MemoryFs,
   pin: PackagePin,
+  key: string,
   manifests: Map<string, Manifest>,
   log: BuildLog,
 ) {
-  const key = `${STORE}${name.replace('/', '+')}@${pin.version}/node_modules/${name}`
-  const dir = `${SOURCE}/${key}`
-  if (!manifests.has(`${key}/`)) {
+  const dir = `${SOURCE}/${key.slice(0, -1)}`
+  if (!manifests.has(key)) {
     log(`Verifying ${name}@${pin.version}`)
     const data = await download(pin)
     await command(vm, 'mkdir', ['-p', dir])
@@ -412,16 +458,15 @@ async function install(
     if (manifest.get('name') !== name || manifest.get('version') !== pin.version) {
       throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
     }
-    manifests.set(`${key}/`, manifest)
+    manifests.set(key, manifest)
   }
   if (!directory.startsWith(STORE)) {
     src.writeLink(`${directory}node_modules/${name}`, dir)
-    return `${key}/`
+    return
   }
   const target = `${SOURCE}/${directory}node_modules/${name}`
   await command(vm, 'mkdir', ['-p', target.slice(0, target.lastIndexOf('/'))])
   await command(vm, 'ln', ['-s', dir, target])
-  return `${key}/`
 }
 
 export async function buildJS(
@@ -454,6 +499,7 @@ export async function buildJS(
   })
   const installed = new Set<string>()
   const contexts = new Map<string, string>()
+  const stores = new Map<string, string>()
 
   // Let esbuild discover reachable imports, including conditional exports. Only
   // a declared, unresolved npm import can authorize another registry fetch.
@@ -497,20 +543,14 @@ export async function buildJS(
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
     // The guest must finish extracting a package before a second importer links it.
-    for (const [key, { name, directory, spec, context }] of pending) {
-      // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
-      const pin = await resolvePackage(locks, name, spec, directory.slice(0, -1))
+    for (const [key, { name, directory, spec, pin: guarded }] of pending) {
+      const pin =
+        guarded ??
+        // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
+        (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
+      const dest = packageDirectory(name, pin, stores, contexts)
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      const dest = await install(vm, name, directory, src, pin, manifests, log)
-      const parent = contexts.get(directory)
-      if (context !== undefined) {
-        contexts.set(dest, context)
-      } else if (parent !== undefined || !directory.startsWith(STORE)) {
-        const loc = lockedDependency(locks, directory.slice(0, -1), parent, name, spec)
-        if (loc?.version === pin.version) {
-          contexts.set(dest, loc.key)
-        }
-      }
+      await install(vm, name, directory, src, pin, dest, manifests, log)
       installed.add(key)
     }
     await bundle(args)

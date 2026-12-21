@@ -42,7 +42,7 @@ export function requirement(manifest: Manifest, name: string): string | null {
 
 export type Registry = Map<string, Release[]> & {
   pnpm?: ReturnType<typeof readLayout>
-  npm?: Map<string, string>
+  npm?: Map<string, Release>
 }
 const NODE_MODULES = /^(?:.*\/)?node_modules\/(?<name>(?:@[^/]+\/)?[^/]+)$/u
 // Only package records in the block-style packages section emitted by pnpm v6 and v9.
@@ -65,12 +65,12 @@ export function lockedPackages(files: Files): Registry {
       const name = NODE_MODULES.exec(path)?.groups?.['name']
       const data = fields(entry)
       if (name !== undefined && data.has('version') && !data.has('link')) {
-        const version = string(data.get('version'))
-        locked.npm.set(path, version)
-        record(name, {
-          version,
+        const release = {
+          version: string(data.get('version')),
           integrity: string(data.get('integrity') ?? ''),
-        })
+        }
+        locked.npm.set(path, release)
+        record(name, release)
       }
     }
   }
@@ -146,6 +146,7 @@ async function fromRegistry(name: string, spec: string): Promise<Release | undef
 }
 
 export interface PackagePin {
+  readonly context?: string
   readonly version: string
   readonly url: string
   readonly sha512: string
@@ -188,7 +189,7 @@ export function lockedDependency(
   context: string | undefined,
   name: string,
   spec: string,
-): { version: string; key: string } | undefined {
+): PackagePin | undefined {
   if (locked.pnpm) {
     const { layout } = locked.pnpm
     let ref
@@ -203,20 +204,21 @@ export function lockedDependency(
     if (typeof ref === 'string') {
       const key = layout.key(name, ref)
       const version = withoutPeers(ref)
-      if (
-        layout.graph.has(key) &&
-        locked.get(name)?.some((pin) => pin.pnpm === true && pin.version === version) === true
-      ) {
-        return { version, key }
+      const release = locked.get(name)?.find((pin) => pin.pnpm === true && pin.version === version)
+      if (release && layout.graph.has(key)) {
+        return { ...registryPin(name, version, release.integrity), context: key }
       }
     }
-  } else if (locked.npm) {
+  } else if (locked.npm && !spec.startsWith('catalog:')) {
     let path = context ?? directory
     for (;;) {
       const key = path ? `${path}/node_modules/${name}` : `node_modules/${name}`
-      const version = locked.npm.get(key)
-      if (version !== undefined) {
-        return { version, key }
+      const release = locked.npm.get(key)
+      if (release) {
+        if (!newest([release], spec)) {
+          break
+        }
+        return { ...registryPin(name, release.version, release.integrity), context: key }
       }
       if (!path) {
         break
@@ -232,16 +234,18 @@ export async function resolvePackage(
   name: string,
   spec: string,
   directory = '',
+  parent?: string,
 ): Promise<PackagePin> {
   if (!PACKAGE.test(name)) {
     throw new Error(`Unsupported package name: ${name}.`)
   }
+  const selected = lockedDependency(locked, directory, parent, name, spec)
+  if (selected) {
+    return selected
+  }
   const pins = locked.get(name)
   let release: Release | undefined
-  if (spec.startsWith('catalog:')) {
-    const version = withoutPeers(pnpmImporter(locked, directory, name, spec) ?? '')
-    release = pins?.find((pin) => pin.pnpm === true && pin.version === version)
-  } else {
+  if (!spec.startsWith('catalog:')) {
     release = pins ? newest(pins, spec) : await fromRegistry(name, spec)
   }
   if (!release) {

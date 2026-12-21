@@ -32,6 +32,10 @@ packages:
     resolution: {integrity: sha512-${'b'.repeat(86)}==}
   tool@1.2.1:
     resolution: {integrity: sha512-${hash}}
+snapshots:
+  '@demo/lib@1.0.0': {}
+  '@demo/lib@2.0.0(react@19.0.0)': {}
+  tool@1.2.1: {}
 `),
     ],
   ]),

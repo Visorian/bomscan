@@ -2,7 +2,13 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { lockedPackages, resolvePackage } from '../pilot/javascript-npm.ts'
-import { buildJS, javascriptPlan, missingPackages, unresolvedAliases } from '../pilot/javascript.ts'
+import {
+  buildJS,
+  javascriptPlan,
+  missingPackages,
+  packageDirectory,
+  unresolvedAliases,
+} from '../pilot/javascript.ts'
 import { sourceInventory } from '../pilot/source-inventory.ts'
 
 function files(contents: Record<string, string>) {
@@ -356,7 +362,7 @@ test('resolves a workspace source when its published wrapper needs missing dist 
   assert.ok(aliases.includes('--alias:@app/shared=./packages/shared/src/index.ts'))
 })
 
-test('collects only guarded imports that survive bundling and resolve from their issuer', () => {
+test('collects only guarded imports that survive bundling and resolve from their issuer', async () => {
   const project = files({
     'package.json': '{"dependencies":{"decoder":"1","unused":"1"}}',
     'package-lock.json': JSON.stringify({
@@ -373,6 +379,9 @@ test('collects only guarded imports that survive bundling and resolve from their
     'index.ts': '',
   })
   const { manifests } = javascriptPlan(project, 'index.ts')
+  const selectedLock = lockedPackages(project)
+  const ordinary = await resolvePackage(selectedLock, 'decoder', '1')
+  assert.equal(ordinary.version, '1.0.0')
   const imports = ['decoder/format', 'unrelated', 'node:fs'].map((path) => ({
     path,
     external: true,
@@ -390,10 +399,23 @@ test('collects only guarded imports that survive bundling and resolve from their
   assert.equal(packages.get('node_modules/decoder')?.spec, '1.0.0')
 })
 
-test('links an optional peer from the issuing pnpm snapshot without guessing another context', () => {
+test('links an optional peer from the issuing pnpm snapshot without guessing another context', async () => {
   const project = files({
     'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  packages/a:
+    dependencies:
+      debug:
+        specifier: ^1
+        version: 1.0.0(color@1.2.0)
+  packages/b:
+    dependencies:
+      debug:
+        specifier: ^1
+        version: 1.0.0(color@2.0.0)
 packages:
+  debug@1.0.0:
+    resolution: {integrity: sha512-${hash}}
   color@1.2.0:
     resolution: {integrity: sha512-${hash}}
   color@2.0.0:
@@ -409,25 +431,47 @@ snapshots:
       color: 2.0.0
 `,
   })
-  const base = '../../node_modules/.bun/debug@1.0.0/node_modules/debug/'
-  const manifests = new Map([
-    [base, new Map([['peerDependenciesMeta', { color: { optional: true } }]])],
-  ])
+  const locked = lockedPackages(project)
+  const contexts = new Map<string, string>()
+  const stores = new Map<string, string>()
+  const manifests = new Map<string, Map<string, unknown>>()
   const imports = [{ path: 'color', external: true }]
-  const meta = { inputs: { [`${base}index.js`]: { imports } }, outputs: { 'out.js': { imports } } }
-  const selected = new Map([[base, 'debug@1.0.0(color@1.2.0)']])
-  const packages = missingPackages('', manifests, new Set(), {
-    meta,
-    locked: lockedPackages(project),
-    contexts: selected,
-  })
-  assert.equal(packages.get(`${base}node_modules/color`)?.spec, '1.2.0')
+  const inputs = new Map<string, unknown>()
+  const pins = await Promise.all(
+    ['packages/a', 'packages/b'].map(
+      async (dir) => await resolvePackage(locked, 'debug', '^1', dir),
+    ),
+  )
+  for (const pin of pins) {
+    const base = packageDirectory('debug', pin, stores, contexts)
+    manifests.set(base, new Map([['peerDependenciesMeta', { color: { optional: true } }]]))
+    inputs.set(`${base}index.js`, { imports })
+  }
+  const meta = { inputs: Object.fromEntries(inputs), outputs: { 'out.js': { imports } } }
+  const packages = missingPackages('', manifests, new Set(), { meta, locked, contexts })
+  assert.deepEqual(
+    [...packages.values()].map((item) => item.spec),
+    ['1.2.0', '2.0.0'],
+  )
   assert.equal(
-    missingPackages('', manifests, new Set(), {
-      meta,
-      locked: lockedPackages(project),
-      contexts: new Map(),
-    }).size,
+    missingPackages('', manifests, new Set(), { meta, locked, contexts: new Map() }).size,
     0,
   )
+})
+
+test('keeps usable package exports and non-wrapper JavaScript entries', () => {
+  const project = files({
+    'package.json':
+      '{"name":"tool","exports":{"./internal":{"dev":"./src/internal.ts","default":"./dist/internal.js"}}}',
+    'src/index.ts': '',
+    'src/internal.ts': '',
+    'dist/internal.js': '',
+    'packages/lib/package.json': '{"name":"lib","main":"index.js"}',
+    'packages/lib/index.js':
+      '// require("./dist/release.js")\nmodule.exports = require("production")',
+    'packages/lib/src/index.ts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, 'src/index.ts').aliases, [
+    '--alias:lib=./packages/lib/index.js',
+  ])
 })
