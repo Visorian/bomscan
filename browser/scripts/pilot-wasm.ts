@@ -9,32 +9,6 @@ import { prepareDriver } from './go-driver.ts'
 const repository = fileURLToPath(new URL('../..', import.meta.url))
 const cwd = join(repository, 'engine')
 
-function wasm(out: string, name: string, pkg: string, flags: string, root?: string): void {
-  execFileSync(
-    root === undefined ? 'go' : join(root, 'bin/go'),
-    [
-      'build',
-      '-trimpath',
-      '-buildvcs=false',
-      '-ldflags',
-      `-s -w ${flags}`,
-      '-o',
-      join(out, `${name}.wasm`),
-      pkg,
-    ],
-    {
-      cwd: root ?? cwd,
-      env: {
-        ...process.env,
-        GOOS: 'js',
-        GOARCH: 'wasm',
-        CGO_ENABLED: '0',
-        ...(root === undefined ? {} : { GOROOT: root, GOTOOLCHAIN: 'local' }),
-      },
-    },
-  )
-}
-
 const release = /^1\.\d+\.\d+$/u
 
 // Resolve via Go's toolchain selector. Build each set outside the engine module
@@ -72,9 +46,6 @@ export function buildToolchains(out: string): void {
     const dir = primary ? out : join(out, 'go', version)
     const { root } = primary ? current : toolchain(version)
     mkdirSync(dir, { recursive: true })
-    for (const tool of ['asm', 'compile', 'pack', 'link']) {
-      wasm(dir, tool, `cmd/${tool}`, '', root)
-    }
     prepareDriver(dir, root)
     copyFileSync(join(root, 'lib/wasm/wasm_exec.js'), join(dir, 'wasm_exec.js'))
   }
@@ -85,5 +56,18 @@ export function buildToolchains(out: string): void {
 }
 
 export function buildScanner(out: string): void {
-  wasm(out, 'pilot', './cmd/bomscan-pilot', `-X main.version=${engineVersion(repository)}`)
+  execFileSync(
+    'go',
+    [
+      'build',
+      '-trimpath',
+      '-buildvcs=false',
+      '-ldflags',
+      `-s -w -X main.version=${engineVersion(repository)}`,
+      '-o',
+      join(out, 'pilot.wasm'),
+      './cmd/bomscan-pilot',
+    ],
+    { cwd, env: { ...process.env, GOOS: 'js', GOARCH: 'wasm', CGO_ENABLED: '0' } },
+  )
 }

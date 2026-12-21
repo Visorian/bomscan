@@ -134,8 +134,8 @@ async function start(): Promise<void> {
       locally and sends package names and versions to OSV.
     </p>
     <p v-if="!jspi" class="notice" role="status">
-      This browser lacks WebAssembly JSPI. It can compile standalone Go commands. For runtime
-      images, JavaScript or TypeScript, use a browser with JSPI support.
+      This browser lacks WebAssembly JSPI. It can scan standalone Go commands. For runtime images,
+      JavaScript or TypeScript, use a browser with JSPI support.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">
@@ -198,7 +198,8 @@ async function start(): Promise<void> {
           directory to skip project scripts and runtime assembly.
         </p>
         <p>
-          The first Go build can download about 130 MiB of tools. Large projects can use several GB
+          Go scans resolve dependencies without compiling an executable. The first scan downloads
+          about 55 MiB of tools and standard library files. Large projects can still use several GB
           of memory.
           <a href="./pilot/licenses/NOTICE.md">Software notices</a>
         </p>

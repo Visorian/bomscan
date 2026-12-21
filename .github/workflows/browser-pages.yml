@@ -103,11 +103,10 @@ jobs:
           bun-version-file: package.json
 
       - name: Set up Go
+        if: steps.scope.outputs.scripts_only != 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: engine/go.mod
-          # The plan test only runs go build -n on a local fixture.
-          cache: ${{ steps.scope.outputs.scripts_only != 'true' }}
           cache-dependency-path: engine/go.sum
 
       - name: Install

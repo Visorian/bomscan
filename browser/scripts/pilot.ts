@@ -1,4 +1,4 @@
-/** Build the compiler and workers for the dashboard without downloading Debian. */
+/** Package the Go driver and workers for the dashboard without downloading Debian. */
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -66,4 +66,4 @@ await Promise.all([
   }),
   notices(),
 ])
-process.stdout.write('Built the browser compiler and workers in browser/dist/pilot/\n')
+process.stdout.write('Packaged the browser Go driver and workers in browser/dist/pilot/\n')

@@ -141,7 +141,7 @@ function deploymentTarget(
 }
 
 // Never follow a guest symlink. A frontend build must not rewrite Go's
-// package graph or introduce symlinks into the Go compiler inputs.
+// package graph or introduce symlinks into the Go scan inputs.
 export function generatedFiles(
   source: MemoryFs,
   files: Files,

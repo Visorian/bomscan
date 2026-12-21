@@ -7,6 +7,12 @@ const HASH = /^[a-f\d]{40}$/u
 const SUFFIX = /\.git$/u
 const MAX_BYTES = 500 * 1024 * 1024
 
+interface OriginFile {
+  path: string
+  size: number
+  open: () => Promise<Uint8Array>
+}
+
 interface Source {
   path: string
   url: string
@@ -213,7 +219,7 @@ export async function readOrigin(
   hash: string,
   subdir: string,
   log: (message: string) => void,
-): Promise<[string, Uint8Array][]> {
+): Promise<OriginFile[]> {
   const origin = ORIGIN.exec(url)?.groups
   const repo = origin?.['repo']?.replace(SUFFIX, '')
   const lab = origin?.['host'] === 'gitlab.com'
@@ -254,45 +260,58 @@ export async function readOrigin(
   if (selected.reduce((total, file) => total + (file.size ?? 0), 0) > MAX_BYTES) {
     throw new Error('Module exceeds 500 MiB.')
   }
-  const report = (count: number): void => {
-    log(`${repo} · ${String(count)} / ${String(selected.length)} files`)
-  }
-  report(0)
   // Repeated paths in generated SDKs often share a Git object. Download and
   // verify it once, but keep all paths in Go's module checksum and size limit.
-  const groups = Map.groupBy(selected, (file) => `${file.blob}:${String(file.size)}`)
+  // Go opens go.mod first to check the language version. Keep it in the
+  // first batch for the second read when writing the archive in tree order.
+  const mod = `${prefix}go.mod`
+  const ordered = selected.toSorted((a, b) => Number(b.path === mod) - Number(a.path === mod))
+  const groups = [...Map.groupBy(ordered, (file) => `${file.blob}:${String(file.size)}`).values()]
+  const filesByBlob = groups.flatMap((group) => group.slice(0, 1))
   if (lab) {
-    const unique = [...groups.values()].flatMap((group) => group.slice(0, 1))
-    await gitlabBatches(repo, hash, unique)
+    await gitlabBatches(repo, hash, filesByBlob)
   }
-  const queue = groups.values()
+  // modzip.Create checks sizes first, then reads files in order. Retain
+  // only one batch of verified blobs while the archive is being written.
+  const result: OriginFile[] = []
+  let current: Source[] | undefined
+  let pending: Promise<Uint8Array[]>
   let total = 0
-  const result: [string, Uint8Array][] = []
-  let stopped = false
-  async function next(): Promise<void> {
-    for (const group of queue) {
-      const file = group[0]
-      if (stopped || !file) {
-        return
-      }
-      // oxlint-disable-next-line no-await-in-loop -- bound simultaneous module downloads.
-      const bytes = await download(file, file.request)
-      total += bytes.length * group.length
-      if (total > MAX_BYTES) {
-        throw new Error('Module exceeds 500 MiB.')
-      }
-      for (const { path } of group) {
-        result.push([path === 'LICENSE' ? path : path.slice(prefix.length), bytes])
-        if (result.length % 100 === 0 || result.length === selected.length) {
-          report(result.length)
+  let completed = 0
+  function reader(batch: Source[], index: number) {
+    return async () => {
+      if (current !== batch) {
+        current = batch
+        pending = Promise.all(batch.map(async (file) => await download(file, file.request)))
+        await pending
+        completed += batch.length
+        if (completed % 100 < batch.length || completed === filesByBlob.length) {
+          log(`${repo} · ${String(completed)} / ${String(filesByBlob.length)} blobs`)
         }
       }
+      const data = (await pending)[index]
+      if (!data) {
+        throw new Error('Missing module source.')
+      }
+      return data
     }
   }
-  try {
-    await Promise.all(Array.from({ length: Math.min(groups.size, lab ? 12 : 32) }, next))
-  } finally {
-    stopped = true
+  const parallel = lab ? 12 : 24
+  for (let i = 0; i < filesByBlob.length; i += parallel) {
+    const batch = filesByBlob.slice(i, i + parallel)
+    for (const [index, file] of batch.entries()) {
+      // GitLab omits cached blobs from the size query.
+      // oxlint-disable-next-line no-await-in-loop -- count cached bytes without retaining their bodies.
+      const size = file.size ?? (await download(file)).length
+      const open = reader(batch, index)
+      for (const { path } of groups[i + index] ?? []) {
+        total += size
+        if (total > MAX_BYTES) {
+          throw new Error('Module exceeds 500 MiB.')
+        }
+        result.push({ path: path === 'LICENSE' ? path : path.slice(prefix.length), size, open })
+      }
+    }
   }
   return result
 }
