@@ -461,8 +461,18 @@ snapshots:
 
 test('keeps usable package exports and non-wrapper JavaScript entries', () => {
   const project = files({
-    'package.json':
-      '{"name":"tool","exports":{"./internal":{"dev":"./src/internal.ts","default":"./dist/internal.js"}}}',
+    'package.json': JSON.stringify({
+      name: 'tool',
+      exports: {
+        './internal': { dev: './src/internal.ts', default: './dist/internal.js' },
+        './native': {
+          node: './lib/node.js',
+          dev: './src/internal.ts',
+          default: './dist/native.js',
+        },
+      },
+    }),
+    'lib/node.js': '',
     'src/index.ts': '',
     'src/internal.ts': '',
     'dist/internal.js': '',

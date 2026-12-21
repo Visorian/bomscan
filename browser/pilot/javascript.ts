@@ -192,9 +192,11 @@ function selfImports(files: Files, root: Manifest) {
       relative(subpath) &&
       !subpath.includes('=') &&
       !subpath.includes('*') &&
-      !declared(conditions).some((path) => files.has(clean(path))) &&
+      // Leave any platform-specific conditions to esbuild.
+      exports.size === 2 &&
       typeof output === 'string' &&
       output.startsWith('./') &&
+      !files.has(clean(output)) &&
       typeof source === 'string' &&
       source.startsWith('./') &&
       sourceFile(clean(source)) &&
