@@ -355,3 +355,79 @@ test('resolves a workspace source when its published wrapper needs missing dist 
   const { aliases } = javascriptPlan(project, 'src/index.ts')
   assert.ok(aliases.includes('--alias:@app/shared=./packages/shared/src/index.ts'))
 })
+
+test('collects only guarded imports that survive bundling and resolve from their issuer', () => {
+  const project = files({
+    'package.json': '{"dependencies":{"decoder":"1","unused":"1"}}',
+    'package-lock.json': JSON.stringify({
+      packages: {
+        'node_modules/decoder': { version: '1.0.0', integrity: `sha512-${hash}` },
+        'node_modules/other/node_modules/decoder': {
+          version: '1.9.0',
+          integrity: `sha512-${hash}`,
+        },
+        'node_modules/unrelated': { version: '5.0.0', integrity: `sha512-${hash}` },
+        'node_modules/unused': { version: '1.0.0', integrity: `sha512-${hash}` },
+      },
+    }),
+    'index.ts': '',
+  })
+  const { manifests } = javascriptPlan(project, 'index.ts')
+  const imports = ['decoder/format', 'unrelated', 'node:fs'].map((path) => ({
+    path,
+    external: true,
+  }))
+  const meta = {
+    inputs: { 'index.ts': { imports: [...imports, { path: 'unused', external: true }] } },
+    outputs: { 'index.mjs': { imports } },
+  }
+  const packages = missingPackages('', manifests, new Set(), {
+    meta,
+    locked: lockedPackages(project),
+    contexts: new Map(),
+  })
+  assert.deepEqual([...packages.keys()], ['node_modules/decoder'])
+  assert.equal(packages.get('node_modules/decoder')?.spec, '1.0.0')
+})
+
+test('links an optional peer from the issuing pnpm snapshot without guessing another context', () => {
+  const project = files({
+    'pnpm-lock.yaml': `lockfileVersion: '9.0'
+packages:
+  color@1.2.0:
+    resolution: {integrity: sha512-${hash}}
+  color@2.0.0:
+    resolution: {integrity: sha512-${hash}}
+snapshots:
+  color@1.2.0: {}
+  color@2.0.0: {}
+  debug@1.0.0(color@1.2.0):
+    optionalDependencies:
+      color: 1.2.0
+  debug@1.0.0(color@2.0.0):
+    optionalDependencies:
+      color: 2.0.0
+`,
+  })
+  const base = '../../node_modules/.bun/debug@1.0.0/node_modules/debug/'
+  const manifests = new Map([
+    [base, new Map([['peerDependenciesMeta', { color: { optional: true } }]])],
+  ])
+  const imports = [{ path: 'color', external: true }]
+  const meta = { inputs: { [`${base}index.js`]: { imports } }, outputs: { 'out.js': { imports } } }
+  const selected = new Map([[base, 'debug@1.0.0(color@1.2.0)']])
+  const packages = missingPackages('', manifests, new Set(), {
+    meta,
+    locked: lockedPackages(project),
+    contexts: selected,
+  })
+  assert.equal(packages.get(`${base}node_modules/color`)?.spec, '1.2.0')
+  assert.equal(
+    missingPackages('', manifests, new Set(), {
+      meta,
+      locked: lockedPackages(project),
+      contexts: new Map(),
+    }).size,
+    0,
+  )
+})

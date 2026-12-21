@@ -7,13 +7,14 @@ import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
 import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import {
+  lockedDependency,
   lockedPackages,
   PACKAGE,
   packageAt,
   requirement,
   resolvePackage,
 } from './javascript-npm.ts'
-import type { Manifest, PackagePin } from './javascript-npm.ts'
+import type { Manifest, PackagePin, Registry } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { archives, installBundlePackages, setup } from './project-script.ts'
 
@@ -283,18 +284,60 @@ interface DependencyLink {
   name: string
   directory: string
   spec: string
+  context: string | undefined
+}
+
+interface BundleGraph {
+  meta: unknown
+  locked: Registry
+  contexts: ReadonlyMap<string, string>
+}
+
+function* externalPaths(file: unknown) {
+  for (const value of array(fields(file).get('imports'))) {
+    const item = fields(value)
+    if (item.get('external') === true) {
+      yield string(item.get('path'))
+    }
+  }
+}
+
+// esbuild leaves unresolved imports inside try/catch external without an error.
+// Intersect inputs with the emitted imports so tree-shaken code stays excluded.
+function* guardedImports(meta: unknown) {
+  const graph = fields(meta)
+  const emitted = new Set<string>()
+  for (const output of fields(graph.get('outputs')).values()) {
+    for (const path of externalPaths(output)) {
+      emitted.add(path)
+    }
+  }
+  for (const [issuer, input] of fields(graph.get('inputs'))) {
+    for (const path of externalPaths(input)) {
+      if (emitted.has(path)) {
+        const name = path
+          .split('/')
+          .slice(0, path.startsWith('@') ? 2 : 1)
+          .join('/')
+        if (PACKAGE.test(name)) {
+          yield { issuer, name }
+        }
+      }
+    }
+  }
 }
 
 export function missingPackages(
   diagnostics: string,
   manifests: ReadonlyMap<string, Manifest>,
   installed: ReadonlySet<string>,
+  graph?: BundleGraph,
 ): Map<string, DependencyLink> {
   const pending = new Map<string, DependencyLink>()
-  function enqueue(directory: string, name: string, spec: string) {
+  function enqueue(directory: string, name: string, spec: string, context?: string) {
     const key = `${directory}node_modules/${name}`
     if (!installed.has(key)) {
-      pending.set(key, { name, directory, spec })
+      pending.set(key, { name, directory, spec, context })
     }
   }
   for (const match of diagnostics.matchAll(MISSING)) {
@@ -319,6 +362,28 @@ export function missingPackages(
         if (local !== null && local !== spec) {
           enqueue(dir, name, local)
         }
+      }
+    }
+  }
+  if (graph) {
+    for (const { issuer, name } of guardedImports(graph.meta)) {
+      if (!graph.locked.has(name)) {
+        continue
+      }
+      const { manifest, directory } = manifestAt(issuer, manifests)
+      const dir = directory ? `${directory}/` : ''
+      const spec = requirement(manifest, name)
+      const peer = exportMap(manifest.get('peerDependenciesMeta')).get(name)
+      const context = graph.contexts.get(dir)
+      if (
+        (spec === null && exportMap(peer).get('optional') !== true) ||
+        (dir.startsWith(STORE) && context === undefined)
+      ) {
+        continue
+      }
+      const pin = lockedDependency(graph.locked, directory, context, name, spec ?? '*')
+      if (pin) {
+        enqueue(dir, name, pin.version, pin.key)
       }
     }
   }
@@ -351,11 +416,12 @@ async function install(
   }
   if (!directory.startsWith(STORE)) {
     src.writeLink(`${directory}node_modules/${name}`, dir)
-    return
+    return `${key}/`
   }
   const target = `${SOURCE}/${directory}node_modules/${name}`
   await command(vm, 'mkdir', ['-p', target.slice(0, target.lastIndexOf('/'))])
   await command(vm, 'ln', ['-s', dir, target])
+  return `${key}/`
 }
 
 export async function buildJS(
@@ -387,15 +453,19 @@ export async function buildJS(
     },
   })
   const installed = new Set<string>()
+  const contexts = new Map<string, string>()
 
   // Let esbuild discover reachable imports, including conditional exports. Only
   // a declared, unresolved npm import can authorize another registry fetch.
   async function bundle(args: string[]): Promise<void> {
+    const trace =
+      !inputs && Boolean(locks.npm ?? locks.pnpm) && !args.includes('--packages=external')
     const result = await vm.exec(
       '/tmp/package/bin/esbuild',
       [
         ...args,
         ...aliases,
+        ...(trace ? ['--metafile=/tmp/imports.json'] : []),
         '--bundle',
         '--target=es2022',
         '--loader:.ttf=file',
@@ -406,22 +476,41 @@ export async function buildJS(
       ],
       { cwd: SOURCE },
     )
+    let graph: BundleGraph | undefined
     if (result.exitCode === 0) {
-      return
-    }
-    if (inputs) {
+      if (!trace) {
+        return
+      }
+      const report = await vm.exec('cat', ['/tmp/imports.json'], { maxBuffer: 32 * 1024 ** 2 })
+      if (report.exitCode !== 0) {
+        throw new Error('Could not read the bundle dependency graph.')
+      }
+      graph = { meta: parse(report.stdout), locked: locks, contexts }
+    } else if (inputs) {
       throw new Error(result.stderr || 'Could not bundle the locked project.')
     }
-    const pending = missingPackages(result.stderr, manifests, installed)
+    const pending = missingPackages(result.stderr, manifests, installed, graph)
     if (pending.size === 0) {
+      if (result.exitCode === 0) {
+        return
+      }
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
     // The guest must finish extracting a package before a second importer links it.
-    for (const [key, { name, directory, spec }] of pending) {
+    for (const [key, { name, directory, spec, context }] of pending) {
       // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
       const pin = await resolvePackage(locks, name, spec, directory.slice(0, -1))
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      await install(vm, name, directory, src, pin, manifests, log)
+      const dest = await install(vm, name, directory, src, pin, manifests, log)
+      const parent = contexts.get(directory)
+      if (context !== undefined) {
+        contexts.set(dest, context)
+      } else if (parent !== undefined || !directory.startsWith(STORE)) {
+        const loc = lockedDependency(locks, directory.slice(0, -1), parent, name, spec)
+        if (loc?.version === pin.version) {
+          contexts.set(dest, loc.key)
+        }
+      }
       installed.add(key)
     }
     await bundle(args)

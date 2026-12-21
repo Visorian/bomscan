@@ -40,7 +40,10 @@ export function requirement(manifest: Manifest, name: string): string | null {
   return null
 }
 
-type Registry = Map<string, Release[]> & { pnpm?: ReturnType<typeof readLayout> }
+export type Registry = Map<string, Release[]> & {
+  pnpm?: ReturnType<typeof readLayout>
+  npm?: Map<string, string>
+}
 const NODE_MODULES = /^(?:.*\/)?node_modules\/(?<name>(?:@[^/]+\/)?[^/]+)$/u
 // Only package records in the block-style packages section emitted by pnpm v6 and v9.
 const PNPM_PACKAGES = /^packages:\r?\n(?<body>(?:[ \t].*\r?\n|\r?\n)*)/mu
@@ -57,12 +60,15 @@ export function lockedPackages(files: Files): Registry {
   }
   const packages = packageAt(files, 'package-lock.json').get('packages')
   if (packages !== undefined) {
+    locked.npm = new Map()
     for (const [path, entry] of fields(packages)) {
       const name = NODE_MODULES.exec(path)?.groups?.['name']
       const data = fields(entry)
       if (name !== undefined && data.has('version') && !data.has('link')) {
+        const version = string(data.get('version'))
+        locked.npm.set(path, version)
         record(name, {
-          version: string(data.get('version')),
+          version,
           integrity: string(data.get('integrity') ?? ''),
         })
       }
@@ -147,7 +153,7 @@ export interface PackagePin {
 
 // Importers record the exact selection, including peer context and overrides
 // that replaced a catalog reference with a different specifier.
-export function pnpmImporter(
+function pnpmImporter(
   locked: Registry,
   directory: string,
   name: string,
@@ -169,6 +175,53 @@ export function pnpmImporter(
       (specifier === spec || specifier === override)
     ) {
       return version
+    }
+  }
+  return undefined
+}
+
+// A guarded import may be installed only where the lock actually puts it.
+// npm records physical paths. pnpm distinguishes peer sets in snapshot keys.
+export function lockedDependency(
+  locked: Registry,
+  directory: string,
+  context: string | undefined,
+  name: string,
+  spec: string,
+): { version: string; key: string } | undefined {
+  if (locked.pnpm) {
+    const { layout } = locked.pnpm
+    let ref
+    if (context === undefined) {
+      ref = pnpmImporter(locked, directory, name, spec)
+    } else {
+      const parent = mapping(layout.graph.get(context))
+      ref =
+        mapping(parent.get('dependencies')).get(name) ??
+        mapping(parent.get('optionalDependencies')).get(name)
+    }
+    if (typeof ref === 'string') {
+      const key = layout.key(name, ref)
+      const version = withoutPeers(ref)
+      if (
+        layout.graph.has(key) &&
+        locked.get(name)?.some((pin) => pin.pnpm === true && pin.version === version) === true
+      ) {
+        return { version, key }
+      }
+    }
+  } else if (locked.npm) {
+    let path = context ?? directory
+    for (;;) {
+      const key = path ? `${path}/node_modules/${name}` : `node_modules/${name}`
+      const version = locked.npm.get(key)
+      if (version !== undefined) {
+        return { version, key }
+      }
+      if (!path) {
+        break
+      }
+      path = path.slice(0, Math.max(0, path.lastIndexOf('/')))
     }
   }
   return undefined
