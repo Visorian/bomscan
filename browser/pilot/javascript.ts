@@ -5,7 +5,7 @@ import { array, fields, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
-import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
+import { defaultEntries, entryCandidates, WORKSPACE } from './javascript-entries.ts'
 import {
   lockedDependency,
   lockedPackages,
@@ -26,6 +26,7 @@ export const compiler = {
 
 type Files = ReadonlyMap<string, Uint8Array>
 const SOURCE = '/tmp/project/source'
+const LINKS = '/tmp/project/links'
 const OUT = '/tmp/output'
 const STORE = '../../node_modules/.bun/'
 const SCRIPT = /\.[cm]?[jt]sx?$/u
@@ -107,12 +108,20 @@ function declared(value: unknown): string[] {
   )
 }
 
+const DIST_ENTRY = /^dist\/(.+)\.[cm]?js$/u
+
 function guess(files: Files, dir: string, manifest: Manifest, conventional = true) {
   const hints = ['source', 'exports', 'module', 'main', 'browser', 'bin']
     .flatMap((field) => declared(manifest.get(field)))
     .map((path) => clean(path))
+  // A published dist/plugin.mjs may only exist as src/plugin.ts in Git.
+  // Prefer a real exported file, then the matching source before generic names.
+  const sources = hints.flatMap((file) => {
+    const stem = DIST_ENTRY.exec(file)?.[1]
+    return stem === undefined ? [] : entryCandidates(`src/${stem}`)
+  })
   const defaults = conventional ? defaultEntries : []
-  return [...hints, ...defaults]
+  return [...hints, ...sources, ...defaults]
     .map((file) => dir + file)
     .find((file) => sourceFile(file) && files.has(file))
 }
@@ -444,7 +453,6 @@ async function install(
   vm: KernelHandle,
   name: string,
   directory: string,
-  src: MemoryFs,
   pin: PackagePin,
   key: string,
   manifests: Map<string, Manifest>,
@@ -462,11 +470,8 @@ async function install(
     }
     manifests.set(key, manifest)
   }
-  if (!directory.startsWith(STORE)) {
-    src.writeLink(`${directory}node_modules/${name}`, dir)
-    return
-  }
-  const target = `${SOURCE}/${directory}node_modules/${name}`
+  const root = directory.startsWith(STORE) ? SOURCE : LINKS
+  const target = `${root}/${directory}node_modules/${name}`
   await command(vm, 'mkdir', ['-p', target.slice(0, target.lastIndexOf('/'))])
   await command(vm, 'ln', ['-s', dir, target])
 }
@@ -487,6 +492,13 @@ export async function buildJS(
     // Committed fixture installs must never shadow the verified package store.
     if (!nestedModules(path, entry)) {
       src.writeFile(path, sourceBytes(data, browser.get(path)))
+    }
+  }
+  // The guest can cache a missing path on the read-only source mount.
+  // Mount stable links up front and make later installs visible inside Linux.
+  if (!includeLocked) {
+    for (const dir of manifests.keys()) {
+      src.writeLink(`${dir}node_modules`, `${LINKS}/${dir}node_modules`)
     }
   }
   const inputs = includeLocked ? await archives(files, log) : undefined
@@ -552,7 +564,7 @@ export async function buildJS(
         (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
       const dest = packageDirectory(name, pin, stores, contexts)
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      await install(vm, name, directory, src, pin, dest, manifests, log)
+      await install(vm, name, directory, pin, dest, manifests, log)
       installed.add(key)
     }
     await bundle(args)

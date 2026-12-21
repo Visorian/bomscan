@@ -8,6 +8,9 @@ import { sha256 } from './inputs.ts'
 import { buildJS, nextRoutes } from './javascript.ts'
 import type { BuildMessage, Inventory } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
+import { workspacePins } from './pnpm-workspace.ts'
+import type { WorkspaceOption } from './pnpm-workspace.ts'
+import { productionFiles } from './production-files.ts'
 import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
@@ -22,17 +25,23 @@ declare class Go {
   run(instance: WebAssembly.Instance): Promise<void>
 }
 
-async function approve(url: string): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
+async function promptUser(
+  message: { approval: string } | { workspaces: WorkspaceOption[] },
+): Promise<unknown> {
+  return await new Promise<unknown>((resolve) => {
     globalThis.addEventListener(
       'message',
       (event: MessageEvent<unknown>) => {
-        resolve(event.data === url)
+        resolve(event.data)
       },
       { once: true },
     )
-    postMessage({ approval: url })
+    postMessage(message)
   })
+}
+
+async function approve(url: string): Promise<boolean> {
+  return (await promptUser({ approval: url })) === url
 }
 
 // Each worker handles one scan. Discovery can download modules before the
@@ -182,11 +191,28 @@ async function goBuild(
 }
 
 async function run(request: BuildRequest): Promise<void> {
-  const { files, executables, name, sha, time, input: dependency } = await checkout(request, log)
+  const {
+    files,
+    executables,
+    name,
+    sha,
+    time,
+    workspace,
+    input: dependency,
+  } = await checkout(request, log)
   if (dependency) {
     const result = await dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
     postMessage({ outputs: [result], sha })
     return
+  }
+  let selected: WorkspaceOption | undefined
+  if (workspace) {
+    log('Choose a workspace package to scan.', 24)
+    const choice = await promptUser({ workspaces: workspace.options })
+    selected = workspace.options.find((item) => item.path === choice)
+    if (!selected) {
+      throw new Error('Choose a package from this workspace.')
+    }
   }
   log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
@@ -212,6 +238,20 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   let target = targetFor(files, request.entry, recipe)
+  if (workspace && selected) {
+    log(`Following production dependencies of ${selected.name} in pnpm-lock.yaml`, 32)
+    const pins = workspacePins(workspace, selected.path)
+    const bytes = await productionFiles(pins, 'pnpm', log)
+    const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified package manifests and native Node addons. Excludes workspace source, build output and lifecycle scripts.`
+    const scan = await inventory(
+      bytes,
+      `${name}-${selected.path.replaceAll('/', '-')}.tar`,
+      scope,
+      'tar',
+    )
+    postMessage({ outputs: [scan], sha, workspace: selected.path })
+    return
+  }
   if (target.images.length > 0) {
     log(`Dockerfile bases: ${target.images.join(', ')}`, 28)
   }

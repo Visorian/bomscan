@@ -3,7 +3,10 @@ import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import { dependencyInput, needsInput } from './dependency-input.ts'
 import type { DependencyInput } from './dependency-input.ts'
 import { download } from './inputs.ts'
+import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import type { BuildLog } from './messages.ts'
+import { workspacePlan } from './pnpm-workspace.ts'
+import type { WorkspacePlan } from './pnpm-workspace.ts'
 
 export interface BuildRequest {
   repository: string
@@ -78,7 +81,20 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   }
   // Docker Library recipe checkouts have no entry point and need their whole tree.
   const input = 'entry' in request ? dependencyInput(project, request) : undefined
-  const limit = input ? METADATA_MIB : 192
+  // Read only manifests first for an ambiguous workspace root. Applications
+  // with their own entry or build recipe still get their complete checkout.
+  const probe =
+    'entry' in request &&
+    !request.entry &&
+    (request.scripts ?? 'auto') === 'auto' &&
+    project.has('package.json') &&
+    project.has('pnpm-lock.yaml') &&
+    project.has('pnpm-workspace.yaml') &&
+    !['Dockerfile', 'go.mod', 'package-lock.json', ...defaultEntries].some((file) =>
+      project.has(file),
+    ) &&
+    [...project.keys()].filter((path) => WORKSPACE.test(path)).length > 1
+  let limit = input || probe ? METADATA_MIB : 192
   const list: BlobEntry[] = []
   let total = 0
   function include(path: string) {
@@ -106,17 +122,30 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
     })
   }
   for (const path of project.keys()) {
-    if (!input || needsInput(input, path)) {
+    if (
+      probe
+        ? path === 'package.json' ||
+          path === 'pnpm-lock.yaml' ||
+          path === 'pnpm-workspace.yaml' ||
+          WORKSPACE.test(path)
+        : !input || needsInput(input, path)
+    ) {
       include(path)
     }
   }
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
   }
-  if (!list.some((item) => item.mode === '120000')) {
+  function remaining() {
+    limit = 192
+    for (const path of project.keys()) {
+      include(path)
+    }
+  }
+  if (!probe && !list.some((item) => item.mode === '120000')) {
     project.clear()
   }
-  return { list, input, include }
+  return { list, input, include, probe, remaining }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -201,6 +230,7 @@ export async function checkout(
   sha: string
   time: string
   input: DependencyInput | undefined
+  workspace?: WorkspacePlan
 }> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
@@ -220,12 +250,13 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const { list, input, include } = entries(
+  const { list, input, include, probe, remaining } = entries(
     await github(`${api}/git/trees/${tree}?recursive=1`, true),
     prefix,
     request,
   )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
+  let checkingWorkspace = probe
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
   const executables = new Set<string>()
@@ -258,12 +289,25 @@ export async function checkout(
       if (done % Math.ceil(list.length / 50) === 0 || done === list.length) {
         log(
           `Verified ${String(done)} / ${String(list.length)} files`,
-          3 + (21 * done) / list.length,
+          3 + ((checkingWorkspace ? 4 : 21) * done) / list.length,
         )
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
+  const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
+  const fetchBatch = async () =>
+    await Promise.all(Array.from({ length: Math.min(list.length - next, 12) }, fetchFiles))
+  await fetchBatch()
+  if (probe) {
+    const workspace = links.size === 0 ? workspacePlan(files) : undefined
+    if (workspace) {
+      return { files, executables, sha, time, name, input, workspace }
+    }
+    remaining()
+    checkingWorkspace = false
+    log(`Reading the full project (${String(list.length)} files)`, 7)
+    await fetchBatch()
+  }
   resolveLinks(files, links, executables, !input && 'entry' in request ? request.entry : '')
   if (input && links.size > 0) {
     let size = 0
@@ -278,7 +322,6 @@ export async function checkout(
       throw new Error('Resolved dependency files exceed the 16 MiB limit.')
     }
   }
-  const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
   return { files, executables, name, sha, time, input }
 }
 

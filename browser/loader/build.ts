@@ -1,5 +1,6 @@
 import { gitlabCache } from '../pilot/inputs.ts'
 import type { BuildLog, BuildMessage, BuildResult } from '../pilot/messages.ts'
+import type { WorkspaceOption } from '../pilot/pnpm-workspace.ts'
 import type { BuildRequest } from '../pilot/repository.ts'
 
 const goFetchFailure = /\bGet "(https:\/\/[^"\s]+)": net\/http: fetch\(\) failed/gu
@@ -49,6 +50,7 @@ export async function buildProject(
   signal: AbortSignal,
   log: BuildLog,
   approve: (url: string, respond: (allow: boolean) => void) => void,
+  choose: (options: WorkspaceOption[], respond: (path: string) => void) => void,
 ): Promise<BuildResult> {
   signal.throwIfAborted()
   // Retire the unbounded cache from earlier versions, including interrupted scans.
@@ -85,6 +87,10 @@ export async function buildProject(
         if ('approval' in data) {
           approve(data.approval, (allow) => {
             worker.postMessage(allow ? data.approval : null, [])
+          })
+        } else if ('workspaces' in data) {
+          choose(data.workspaces, (path) => {
+            worker.postMessage(path, [])
           })
         } else if ('log' in data) {
           log(data.log, data.percent)

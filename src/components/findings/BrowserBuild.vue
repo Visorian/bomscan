@@ -2,6 +2,7 @@
 import { nextTick, onScopeDispose, ref, shallowRef, useTemplateRef } from 'vue'
 
 import { buildFailure, buildProject } from '../../../browser/loader/build.ts'
+import type { WorkspaceOption } from '../../../browser/pilot/pnpm-workspace.ts'
 import type { BuildRequest } from '../../../browser/pilot/repository.ts'
 import { importTargetName } from '../../../shared/import-keys.ts'
 import { buildRunning, jspi } from '../../composables/engine.ts'
@@ -22,6 +23,8 @@ const logOutput = useTemplateRef<HTMLPreElement>('logOutput')
 const status = ref('')
 const progress = ref(0)
 const error = ref('')
+const workspace = shallowRef<{ options: WorkspaceOption[]; respond: (path: string) => void }>()
+const selected = ref('')
 const approval = shallowRef<{ url: string; respond: (allow: boolean) => void }>()
 const results = shallowRef<
   {
@@ -73,6 +76,13 @@ function report(message: string, percent?: number): void {
   }
 }
 
+function scanPackage(): void {
+  if (selected.value) {
+    workspace.value?.respond(selected.value)
+    workspace.value = undefined
+  }
+}
+
 function answer(allow: boolean): void {
   approval.value?.respond(allow)
   approval.value = undefined
@@ -103,9 +113,18 @@ async function start(): Promise<void> {
   status.value = 'Starting the build…'
   buildRunning.value = true
   try {
-    const build = await buildProject(request, signal, report, (url, respond) => {
-      approval.value = { url, respond }
-    })
+    const build = await buildProject(
+      request,
+      signal,
+      report,
+      (url, respond) => {
+        approval.value = { url, respond }
+      },
+      (options, respond) => {
+        selected.value = ''
+        workspace.value = { options, respond }
+      },
+    )
     results.value = build.outputs.map(({ artifact, sbom, components, scope }) => ({
       name: artifact.name,
       artifact: file ? null : URL.createObjectURL(artifact),
@@ -147,6 +166,7 @@ async function start(): Promise<void> {
       binary.value.value = ''
     }
     controller = undefined
+    workspace.value = undefined
     approval.value = undefined
     buildRunning.value = false
   }
@@ -171,7 +191,8 @@ async function start(): Promise<void> {
     </p>
     <p v-if="!localRust && !jspi" class="notice" role="status">
       This browser lacks WebAssembly JSPI. You can scan Python and Rust dependencies and standalone
-      Go commands. JavaScript, TypeScript and runtime images need JSPI.
+      Go commands, plus supported pnpm workspaces. Bundling JavaScript or TypeScript and scanning
+      runtime images need JSPI.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">
@@ -279,6 +300,23 @@ async function start(): Promise<void> {
         open.
       </p>
     </form>
+    <form v-if="workspace" class="workspace" @submit.prevent="scanPackage">
+      <label
+        >Workspace package
+        <select v-model="selected" class="input" required>
+          <option value="" disabled>Choose a package</option>
+          <option v-for="item in workspace.options" :key="item.path" :value="item.path">
+            {{ item.name }} · {{ item.path }}
+          </option>
+        </select>
+      </label>
+      <button class="button button-primary" type="submit" :disabled="!selected">
+        Scan package
+      </button>
+      <p>
+        Scans this package’s production dependencies for Linux x64, including linked workspaces.
+      </p>
+    </form>
     <div v-if="approval" class="approval" role="alert">
       <strong>Allow this download for this build?</strong>
       <p>
@@ -347,6 +385,7 @@ form > p,
 details p {
   font-size: var(--text-sm);
 }
+.workspace,
 .build-source,
 .build-options {
   display: grid;
@@ -354,6 +393,17 @@ details p {
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 12px;
   margin-top: 16px;
+}
+.workspace {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.workspace p {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.workspace select {
+  min-width: 0;
+  width: 100%;
 }
 .build-options {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
@@ -461,6 +511,7 @@ progress::-moz-progress-bar {
   margin: 0;
 }
 @media (max-width: 780px) {
+  .workspace,
   .build-source,
   .build-options {
     grid-template-columns: minmax(0, 1fr);

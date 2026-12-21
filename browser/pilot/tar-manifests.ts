@@ -206,6 +206,7 @@ function isPackageJsonPath(path: string): boolean {
 interface ExtractOptions {
   readonly stripTopDir?: boolean
   readonly maxBytes?: number
+  readonly maxFileBytes?: number
   readonly maxEntries?: number
   readonly filter?: (path: string) => boolean
 }
@@ -213,6 +214,7 @@ interface ExtractOptions {
 class TarStreamExtractor {
   private readonly stripTopDir: boolean
   private readonly maxBytes: number
+  private readonly maxFileBytes: number
   private readonly maxEntries: number
   private readonly include: (path: string) => boolean
   private readonly results = new Map<string, Uint8Array<ArrayBuffer>>()
@@ -236,6 +238,7 @@ class TarStreamExtractor {
   constructor(options: ExtractOptions) {
     this.stripTopDir = options.stripTopDir ?? false
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_DECOMPRESSED
+    this.maxFileBytes = options.maxFileBytes ?? MAX_MANIFEST_BYTES
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
     this.include = options.filter ?? isPackageJsonPath
   }
@@ -334,7 +337,7 @@ class TarStreamExtractor {
     if (typeflag === '0') {
       const normalized = normalizeMemberPath(fullName, this.stripTopDir)
       if (normalized !== null && this.include(normalized)) {
-        if (size > MAX_MANIFEST_BYTES) {
+        if (size > (isPackageJsonPath(normalized) ? MAX_MANIFEST_BYTES : this.maxFileBytes)) {
           throw new Error(`Tar manifest ${normalized} exceeds size limit.`)
         }
         if (this.results.size >= this.maxEntries) {

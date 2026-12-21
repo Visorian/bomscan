@@ -1,0 +1,147 @@
+import { test } from 'bun:test'
+import assert from 'node:assert/strict'
+
+import { workspacePlan, workspacePins } from '../pilot/pnpm-workspace.ts'
+import { productionFiles } from '../pilot/production-files.ts'
+import { extractUncompressedTarEntries, packGzipTar } from '../pilot/tar-manifests.ts'
+
+const integrity = `sha512-${'a'.repeat(86)}==`
+const lock = `lockfileVersion: '9.0'
+importers:
+  .:
+    devDependencies:
+      tool:
+        version: 3.0.0
+  packages/one:
+    dependencies:
+      shared:
+        version: link:../two
+      other:
+        version: link:../other
+      alias:
+        version: real@1.2.0(tool@3.0.0)
+  packages/two:
+    dependencies:
+      local:
+        version: link:../one
+      base:
+        version: 2.0.0
+  packages/other:
+    dependencies:
+      tool:
+        version: 3.0.0
+packages:
+  real@1.2.0:
+    resolution: {integrity: ${integrity}}
+    peerDependencies:
+      tool: '*'
+    peerDependenciesMeta:
+      tool:
+        optional: true
+  base@2.0.0:
+    resolution: {integrity: ${integrity}}
+  native@1.0.0:
+    resolution: {integrity: ${integrity}}
+    os: ['!win32']
+    cpu: ["x64"]
+    libc: [glibc]
+  other@1.0.0:
+    resolution: {integrity: ${integrity}}
+    cpu: [arm64]
+  tool@3.0.0:
+    resolution: {integrity: ${integrity}}
+snapshots:
+  real@1.2.0(tool@3.0.0):
+    optionalDependencies:
+      tool: 3.0.0
+      native: 1.0.0
+      other: 1.0.0
+  real@1.2.0(tool@4.0.0):
+    dependencies:
+      tool: 3.0.0
+  native@1.0.0: {}
+  other@1.0.0: {}
+  base@2.0.0: {}
+  tool@3.0.0: {}
+`
+
+function plan(text: string, settings = '') {
+  const files = new Map<string, Uint8Array>()
+  const encode = new TextEncoder()
+  files.set('package.json', encode.encode('{"private":true}'))
+  files.set('pnpm-lock.yaml', encode.encode(text))
+  files.set('pnpm-workspace.yaml', encode.encode(settings))
+  for (const name of ['one', 'two', 'other']) {
+    files.set(`packages/${name}/package.json`, encode.encode(JSON.stringify({ name })))
+  }
+  files.set(
+    'packages/one/package.json',
+    encode.encode('{"name":"one","peerDependencies":{"other":"workspace:*"}}'),
+  )
+  const project = workspacePlan(files)
+  assert.ok(project)
+  return project
+}
+
+test('the chosen pnpm package follows production links and exact snapshots for Linux x64', () => {
+  const project = plan(lock)
+  assert.deepEqual(
+    project.options.map((item) => item.name),
+    ['one', 'other', 'two'],
+  )
+  const pins = workspacePins(project, 'packages/one')
+  assert.deepEqual([...pins.keys()].toSorted(), ['base@2.0.0', 'native@1.0.0', 'real@1.2.0'])
+  assert.deepEqual([...workspacePins(project, 'packages/other').keys()], ['tool@3.0.0'])
+})
+
+test('root dev tools supply optional peers only when workspace resolution allows it', () => {
+  const hashed = lock.replaceAll('(tool@3.0.0)', `(${'a'.repeat(32)})`)
+  const isolated = plan(hashed, 'resolvePeersFromWorkspaceRoot: false')
+  assert.equal(workspacePins(plan(hashed), 'packages/one').has('tool@3.0.0'), false)
+  assert.equal(workspacePins(isolated, 'packages/one').has('tool@3.0.0'), true)
+})
+
+test('a dev-only peer is omitted only when every importer reaching the snapshot supplies it', () => {
+  const local = lock.replace('  packages/one:\n', '').replace('  .:\n', '  packages/one:\n')
+  const shared = local.replace(
+    '  packages/two:\n    dependencies:',
+    `  packages/two:
+    dependencies:
+      alias:
+        version: real@1.2.0(tool@3.0.0)`,
+  )
+  assert.equal(workspacePins(plan(local), 'packages/one').has('tool@3.0.0'), false)
+  assert.equal(workspacePins(plan(shared), 'packages/one').has('tool@3.0.0'), true)
+})
+
+const missing = /Missing pnpm snapshot/u
+test('a missing production edge cannot silently shrink a workspace SBOM', () => {
+  const project = plan(lock.replace('base@2.0.0: {}', 'base@3.0.0: {}'))
+  assert.throws(() => workspacePins(project, 'packages/one'), missing)
+})
+
+test('verified production archives retain nested package and native addon evidence', async () => {
+  const encode = new TextEncoder()
+  const archive = await packGzipTar([
+    { path: 'package/package.json', bytes: encode.encode('{"name":"tool","version":"3.0.0"}') },
+    {
+      path: 'package/nested/package.json',
+      bytes: encode.encode('{"name":"nested","version":"1.0.0"}'),
+    },
+    { path: 'package/binding.node', bytes: new Uint8Array([0x7f, 69, 76, 70]) },
+    { path: 'package/tool.js', bytes: encode.encode('export default 1') },
+  ])
+  const pins = workspacePins(plan(lock), 'packages/other')
+  const tar = await productionFiles(
+    pins,
+    'pnpm',
+    () => {},
+    undefined,
+    async () => archive,
+  )
+  const files = extractUncompressedTarEntries(tar, { filter: () => true })
+  assert.deepEqual(
+    [...files.keys()].map((path) => path.slice(path.indexOf('/tool/') + 6)).toSorted(),
+    ['binding.node', 'nested/package.json', 'package.json'],
+  )
+})

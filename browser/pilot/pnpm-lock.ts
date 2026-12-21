@@ -1,4 +1,5 @@
-import { fields, optional } from '../../shared/json.ts'
+import { unquote } from '../../server/pnpm-lock.ts'
+import { array, fields, optional, string } from '../../shared/json.ts'
 
 const DOCUMENT_SEPARATOR = /^---[ \t]*$/mu
 const PRELUDE_SECTIONS = new Set(['configDependencies', 'packageManagerDependencies'])
@@ -57,4 +58,77 @@ export function pnpmLockDocument(parsed: unknown): ReadonlyMap<string, unknown> 
 export function pnpmLockMainText(text: string): string {
   const documents = text.split(DOCUMENT_SEPARATOR).filter((part) => part.trim() !== '')
   return documents.at(-1) ?? ''
+}
+
+const UNSAFE = /[\\\p{Cc}]/u
+export function pnpmPath(path: string, archive = false): boolean {
+  return (
+    !UNSAFE.test(path) &&
+    path
+      .split('/')
+      .every(
+        (part) =>
+          part !== '' && part !== '.' && part !== '..' && (archive || part !== 'node_modules'),
+      )
+  )
+}
+
+// The lightweight lock reader leaves flow sequences as text.
+function platforms(value: unknown): string[] {
+  if (typeof value !== 'string') {
+    return array(value).map((item) => string(item))
+  }
+  if (value.startsWith('[') && value.endsWith(']')) {
+    return value
+      .slice(1, -1)
+      .split(',')
+      .map((item) => unquote(item.trim()))
+  }
+  return [value]
+}
+
+export function compatible(pkg: ReadonlyMap<string, unknown>, cpu: string, libc: string): boolean {
+  for (const [field, target] of [
+    ['os', 'linux'],
+    ['cpu', cpu],
+    ['libc', libc],
+  ] as const) {
+    const value = pkg.get(field)
+    if (value === undefined) {
+      continue
+    }
+    const choices = platforms(value)
+    if (
+      choices.includes(`!${target}`) ||
+      (!choices.includes(target) &&
+        !choices.includes('any') &&
+        choices.some((item) => !item.startsWith('!')))
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+export function workspaceLink(
+  owner: string,
+  ref: string,
+  importers: ReadonlyMap<string, unknown>,
+): string {
+  const path = owner === '.' ? [] : owner.split('/')
+  for (const part of ref.slice(5).split('/')) {
+    if (part === '..' && path.length > 0) {
+      path.pop()
+    } else if (part !== '.') {
+      if (!pnpmPath(part)) {
+        throw new Error(`Invalid pnpm workspace link: ${ref}.`)
+      }
+      path.push(part)
+    }
+  }
+  const target = path.join('/')
+  if (!pnpmPath(target) || !importers.has(target)) {
+    throw new Error(`Invalid pnpm workspace link: ${ref}.`)
+  }
+  return target
 }

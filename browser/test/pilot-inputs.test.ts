@@ -219,9 +219,52 @@ test('selects a single Go command and lets a Dockerfile or explicit entry resolv
   assert.throws(() => targetFor(files, '../outside'), badEntry)
 })
 
-async function readLinks(links: Record<string, string>, entry = '') {
+test('Automatic offers pnpm packages without fetching scripts or installed fixtures', async () => {
+  const sources = {
+    'package.json': '{"private":true,"scripts":{"build":"turbo run build"}}',
+    'pnpm-workspace.yaml': 'packages: [packages/*]',
+    'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  packages/a:
+    dependencies:
+      a: 1.0.0
+  packages/b:
+    dependencies:
+      b: 2.0.0
+`,
+    'packages/a/package.json': '{"name":"@app/a"}',
+    'packages/b/package.json': '{"name":"b"}',
+    'packages/a/test/node_modules/fake/package.json': '{}',
+    'scripts/build.js': '',
+  }
+  const project = await readLinks({}, '', sources)
+  assert.deepEqual(
+    project.workspace?.options.map(({ name }) => name),
+    ['@app/a', 'b'],
+  )
+  assert.equal(project.files.has('scripts/build.js'), false)
+  assert.equal(project.files.has('packages/a/test/node_modules/fake/package.json'), false)
+  const explicit = await readLinks({}, 'scripts/build.js', sources)
+  assert.equal(explicit.workspace, undefined)
+  assert.equal(explicit.files.has('scripts/build.js'), true)
+  const app = await readLinks({}, '', {
+    ...sources,
+    'package.json': '{"private":true,"main":"scripts/build.js"}',
+  })
+  assert.equal(app.workspace, undefined)
+  assert.equal(app.files.has('scripts/build.js'), true)
+})
+
+async function readLinks(
+  links: Record<string, string>,
+  entry = '',
+  sources?: Record<string, string>,
+) {
   const original = globalThis.fetch
-  const files = new Map([['cmd/app/main.go', source], ...Object.entries(links)])
+  const files = new Map([
+    ...Object.entries(sources ?? { 'cmd/app/main.go': source }),
+    ...Object.entries(links),
+  ])
   const responses = [
     Response.json({
       sha,
