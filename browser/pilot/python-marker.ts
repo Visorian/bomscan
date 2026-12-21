@@ -1,6 +1,7 @@
 // Keep unrecognized characters as tokens so invalid syntax cannot disappear.
 const TOKEN = /'[^'\\\r\n]*'|"[^"\\\r\n]*"|\w+|===|[<>=!~]=|[^ \t]/gu
 const QUOTED = /^['"]./u
+const BOUND = /^(==|!=|~=|>=?|<=?)\s*(v?\d+(?:\.\d+)*(?:\.\*)?)$/iu
 const RELEASE = /^v?(\d+(?:\.\d+)*)$/iu
 const comparisons = new Map<string, (order: number) => boolean>([
   ['==', (order) => order === 0],
@@ -10,6 +11,11 @@ const comparisons = new Map<string, (order: number) => boolean>([
   ['>', (order) => order > 0],
   ['>=', (order) => order >= 0],
 ])
+
+export function versionBound(text: string): { operator: string; version: string } | undefined {
+  const [, operator, version] = BOUND.exec(text.trim()) ?? []
+  return operator === undefined || version === undefined ? undefined : { operator, version }
+}
 
 function release(text: string): number[] | undefined {
   const parts = RELEASE.exec(text)?.[1]?.split('.').map(Number)

@@ -217,3 +217,19 @@ test('filters conditional pins in requirements and both Python lock formats', ()
     [],
   )
 })
+
+test('uv rejects CPython targets outside the versions covered by the lock', () => {
+  const lock = {
+    'requires-python': '>=3.13, !=3.14.1, <3.15',
+    package: [
+      { name: 'app', source: { editable: '.' }, dependencies: [{ name: 'client' }] },
+      { name: 'client', version: '1', source },
+    ],
+  }
+  assert.equal(pythonPackages('uv.lock', lock).packages.length, 1)
+  for (const version of ['3.12', '3.14.1', '3.15']) {
+    assert.throws(() => pythonPackages('uv.lock', lock, undefined, version), {
+      message: 'uv.lock requires Python >=3.13, !=3.14.1, <3.15. Change CPython in Build options.',
+    })
+  }
+})

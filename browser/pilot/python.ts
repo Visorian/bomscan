@@ -2,7 +2,7 @@ import { array, fields, optional, string } from '../../shared/json.ts'
 import type { DependencyInput } from './dependency-input.ts'
 import { checkPackageCount } from './lock-inventory.ts'
 import type { PackageSet } from './lock-inventory.ts'
-import { pythonMarker } from './python-marker.ts'
+import { compareVersion, pythonMarker, versionBound } from './python-marker.ts'
 
 type Active = (marker: unknown) => boolean
 type Entry = ReadonlyMap<string, unknown>
@@ -222,7 +222,24 @@ export function pythonPackages(
   }
   switch (input) {
     case 'uv.lock': {
-      uv(result, fields(data), project, active)
+      const lock = fields(data)
+      const required = string(lock.get('requires-python') ?? '')
+      if (required) {
+        const matches =
+          required.length <= 256
+            ? required.split(',').map((part) => {
+                const bound = versionBound(part)
+                return bound && compareVersion(version, bound.operator, bound.version)
+              })
+            : [undefined]
+        if (matches.includes(undefined)) {
+          throw new Error('Cannot evaluate the Python version range in uv.lock.')
+        }
+        if (matches.includes(false)) {
+          throw new Error(`uv.lock requires Python ${required}. Change CPython in Build options.`)
+        }
+      }
+      uv(result, lock, project, active)
       break
     }
     case 'poetry.lock': {

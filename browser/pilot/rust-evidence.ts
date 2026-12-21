@@ -91,13 +91,19 @@ async function cargoSection(file: Blob) {
   throw new Error(MISSING)
 }
 
+interface Crate {
+  name: string
+  version: string
+  registry: boolean
+}
+
 export async function rustEvidence(file: Blob): Promise<{
-  packages: { name: string; version: string; registry: boolean }[]
+  packages: Crate[]
   digest: string
 }> {
   const section = await cargoSection(file)
   const raw = await section.arrayBuffer()
-  const packages = []
+  let entries: readonly unknown[]
   let size = 0
   try {
     const decoder = new TextDecoder('utf-8', { fatal: true })
@@ -117,26 +123,36 @@ export async function rustEvidence(file: Blob): Promise<{
         }),
       )
     const data = fields(parse(json + decoder.decode()))
-    // Match parseRustAuditable, including build tools and non-registry crates.
-    for (const entry of array(data.get('packages'))) {
-      const pkg = fields(entry ?? {})
-      const name = string(pkg.get('name') ?? '')
-      const version = string(pkg.get('version') ?? '')
-      if (name && version) {
-        checkPackageCount(packages.length + 1)
-        packages.push({ name, version, registry: pkg.get('source') === 'crates.io' })
-      }
-    }
+    entries = array(data.get('packages'))
   } catch (error) {
     if (size > MAX_BYTES) {
       throw error
     }
     throw new Error('Invalid embedded Cargo metadata (.dep-v0).', { cause: error })
   }
-  if (packages.length === 0) {
+  const packages = new Map<string, Crate>()
+  // Match parseRustAuditable, including build tools and non-registry crates.
+  for (const entry of entries) {
+    const pkg = fields(entry ?? {})
+    const name = string(pkg.get('name') ?? '')
+    const version = string(pkg.get('version') ?? '')
+    if (name && version) {
+      // CLI composition merges equal package versions across sources.
+      const key = JSON.stringify([name, version])
+      const registry = pkg.get('source') === 'crates.io'
+      const previous = packages.get(key)
+      if (previous) {
+        previous.registry ||= registry
+      } else {
+        packages.set(key, { name, version, registry })
+        checkPackageCount(packages.size)
+      }
+    }
+  }
+  if (packages.size === 0) {
     throw new Error('No packages with names and versions in .dep-v0.')
   }
-  return { packages, digest: await sha256(new Uint8Array(raw)) }
+  return { packages: [...packages.values()], digest: await sha256(new Uint8Array(raw)) }
 }
 
 export async function rustBuild(file: File, log: BuildLog): Promise<BuildResult> {

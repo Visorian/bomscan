@@ -1,11 +1,10 @@
 import { array, fields, nullable, parse, string } from '../../shared/json.ts'
 import type { PackageSet } from './lock-inventory.ts'
 import type { BuildLog } from './messages.ts'
-import { compareVersion, pythonMarker } from './python-marker.ts'
+import { compareVersion, pythonMarker, versionBound } from './python-marker.ts'
 import { packageName, VERSION } from './python.ts'
 
 const DEPENDENCY = /^([\w.-]+)(.*)$/u
-const BOUND = /^(==|!=|~=|>=?|<=?)\s*(v?\d+(?:\.\d+)*(?:\.\*)?)$/iu
 const MiB = 1024 ** 2
 
 class ResolutionFailure extends Error {}
@@ -17,11 +16,11 @@ function constraints(text: string) {
     throw new ResolutionFailure('Oversized PyPI version constraint.')
   }
   return (spec ? bounds.split(',') : []).map((part) => {
-    const [, operator, version] = BOUND.exec(part.trim()) ?? []
-    if (operator === undefined || version === undefined) {
+    const bound = versionBound(part)
+    if (!bound) {
       throw new ResolutionFailure('Unsupported PyPI requirement.')
     }
-    return { operator, version }
+    return bound
   })
 }
 

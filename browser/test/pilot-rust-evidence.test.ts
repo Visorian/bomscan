@@ -114,3 +114,17 @@ test('saved runtime SBOM retains local and Git crates without querying them on O
     ['pkg:cargo/cc@1.2.3'],
   )
 })
+
+test('combines duplicate crate sources like the CLI while keeping distinct versions', async () => {
+  const crates = [
+    { name: 'shared', version: '1.2.3', source: 'git' },
+    { name: 'shared', version: '1.2.3', source: 'crates.io' },
+    { name: 'shared', version: '1.2.4', source: 'local' },
+  ]
+  const file = new Blob([elf(deflateSync(JSON.stringify({ packages: crates })))])
+  const { packages } = await rustEvidence(file)
+  assert.deepEqual(packages, [
+    { name: 'shared', version: '1.2.3', registry: true },
+    { name: 'shared', version: '1.2.4', registry: false },
+  ])
+})
