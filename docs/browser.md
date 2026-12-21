@@ -26,11 +26,11 @@ For a higher GitHub API limit on lockfile scans, enter a personal access token i
 
 ## Direct browser build
 
-Browser builds require a secure context, WebAssembly and web workers. JavaScript, TypeScript, project scripts and runtime reconstruction also require WebAssembly JSPI. The first Go scan downloads about 55 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
+Browser builds require a secure context, WebAssembly and web workers. Bundling JavaScript or TypeScript, running project scripts and reconstructing runtime images also require WebAssembly JSPI. The first Go scan downloads about 55 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
 1. Choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, paste a public GitHub URL or enter `owner/repository`.
 2. Leave **Automatic** selected for a runtime inventory when supported. Under **Build options**, you can specify a branch, tag or commit, a project directory and an entry point. For a nested Go module, set the directory to the module root.
-3. Choose **Build and scan** and keep the tab open. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
+3. Choose **Build and scan** and keep the tab open. If you see **Workspace package**, choose one package and select **Scan package**. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
 4. Check the coverage shown with each result. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
 
 The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
@@ -133,6 +133,14 @@ For other JavaScript projects that declare Next.js and have routes under `app`, 
 With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip project scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
 
 The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run project scripts** for the project’s own build when supported.
+
+### JavaScript and TypeScript packages
+
+In **Automatic**, a private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Project directory** and **Entry point** empty to keep the workspace lockfile in scope.
+
+Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan.
+
+For a standalone library that exports a generated file such as `dist/module.mjs`, Bomscan looks for a matching source such as `src/module.ts` before trying generic entry names. This scan covers the selected bundle. Set **Entry point** to choose a different source.
 
 ### Project scripts
 

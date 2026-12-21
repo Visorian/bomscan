@@ -1,11 +1,11 @@
 import type { MemoryFs } from 'unkernel/web'
 
-import { array, fields, optional, parse, string } from '../../shared/json.ts'
+import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
-import { pnpmLockDocument } from './pnpm-lock.ts'
+import { compatible, pnpmLockDocument, pnpmPath, workspaceLink } from './pnpm-lock.ts'
 
 interface Archive {
   name: string
@@ -19,63 +19,8 @@ interface Link {
   target: string
 }
 
-const UNSAFE = /[\\\p{Cc}]/u
 const COMMAND = /^\w[\w.-]*$/u
 const decoder = new TextDecoder('utf-8', { fatal: true })
-
-function relative(path: string, archive = false) {
-  return (
-    !UNSAFE.test(path) &&
-    path
-      .split('/')
-      .every(
-        (part) =>
-          part !== '' && part !== '.' && part !== '..' && (archive || part !== 'node_modules'),
-      )
-  )
-}
-
-function compatible(pkg: Manifest) {
-  for (const [field, target] of [
-    ['os', 'linux'],
-    ['cpu', 'arm64'],
-    ['libc', 'musl'],
-  ] as const) {
-    const value = pkg.get(field)
-    if (value === undefined) {
-      continue
-    }
-    const choices = typeof value === 'string' ? [value] : array(value).map((part) => string(part))
-    if (
-      choices.includes(`!${target}`) ||
-      (!choices.includes(target) &&
-        !choices.includes('any') &&
-        choices.some((item) => !item.startsWith('!')))
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-function workspace(owner: string, ref: string, importers: Manifest) {
-  const path = owner === '.' ? [] : owner.split('/')
-  for (const part of ref.slice(5).split('/')) {
-    if (part === '..' && path.length > 0) {
-      path.pop()
-    } else if (part !== '.') {
-      if (!relative(part)) {
-        throw new Error(`Invalid pnpm workspace link: ${ref}.`)
-      }
-      path.push(part)
-    }
-  }
-  const target = path.join('/')
-  if (!relative(target) || !importers.has(target)) {
-    throw new Error(`Invalid pnpm workspace link: ${ref}.`)
-  }
-  return target
-}
 
 function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   const data = pnpmLockDocument(lock)
@@ -99,7 +44,7 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
     const peers = key.indexOf('(')
     const id = peers === -1 ? key : key.slice(0, peers)
     const pkg = fields(packages.get(id))
-    if (!compatible(pkg)) {
+    if (!compatible(pkg, 'arm64', 'musl')) {
       return null
     }
     const name = id.slice(0, id.lastIndexOf('@'))
@@ -133,7 +78,7 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
         }
         const ref = string(local ? fields(value).get('version') : value)
         if (local && ref.startsWith('link:')) {
-          links.push({ directory, name, target: workspace(owner, ref, importers) })
+          links.push({ directory, name, target: workspaceLink(owner, ref, importers) })
           continue
         }
         const key = snapshots.has(`${name}@${ref}`) ? `${name}@${ref}` : ref
@@ -151,7 +96,7 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   for (const [owner, importer] of importers) {
     const dir = owner === '.' ? '' : `${owner}/`
     if (
-      (owner !== '.' && !relative(owner)) ||
+      (owner !== '.' && !pnpmPath(owner)) ||
       !source.exists(`${dir}package.json`) ||
       source.exists(`${dir}node_modules`)
     ) {
@@ -218,7 +163,7 @@ function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
     if (type === '5') {
       continue
     }
-    if ((type !== '0' && type !== '') || !path.includes('/') || !relative(path, true)) {
+    if ((type !== '0' && type !== '') || !path.includes('/') || !pnpmPath(path, true)) {
       throw new Error(`Unsupported npm tar entry: ${path}.`)
     }
     const file = path.slice(path.indexOf('/') + 1)
@@ -261,7 +206,7 @@ function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: 
   for (const [key, value] of commands ?? []) {
     const raw = string(value)
     const file = raw.startsWith('./') ? raw.slice(2) : raw
-    if (!COMMAND.test(key) || !relative(file)) {
+    if (!COMMAND.test(key) || !pnpmPath(file)) {
       throw new Error(`Invalid executable in ${name}.`)
     }
     const command = `${directory}.bin/${key}`

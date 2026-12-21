@@ -5,6 +5,7 @@ import { fields, string } from '../../shared/json.ts'
 import { RepositoryProblem } from '../../shared/repository-problem.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import type { Settings } from '../../shared/settings-model.ts'
+import { sha256 } from '../pilot/inputs.ts'
 import type { BuildLog, BuildResult } from '../pilot/messages.ts'
 import { directFindings, UNAVAILABLE } from './advisories.ts'
 import { directInventory, directSearch } from './direct-inventory.ts'
@@ -244,7 +245,15 @@ export async function saveBuild(
   if (repo === undefined) {
     throw new Error('Enter a public GitHub repository.')
   }
-  const target = `${repo.replaceAll(/\.{2,}/gu, '-')}-${build.sha.slice(0, 10)}`
+  let name = repo.replaceAll(/\.{2,}/gu, '-')
+  if (build.workspace !== undefined) {
+    // Different packages at the same commit must not replace each other.
+    const path = build.workspace.toLowerCase().replaceAll(/[^a-z0-9_/-]/gu, '-')
+    const digest = await sha256(new TextEncoder().encode(build.workspace))
+    const prefix = `${name}/${path}`.slice(0, 180)
+    name = `${prefix}-${digest.slice(0, 8)}`
+  }
+  const target = `${name}-${build.sha.slice(0, 10)}`
   const input = await buildTarget(target, build)
   signal.throwIfAborted()
   let result: Snapshot

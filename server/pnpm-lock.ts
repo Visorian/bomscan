@@ -73,7 +73,7 @@ function mapping(value: Node | string | undefined): Node {
 }
 
 /** The version an importer entry resolves to: `{specifier, version}` from v6 on, or a plain value. */
-function resolvedVersion(value: Node | string): string | null {
+export function resolvedVersion(value: Node | string): string | null {
   const version = typeof value === 'string' ? value : value.get('version')
   return typeof version === 'string' ? version : null
 }

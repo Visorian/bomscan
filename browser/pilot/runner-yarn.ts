@@ -5,6 +5,8 @@ import { download } from './inputs.ts'
 import { registryPin, resolvePackage } from './javascript-npm.ts'
 import type { PackagePin } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
+import type { ProductionPackage } from './production-files.ts'
+import { productionFiles } from './production-files.ts'
 import { archives, setup } from './project-script.ts'
 import { guestRegistry } from './runner-registry.ts'
 import {
@@ -34,11 +36,9 @@ const NPM_REGISTRY = 'https://registry.npmjs.org'
 const WORKDIR = /^\/(?:[\w+-][\w.+-]*(?:\/[\w+-][\w.+-]*)*)?$/u
 const UNSAFE_PATH = /[\p{Cc}\\]/u
 const METADATA_LIMIT = 64 * 1024 ** 2
-const DOWNLOAD_LIMIT = 192 * 1024 ** 2
 const MAX_MANIFESTS = 10_000
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
-const pathCollator = new Intl.Collator('en')
 
 const RESOLUTION_FIELDS = [
   'name',
@@ -215,87 +215,22 @@ export async function hydrateInstalledYarnManifests(
   log: BuildLog,
   fetchArchive = download,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  const groups = new Map<
-    string,
-    { name: string; version: string; pin: PackagePin; dirs: string[] }
-  >()
-  const directPaths = new Set<string>()
+  const groups = new Map<string, ProductionPackage>()
   for (const item of installed) {
     const pkgKey = `${item.name}\0${item.version}`
     const pin = byPackage.get(pkgKey)
     if (!pin) {
       throw new Error(`Installed Yarn package ${item.name}@${item.version} is not in yarn.lock.`)
     }
-    directPaths.add(`${item.dir}/package.json`)
     const existing = groups.get(pkgKey)
     if (existing) {
       existing.dirs.push(item.dir)
     } else {
-      groups.set(pkgKey, { name: item.name, version: item.version, pin, dirs: [item.dir] })
+      groups.set(pkgKey, { name: item.name, pin, dirs: [item.dir] })
     }
   }
 
-  log(`Verifying ${String(groups.size)} installed production Yarn packages`, 48)
-  const outputs = new Map<string, Uint8Array>()
-  let totalBytes = 0
-  let verified = 0
-  const queue = groups.values()
-
-  async function worker(): Promise<void> {
-    for (const pkg of queue) {
-      // oxlint-disable-next-line no-await-in-loop -- bound concurrent tarball downloads and memory.
-      const tgz = await fetchArchive(pkg.pin)
-      totalBytes += tgz.length
-      if (totalBytes > DOWNLOAD_LIMIT) {
-        throw new Error('Yarn runner downloads exceed 192 MiB.')
-      }
-      // oxlint-disable-next-line no-await-in-loop -- stream and extract manifests sequentially per worker.
-      const manifests = await extractTarPackageJsons(tgz)
-      const rootPkg = manifests.get('package.json')
-      if (!rootPkg) {
-        throw new Error(`Missing package.json inside ${pkg.name}@${pkg.version}.`)
-      }
-      const parsed = fields(parse(decoder.decode(rootPkg)))
-      if (
-        string(parsed.get('name')) !== pkg.name ||
-        string(parsed.get('version')) !== pkg.version
-      ) {
-        throw new Error(`Tarball manifest mismatch for ${pkg.name}@${pkg.version}.`)
-      }
-      for (const dir of pkg.dirs) {
-        for (const [subPath, bytes] of manifests) {
-          const fullPath = `${dir}/${subPath}`
-          if (subPath !== 'package.json' && directPaths.has(fullPath)) {
-            continue
-          }
-          if (outputs.size >= MAX_MANIFESTS) {
-            throw new Error('Yarn runner manifest count exceeds limit.')
-          }
-          outputs.set(fullPath, bytes)
-        }
-      }
-      verified++
-      if (verified % 50 === 0 || verified === groups.size) {
-        log(
-          `Verified ${String(verified)} / ${String(groups.size)} production Yarn packages`,
-          48 + (16 * verified) / groups.size,
-        )
-      }
-    }
-  }
-
-  await Promise.all(Array.from({ length: Math.min(groups.size, 6) }, worker))
-  if (rootManifest) {
-    outputs.set(rootManifest.path, rootManifest.bytes)
-  }
-  const entries = [...outputs.entries()]
-    .toSorted(([a], [b]) => pathCollator.compare(a, b))
-    .map(([path, bytes]) => ({ path, bytes }))
-  if (entries.length === 0) {
-    throw new Error('Yarn runner produced no package manifests.')
-  }
-  log(`Scanning ${String(entries.length)} verified Yarn runner manifests`, 67)
-  return packTar(entries)
+  return await productionFiles(groups, 'Yarn', log, rootManifest, fetchArchive)
 }
 
 export async function runnerYarn(

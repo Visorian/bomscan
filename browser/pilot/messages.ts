@@ -1,4 +1,5 @@
 import type { FindingLocation } from '../../shared/osv-findings.ts'
+import type { WorkspaceOption } from './pnpm-workspace.ts'
 
 export interface Inventory {
   artifact: File
@@ -16,6 +17,7 @@ export interface BuildResult {
   /** Scans that failed before producing an artifact. */
   warnings?: string[]
   sha: string
+  workspace?: string
 }
 
 /** Milestones reflect completed work. Reserve the last 15% for SBOM import,
@@ -25,5 +27,6 @@ export type BuildLog = (message: string, percent?: number) => void
 export type BuildMessage =
   | { log: string; percent?: number }
   | { approval: string }
+  | { workspaces: WorkspaceOption[] }
   | { error: string }
   | BuildResult
