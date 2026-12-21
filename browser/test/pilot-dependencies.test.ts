@@ -5,22 +5,46 @@ import { parse, string } from '../../shared/json.ts'
 import { buildTarget } from '../loader/direct-target.ts'
 import { matchPackages } from '../loader/scan.ts'
 import { dependencyBuild } from '../pilot/dependency-build.ts'
-import { dependencyInventory } from '../pilot/lock-inventory.ts'
+import type { DependencyInput } from '../pilot/dependency-input.ts'
 
 const sha = 'a'.repeat(40)
 const text = new TextEncoder()
 const noPins = /No supported pinned packages/u
 const invalidJSON = /Check the JSON syntax/u
 
+function build(file: DependencyInput, data: string) {
+  return dependencyBuild(file, new Map([[file, text.encode(data)]]), 'app', sha, () => {})
+}
+
 test('only exact public dependencies reach OSV and the SBOM retains coverage at the commit', async () => {
-  const file = 'requirements.txt'
-  const bytes = text.encode('My_App==1.0+local\nmy.app==1.0+local\nother>=2\n')
-  const python = await dependencyBuild(file, new Map([[file, bytes]]), 'app', sha, () => {})
-  const rust = dependencyInventory('Cargo.lock', text.encode('version = 4'), 'app', sha, {
-    packages: [{ name: 'my_crate', version: '2.0.0' }],
-    skipped: 0,
-    coverage: 'All targets.',
-  })
+  const python = build('requirements.txt', 'My_App==1.0+local\nmy.app==1.0+local\nother>=2\n')
+  const cargo = new Map([
+    [
+      'Cargo.toml',
+      text.encode('[package]\nname = "app"\nversion = "1.0.0"\n[dev-dependencies]\ntool = "1"'),
+    ],
+    [
+      'Cargo.lock',
+      text.encode(`version = 4
+[[package]]
+name = "app"
+version = "1.0.0"
+dependencies = [
+  "my_crate",
+  "tool",
+]
+[[package]]
+name = "my_crate"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+[[package]]
+name = "tool"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+`),
+    ],
+  ])
+  const rust = dependencyBuild('Cargo.lock', cargo, 'app', sha, () => {})
   const queries = await Promise.all(
     [python, rust].map(async (output) => {
       const { packages, repository, document } = await buildTarget('org/app', {
@@ -59,25 +83,49 @@ test('only exact public dependencies reach OSV and the SBOM retains coverage at 
   ])
 })
 
-test('rejects invalid metadata and unpinned lists without reporting a clean scan', async () => {
-  await assert.rejects(
-    dependencyBuild(
-      'Pipfile.lock',
-      new Map([['Pipfile.lock', text.encode('{bad json')]]),
-      'app',
-      sha,
-      () => {},
-    ),
-    invalidJSON,
+test('reads uv and Poetry TOML with the production dependencies from each lock', () => {
+  const files = new Map([
+    ['pyproject.toml', text.encode("[project]\nname = 'project'")],
+    [
+      'uv.lock',
+      text.encode(`version = 1
+[[package]]
+name = "project"
+source = { editable = "." }
+dependencies = [{ name = "httpx" }]
+[[package]]
+name = "httpx"
+version = "0.28.1"
+source = { registry = "https://pypi.org/simple" }
+`),
+    ],
+  ])
+  const uv = dependencyBuild('uv.lock', files, 'app', sha, () => {})
+  const poetry = build(
+    'poetry.lock',
+    `[[package]]
+name = "httpx"
+version = "0.28.1"
+groups = ["main"]
+[[package]]
+name = "pytest"
+version = "8.0.0"
+groups = ["dev"]
+`,
   )
-  await assert.rejects(
-    dependencyBuild(
-      'requirements.txt',
-      new Map([['requirements.txt', text.encode('flask>=1.0')]]),
-      'app',
-      sha,
-      () => {},
-    ),
-    noPins,
+  for (const inventory of [uv, poetry]) {
+    assert.deepEqual(Array.from(inventory.declarations?.keys() ?? []), ['pkg:pypi/httpx@0.28.1'])
+  }
+})
+
+test('rejects invalid metadata and unpinned lists without reporting a clean scan', () => {
+  assert.throws(() => build('Pipfile.lock', '{bad json'), invalidJSON)
+  assert.throws(() => build('requirements.txt', 'flask>=1.0'), noPins)
+  assert.throws(
+    () => build('Cargo.lock', 'version = 4\nsource = "private'),
+    (error: unknown) =>
+      error instanceof Error &&
+      error.message.includes('Cargo.lock at line 2') &&
+      !error.message.includes('private'),
   )
 })

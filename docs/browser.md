@@ -98,7 +98,7 @@ Select **Automatic** and set **Project directory** to the folder containing the 
 | `requirements.txt`    | Listed `==` pins. Bomscan skips ranges, includes and direct URLs. It does not resolve unlisted dependencies.                                                                                                 |
 | `Cargo.lock` v3 or v4 | Locked crates across features and targets. Bomscan uses local `Cargo.toml` files to omit identifiable dev-only and build-only dependencies. Transitive build dependencies and ambiguous branches can remain. |
 
-Bomscan fetches up to 16 MiB of dependency files. It reads TOML with Bun in the offline guest, which requires WebAssembly JSPI. Pipenv and requirements files run directly in the worker. Neither path installs packages, compiles code or runs project scripts.
+Bomscan fetches up to 16 MiB of dependency files. The browser worker reads all five formats directly, using `smol-toml` for Cargo, uv and Poetry. These scans work without WebAssembly JSPI or a Linux guest. They skip package installation, compilation and project scripts.
 
 The SBOM lists public PyPI or crates.io package versions. Python environment markers stay unevaluated. Check the coverage and skipped entries below the result. These scans cannot confirm installed files or base image packages. Find the saved report under **Inventory → Lockfiles only** and OSV matches in **Findings**.
 

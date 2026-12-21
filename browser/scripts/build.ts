@@ -347,6 +347,10 @@ await Promise.all(
   }),
 )
 await place(
+  'licenses/smol-toml.txt',
+  await readFile(join(browser, 'node_modules/smol-toml/LICENSE')),
+)
+await place(
   'licenses/NOTICE.md',
   `${notice}\n## Direct browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
 )

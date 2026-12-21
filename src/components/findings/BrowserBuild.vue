@@ -140,8 +140,8 @@ async function start(): Promise<void> {
       this browser and sends package names and versions to OSV.
     </p>
     <p v-if="!jspi" class="notice" role="status">
-      This browser lacks WebAssembly JSPI. It can scan standalone Go commands, pinned
-      requirements.txt files and Pipfile.lock. Other browser builds need JSPI.
+      This browser lacks WebAssembly JSPI. You can scan Python and Rust dependencies and standalone
+      Go commands. JavaScript, TypeScript and runtime images need JSPI.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">
