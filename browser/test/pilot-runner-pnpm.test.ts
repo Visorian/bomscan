@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 
 import { runnerPnpm, runnerWorkspace } from '../pilot/runner-pnpm.ts'
 import { runnerRegistry } from '../pilot/runner-registry.ts'
+import type { RunnerStep } from '../pilot/runner-worker.ts'
 
 const inputs = new TextEncoder()
 const invalidPlan = /runner/u
@@ -31,6 +32,46 @@ test('rejects runner options, non-registry specifiers and unsafe output paths be
       runnerPnpm({ ...plan, ...change }, new Map(), () => {}),
       invalidPlan,
     )
+  }
+})
+
+test('a failed optional trace releases its worker before the runner install starts', async () => {
+  const original = { fetch, Worker }
+  const version = '12.3.4'
+  const name = '@pnpm/exe.linux-arm64-musl'
+  const integrity = `sha512-${createHash('sha512').update('tool').digest('base64')}`
+  const archive = { bytes: Uint8Array.of(42), copied: [] }
+  const steps: string[] = []
+  class Guest extends EventTarget {
+    postMessage(request: RunnerStep) {
+      const installing = 'plan' in request
+      steps.push(installing ? 'install' : 'trace')
+      const data = installing ? { output: archive } : { error: 'Trace failed' }
+      this.dispatchEvent(new MessageEvent('message', { data }))
+    }
+
+    terminate() {
+      steps.push('stop')
+    }
+  }
+  Object.assign(globalThis, {
+    Worker: Guest,
+    location: new URL('https://example.org/pilot/run.js'),
+  })
+  const responses = [Response.json({ name, version, dist: { integrity } }), new Response('tool')]
+  globalThis.fetch = async () => {
+    const response = responses.shift()
+    assert.ok(response)
+    return response
+  }
+  try {
+    const plan = { version, workdir: '/app', packages: ['pg'], standalone: true }
+    const result = await runnerPnpm(plan, new Map(), () => {})
+    assert.deepEqual(result, archive)
+    assert.deepEqual(steps, ['trace', 'stop', 'install', 'stop'])
+  } finally {
+    Object.assign(globalThis, original)
+    Reflect.deleteProperty(globalThis, 'location')
   }
 })
 

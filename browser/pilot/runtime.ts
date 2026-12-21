@@ -434,10 +434,15 @@ async function runtimeArchive(inputs: MemoryFs, populate: (vm: KernelHandle) => 
       encoding: 'buffer',
       maxBuffer: limit,
     })
-    if (packed.exitCode !== 0 || packed.stdout.length === 0 || packed.stderr.length > 0) {
+    if (
+      packed.exitCode !== 0 ||
+      packed.stdout.length === 0 ||
+      packed.stderr.length > 0 ||
+      !(packed.stdout.buffer instanceof ArrayBuffer)
+    ) {
       throw new Error('Could not export the runtime filesystem.')
     }
-    return packed.stdout.slice()
+    return new Uint8Array(packed.stdout.buffer, packed.stdout.byteOffset, packed.stdout.byteLength)
   } finally {
     await vm.stop()
   }

@@ -1,4 +1,4 @@
-import { createKernel, MemoryFs } from 'unkernel/web'
+import type { KernelHandle, MemoryFs } from 'unkernel/web'
 
 import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
@@ -128,6 +128,8 @@ export async function externalImports(
 // Compile the local route graph with all package imports external. The
 // framework's own locked release declares which names remain external on Node.
 export async function runnerImports(
+  vm: KernelHandle,
+  source: MemoryFs,
   files: ReadonlyMap<string, Uint8Array>,
   lock: unknown,
   signal: AbortSignal,
@@ -152,15 +154,9 @@ export async function runnerImports(
     download(compiler, undefined, signal),
   ])
   signal.throwIfAborted()
-  const source = new MemoryFs()
   for (const [path, bytes] of files) {
     source.writeFile(path, bytes)
   }
-  const vm = await createKernel({
-    kernel: new URL('../unkernel.wasm', location.href).href,
-    memoryMiB: 1024,
-    mounts: { '/source': { fs: source, readOnly: true } },
-  })
   try {
     signal.throwIfAborted()
     const config = await vm.exec(
@@ -248,6 +244,8 @@ export async function runnerImports(
       },
     )
   } finally {
-    await vm.stop()
+    for (const name of source.list()) {
+      source.rm(name, { recursive: true })
+    }
   }
 }

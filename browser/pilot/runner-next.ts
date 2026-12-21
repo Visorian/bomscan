@@ -1,10 +1,11 @@
-import { createKernel, fetchRoutes } from 'unkernel/web'
+import { createKernel, fetchRoutes, MemoryFs } from 'unkernel/web'
 
 import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { registryPin, packageAt, requirement } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import { nextRoutes } from './javascript.ts'
+import type { BuildLog } from './messages.ts'
 import { pnpmLockDocument } from './pnpm-lock.ts'
 import { archives, readPnpmLock, setup } from './project-script.ts'
 import { runnerImports } from './runner-imports.ts'
@@ -45,7 +46,6 @@ export function traceWorkspace(
   manifest: string
   workspace: string
   pins: PackagePin[]
-  compiler: PackagePin | undefined
 } {
   const data = pnpmLockDocument(lock)
   if (data.get('lockfileVersion') !== '9.0' || data.has('patchedDependencies')) {
@@ -64,7 +64,6 @@ export function traceWorkspace(
   const packages = new Map<string, unknown>()
   const closure = new Map<string, unknown>()
   const pins: PackagePin[] = []
-  let compiler: PackagePin | undefined
   const requests = Array.from(
     external,
     ([name, { specifier, version: id }]) => [name, { specifier, version: id }] as const,
@@ -95,10 +94,9 @@ export function traceWorkspace(
     for (const section of ['dependencies', 'optionalDependencies']) {
       const edges = new Map(optional(snapshot.get(section), fields))
       for (const [name, value] of edges) {
-        // Static Webpack tracing does not execute Next's native compiler.
+        // Server file tracing does not execute Next's native compiler.
         // Keep optional runtime peers of the imported page packages.
         if (
-          webpack &&
           id === `next@${release}` &&
           section === 'optionalDependencies' &&
           name.startsWith('@next/swc-')
@@ -132,9 +130,6 @@ export function traceWorkspace(
       if (resolution.has('tarball') && resolution.get('tarball') !== pin.url) {
         throw new Error('Expected a public npm registry tarball.')
       }
-      if (id.slice(0, at) === '@next/swc-linux-arm64-musl' && pin.version === release) {
-        compiler = pin
-      }
       if (target(pkg)) {
         pins.push(pin)
       }
@@ -157,27 +152,12 @@ export function traceWorkspace(
     }),
     workspace: JSON.stringify({ overrides: data.get('overrides') }),
     pins,
-    compiler,
   }
 }
 
-// Compile only the framework in an isolated workspace. Turbopack emits
-// its real production server trace and copies the standalone output.
-// The ARM64 compiler lives outside the projected Linux x64 package tree.
-const traceServer = `
-const dir = process.cwd()
-const { PHASE_PRODUCTION_BUILD } = require('next/constants')
-const config = await require('next/dist/server/config').default(PHASE_PRODUCTION_BUILD, dir, {
-  customConfig: { output: 'standalone', experimental: { cpus: 1, turbopackFileSystemCacheForBuild: false } },
-})
-process.env.__NEXT_PRIVATE_STANDALONE_CONFIG = JSON.stringify(config)
-process.argv = [process.execPath, require.resolve('next/dist/bin/next'), 'build', '--turbo', '--experimental-build-mode', 'compile']
-require('next/dist/bin/next')
-`
-
 // Use Next's production server entrypoints and its own optimized import
 // list. Bun scans real installed files without running application modules.
-const traceWebpack = String.raw`
+const traceServer = String.raw`
 const fs = require('node:fs')
 const path = require('node:path')
 const next = require('next/dist/server/config')
@@ -187,10 +167,15 @@ const config = await next.default(require('next/constants').PHASE_PRODUCTION_BUI
   customConfig: { output: 'standalone' }
 })
 const compiled = [...require('next/dist/lib/default-transpiled-packages.json'), ...config.experimental.optimizePackageImports]
-const external = await Bun.file('/archives/external').json()
+const webpack = await Bun.file('/archives/webpack').exists()
+const external = webpack ? await Bun.file('/archives/webpack').json() : []
 const entries = external.filter(name => !compiled.some(pkg => name === pkg || name.startsWith(pkg + '/')))
 const paths = new Set()
+// The static parser sees both branches of development-only imports. A
+// production server has no dev bundler, client hot reloader or browser targets.
+const development = /\/next\/dist\/(?:(?:server|client)\/dev\/|next-devtools\/|server\/lib\/router-utils\/setup-dev-bundler\.|build\/get-supported-browsers\.)/
 function add(file) {
+  if (!webpack && (development.test(file) || file.endsWith('.dev.js'))) return
   if (file.startsWith(store) && !file.includes('/next/dist/compiled/webpack/') &&
       !file.endsWith('.development.js') && !file.includes('/next/dist/lib/upgrade/') &&
       !file.includes('/next/dist/pages/') && !file.includes('/next/dist/server/lib/route-resolver')) {
@@ -214,9 +199,10 @@ function resolve(spec, from) {
     }
   } catch {} // Optional imports can be missing on the selected platform.
 }
+// Webpack standalone output explicitly includes the worker entrypoints.
+if (webpack) entries.push('next/dist/compiled/jest-worker/processChild', 'next/dist/compiled/jest-worker/threadChild')
 for (const spec of [...entries, 'next/dist/server/lib/start-server', 'next/dist/server/next',
-  'next/dist/server/require-hook', 'next/dist/server/next-server',
-  'next/dist/compiled/jest-worker/processChild', 'next/dist/compiled/jest-worker/threadChild']) {
+  'next/dist/server/require-hook', 'next/dist/server/next-server']) {
   resolve(spec, cwd)
 }
 const results = { 'package.json': fs.readFileSync('package.json', 'base64') }
@@ -284,20 +270,6 @@ for (const item of fileList) {
 }
 console.log(JSON.stringify(results))
 `
-const readManifests = `
-const fs = require('node:fs')
-const results = {}
-function gather(dir) {
-  for (const entry of fs.readdirSync(dir || '.', {withFileTypes:true})) {
-    const path = dir + entry.name
-    if (entry.isDirectory()) gather(path + '/')
-    if (entry.isFile() && entry.name === 'package.json') results[path] = fs.readFileSync(path,'base64')
-  }
-}
-gather('')
-console.log(JSON.stringify(results))
-`
-
 // Executables must belong to a real installed package in this trace.
 const portableExecutable =
   /^(node_modules\/\.pnpm\/[^/]+\/node_modules\/(?:@[^/]+\/)?[^/]+)\/.+\.exe$/iu
@@ -346,37 +318,10 @@ export function tracedManifests(result: string, imports?: string): Map<string, U
   return output
 }
 
-type Log = (message: string) => void
-
-async function loadTracePackages(pins: PackagePin[], signal: AbortSignal, log: Log) {
-  const packages = new Map<string, Uint8Array<ArrayBuffer>>()
-  const queue = pins.values()
-  let total = 0
-  async function load() {
-    for (const pin of queue) {
-      signal.throwIfAborted()
-      // oxlint-disable-next-line no-await-in-loop -- limit the tab's downloads.
-      const bytes = await download(pin, undefined, signal)
-      total += bytes.length
-      if (bytes.length > 64 * mib || total > 192 * mib) {
-        throw new Error('Next.js trace inputs exceed 64 MiB per file or 192 MiB total.')
-      }
-      packages.set(new URL(pin.url).pathname, bytes)
-      if (packages.size % 25 === 0 || packages.size === pins.length) {
-        log(
-          `Verified ${String(packages.size)} of ${String(pins.length)} locked packages for the server trace`,
-        )
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(8, pins.length) }, load))
-  return packages
-}
-
 export async function runnerNext(
   files: ReadonlyMap<string, Uint8Array>,
   tool: Uint8Array,
-  log: Log,
+  log: BuildLog,
   signal: AbortSignal,
 ): Promise<Map<string, Uint8Array>> {
   const manifest = files.get('package.json')
@@ -391,14 +336,17 @@ export async function runnerNext(
   if (!manifest || !lock || spec === null) {
     throw new Error('Missing locked Next.js dependency.')
   }
-  log('Preparing the Next.js server trace in a separate guest')
+  log('Preparing the Next.js server trace in a separate guest', 35)
   const inputs = await archives(new Map(), log, signal)
   signal.throwIfAborted()
   inputs.writeFile('pnpm', tool)
   inputs.writeFile('pnpm-lock.yaml', lock)
   inputs.writeFile('project', manifest)
   const metadata = runnerRegistry(log)
-  let registry: Map<string, Uint8Array<ArrayBuffer>> | undefined
+  let registry: Map<string, PackagePin> | undefined
+  let total = 0
+  let expected = 0
+  let verified = 0
   async function serve(request: Request) {
     const url = new URL(request.url)
     if (
@@ -410,9 +358,22 @@ export async function runnerNext(
     ) {
       return new Response(null, { status: 403 })
     }
-    const bytes = registry.get(url.pathname)
-    if (bytes) {
+    const pin = registry.get(url.pathname)
+    if (pin) {
+      // Only hold archives that pnpm is currently reading.
+      const bytes = await download(pin, undefined, AbortSignal.any([request.signal, signal]))
       registry.delete(url.pathname)
+      total += bytes.length
+      if (bytes.length > 64 * mib || total > 192 * mib) {
+        throw new Error('Next.js trace inputs exceed 64 MiB per file or 192 MiB total.')
+      }
+      verified++
+      if (verified % Math.ceil(expected / 20) === 0 || verified === expected) {
+        log(
+          `Verified ${String(verified)} / ${String(expected)} locked packages for the server trace`,
+          44 + (9 * verified) / expected,
+        )
+      }
       return new Response(bytes)
     }
     if (url.pathname.endsWith('.tgz')) {
@@ -422,11 +383,15 @@ export async function runnerNext(
       new Request(request, { signal: AbortSignal.any([request.signal, signal]) }),
     )
   }
+  const source = new MemoryFs()
   const vm = await createKernel({
     kernel: new URL('../unkernel.wasm', location.href).href,
     net: fetchRoutes(undefined, { 'npm.invalid': serve }),
-    memoryMiB: 3072,
-    mounts: { '/archives': { fs: inputs, readOnly: true } },
+    memoryMiB: 1280,
+    mounts: {
+      '/archives': { fs: inputs, readOnly: true },
+      '/source': { fs: source, readOnly: true },
+    },
   })
   const cwd = '/tmp/builder'
   const env = {
@@ -437,7 +402,6 @@ export async function runnerNext(
     RAYON_NUM_THREADS: '1',
     UV_THREADPOOL_SIZE: '1',
     TOKIO_WORKER_THREADS: '1',
-    NEXT_TEST_NATIVE_DIR: '/tmp/compiler',
     NO_COLOR: '1',
     NODE_ENV: 'production',
     PNPM_CONFIG_PM_ON_FAIL: 'ignore',
@@ -461,26 +425,36 @@ export async function runnerNext(
         `${setup}
 tar -xzf /archives/pnpm -C /tmp package/pnpm
 ln -s /tmp/package/pnpm /bin/pnpm
-mkdir -p /tmp/builder/app /tmp/compiler`,
+mkdir -p /tmp/builder`,
       ],
       '/tmp',
     )
+    inputs.rm('bun')
+    inputs.rm('libs')
+    inputs.rm('pnpm')
+    log('Reading the Next.js lockfile', 38)
     const original = await readPnpmLock(vm, '/archives', signal)
-    const external = await runnerImports(files, original, signal, webpack)
+    inputs.rm('pnpm-lock.yaml')
+    log('Following route imports', 40)
+    const external = await runnerImports(vm, source, files, original, signal, webpack)
+    await run('rm', [
+      '-rf',
+      '/tmp/deps',
+      '/tmp/graph',
+      '/tmp/graph.json',
+      '/tmp/resolved',
+      '/tmp/resolved.json',
+      '/tmp/package/bin/esbuild',
+    ])
     log(
       `Tracing ${String(external.size)} external imports from the route graph: ${Array.from(external.keys()).join(', ')}`,
+      42,
     )
     inputs.writeFile(
-      'external',
+      webpack ? 'webpack' : 'external',
       JSON.stringify([...external.values()].flatMap((entry) => entry.paths)),
     )
     const project = traceWorkspace(original, spec, external, webpack)
-    if (!webpack) {
-      if (!project.compiler) {
-        throw new Error('No matching locked Turbopack guest tool.')
-      }
-      inputs.writeFile('swc', await download(project.compiler, undefined, signal))
-    }
     inputs.writeFile('package.json', project.manifest)
     inputs.writeFile('pnpm-workspace.yaml', project.workspace)
     inputs.writeFile('staged', project.lock)
@@ -488,8 +462,9 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       '-ec',
       'cp /archives/package.json /archives/pnpm-workspace.yaml .; cp /archives/staged pnpm-lock.yaml',
     ])
-    registry = await loadTracePackages(project.pins, signal, log)
-    log('Installing locked Next.js packages with pnpm for Linux x64 musl')
+    expected = project.pins.length
+    registry = new Map(project.pins.map((pin) => [new URL(pin.url).pathname, pin]))
+    log('Installing locked Next.js packages with pnpm for Linux x64 musl', 44)
     await run('/bin/pnpm', [
       'install',
       '--frozen-lockfile',
@@ -498,22 +473,17 @@ mkdir -p /tmp/builder/app /tmp/compiler`,
       '--cpu=x64',
       '--libc=musl',
       `--registry=${guestRegistry}`,
+      '--config.network-concurrency=4',
       '--config.fetch-retries=1',
       '--config.fetch-timeout=120000',
     ])
     registry = undefined
     await run('cp', ['/archives/project', 'package.json'])
-    if (webpack) {
-      log('Tracing Webpack server and page imports without compiling the application.')
-      return tracedManifests(await run('/bin/bun', ['-e', traceWebpack]))
-    }
-    await run('tar', ['-xzf', '/archives/swc', '-C', '/tmp/compiler', '--strip-components=1'])
-    log('Running the framework-only Turbopack build without project routes or configuration.')
-    await run('/bin/bun', ['-e', traceServer])
-    const manifests = await run('/bin/bun', ['-e', readManifests], `${cwd}/.next/standalone`)
-    if (external.size > 0) {
+    log('Tracing the Next.js standalone server without compiling the framework.', 54)
+    const manifests = await run('/bin/bun', ['-e', traceServer])
+    if (!webpack && external.size > 0) {
       try {
-        log('Tracing external package imports with Next.js')
+        log('Tracing external package imports with Next.js', 57)
         return tracedManifests(manifests, await run('/bin/bun', ['-e', traceImports]))
       } catch (error) {
         log(

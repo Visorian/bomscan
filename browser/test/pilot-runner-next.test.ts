@@ -81,7 +81,7 @@ test('accepts only real package manifest paths below the traced store and projec
   }
 })
 
-test('keeps the guest compiler separate from the target and projects external runtime imports', () => {
+test('skips the native compiler and keeps external runtime imports for server traces', () => {
   const name = '@next/swc-linux-arm64-musl'
   const snapshot = 'next@16.1.0(react@19.0.0)'
   const input = {
@@ -98,14 +98,7 @@ test('keeps the guest compiler separate from the target and projects external ru
     '^16.0.0',
     new Map([['unrelated', { specifier: '1.0.0', version: '1.0.0' }]]),
   )
-  assert.equal(
-    projection.compiler?.url,
-    'https://registry.npmjs.org/@next/swc-linux-arm64-musl/-/swc-linux-arm64-musl-16.1.0.tgz',
-  )
-  assert.equal(
-    projection.pins.some((pin) => pin.url === projection.compiler?.url),
-    false,
-  )
+  assert.ok(!fields(fields(parse(projection.lock)).get('snapshots')).has(`${name}@16.1.0`))
   assert.deepEqual(fields(parse(projection.manifest)).get('dependencies'), {
     next: '^16.0.0',
     unrelated: '1.0.0',
