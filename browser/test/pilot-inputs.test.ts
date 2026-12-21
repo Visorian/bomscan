@@ -2,6 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
+import { dependencyInput } from '../pilot/dependency-input.ts'
 import { download } from '../pilot/inputs.ts'
 import { checkout } from '../pilot/repository.ts'
 import { mainPackage, targetFor } from '../pilot/target.ts'
@@ -67,6 +68,72 @@ test('a moving branch resolves once and every selected file uses the resulting c
       `${api}/git/trees/${tree}?recursive=1`,
       `https://raw.githubusercontent.com/example/project/${sha}/tools/main%20code.go`,
     ])
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+const missingLock = /need Cargo.lock/u
+const missingPins = /pinned requirements/u
+const mixedRoots = /both Rust and Python/u
+const missingEntry = /Missing uv.lock/u
+const noScripts = /Choose Automatic/u
+
+test('a project can select an explicit dependency input alongside existing build targets', () => {
+  const paths = new Set(['Cargo.lock', 'uv.lock', 'package.json'])
+  assert.equal(dependencyInput(paths, request), undefined)
+  assert.equal(dependencyInput(paths, { ...request, entry: './Cargo.lock' }), 'Cargo.lock')
+  paths.delete('package.json')
+  assert.throws(() => dependencyInput(paths, request), mixedRoots)
+  assert.equal(dependencyInput(paths, { ...request, entry: 'uv.lock' }), 'uv.lock')
+  paths.delete('uv.lock')
+  assert.throws(() => dependencyInput(paths, { ...request, entry: 'uv.lock' }), missingEntry)
+  assert.throws(() => dependencyInput(paths, { ...request, scripts: 'run' }), noScripts)
+  assert.throws(() => dependencyInput(new Set(['Cargo.toml']), request), missingLock)
+  assert.throws(() => dependencyInput(new Set(['pyproject.toml']), request), missingPins)
+})
+
+test('a Cargo scan reads only the selected project metadata at the resolved commit', async () => {
+  const original = globalThis.fetch
+  const inputs = new Map([
+    ['Cargo.toml', '[package]\nname = "app"\nversion = "1.0.0"'],
+    ['Cargo.lock', 'version = 4'],
+  ])
+  const metadata = [
+    Response.json({
+      sha,
+      commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
+    }),
+    Response.json({
+      truncated: false,
+      tree: [
+        ...Array.from(inputs, ([path, value]) => ({
+          path: `tools/${path}`,
+          type: 'blob',
+          size: value.length,
+          sha: createHash('sha1')
+            .update(`blob ${String(value.length)}\0${value}`)
+            .digest('hex'),
+        })),
+        { path: 'tools/vendor', type: 'commit' },
+        { path: 'tools/huge.dat', type: 'blob', size: 300 * 1024 ** 2, sha: blob },
+      ],
+    }),
+  ]
+  globalThis.fetch = async (input) => {
+    const response = metadata.shift()
+    if (response) {
+      return response
+    }
+    const url = input instanceof Request ? input.url : String(input)
+    const value = inputs.get(url.slice(url.lastIndexOf('/') + 1))
+    assert.ok(value !== undefined)
+    return new Response(value)
+  }
+  try {
+    const project = await checkout(request, () => {})
+    assert.equal(project.input, 'Cargo.lock')
+    assert.deepEqual([...project.files.keys()].toSorted(), [...inputs.keys()].toSorted())
   } finally {
     globalThis.fetch = original
   }

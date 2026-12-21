@@ -1,5 +1,7 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
+import { dependencyInput, needsInput } from './dependency-input.ts'
+import type { DependencyInput } from './dependency-input.ts'
 import { download } from './inputs.ts'
 import type { BuildLog } from './messages.ts'
 
@@ -14,7 +16,7 @@ export interface BuildRequest {
 const HASH = /^[\da-f]{40}$/u
 const SLASH = /^\.\/|\/$/gu
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
-const LIMIT = 192 * 1024 * 1024
+const MIB = 1024 * 1024
 
 function hash(value: unknown): string {
   const id = string(value)
@@ -58,29 +60,49 @@ interface BlobEntry {
   mode: string
 }
 
-function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[] {
+function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: BuildRequest) {
   if (boolean(tree.get('truncated'))) {
     throw new Error('GitHub returned an incomplete source tree. Choose a smaller repository.')
   }
+  const items = array(tree.get('tree'))
+  const roots = new Set<string>()
+  for (const item of items) {
+    const entry = fields(item)
+    const full = string(entry.get('path'))
+    if (
+      entry.get('type') === 'blob' &&
+      full.startsWith(prefix) &&
+      full.lastIndexOf('/') < prefix.length
+    ) {
+      roots.add(full.slice(prefix.length))
+    }
+  }
+  const input = dependencyInput(roots, request)
+  const limit = input ? 16 : 192
   const list: BlobEntry[] = []
   let total = 0
-  for (const item of array(tree.get('tree'))) {
+  for (const item of items) {
     const entry = fields(item)
     const full = string(entry.get('path'))
     if (!full.startsWith(prefix) || entry.get('type') === 'tree') {
       continue
     }
-    const path = pathOf(full.slice(prefix.length))
+    const path = full.slice(prefix.length)
+    if (input && !needsInput(input, path)) {
+      continue
+    }
     if (entry.get('type') !== 'blob') {
       throw new Error(`Submodule ${path} requires a separate checkout.`)
     }
     const size = number(entry.get('size'))
     total += size
-    if (!Number.isSafeInteger(size) || size < 0 || total > LIMIT || list.length >= 10000) {
-      throw new Error('Project exceeds the 192 MiB or 10,000 file limit. Choose a subdirectory.')
+    if (!Number.isSafeInteger(size) || size < 0 || total > limit * MIB || list.length >= 10000) {
+      throw new Error(
+        `Project exceeds the ${String(limit)} MiB or 10,000 file limit. Choose a subdirectory.`,
+      )
     }
     list.push({
-      path,
+      path: pathOf(path),
       size,
       blob: hash(entry.get('sha')),
       mode: string(entry.get('mode') ?? '100644'),
@@ -89,7 +111,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
   }
-  return list
+  return { list, input }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -148,6 +170,7 @@ export async function checkout(
   name: string
   sha: string
   time: string
+  input: DependencyInput | undefined
 }> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
@@ -167,7 +190,11 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`, true), prefix)
+  const { list, input } = entries(
+    await github(`${api}/git/trees/${tree}?recursive=1`, true),
+    prefix,
+    request,
+  )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
@@ -199,7 +226,7 @@ export async function checkout(
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
   resolveLinks(files, links, executables)
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
-  return { files, executables, name, sha, time }
+  return { files, executables, name, sha, time, input }
 }
 
 const releaseTag = /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/u
