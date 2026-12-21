@@ -106,7 +106,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
     repository: {
       ...blank(importStorageKey(name)),
       contract: 'imported',
-      imageState: 'read',
+      imageState: images.length > 0 ? 'read' : 'none',
       images,
       importKind: 'local',
       scannedAt: Date.now(),
@@ -126,13 +126,21 @@ async function buildTarget(
   const missing = outputs
     .filter((output) => !output.sbom)
     .map(({ artifact, scope }) => `${artifact.name}: ${scope}`)
+  // The download panel is temporary. Keep gaps visible after reopening a saved scan.
+  if (declared && outputs.length === 1 && (declared.skipped ?? 0) > 0) {
+    missing.push(declared.scope)
+  }
   missing.push(...warnings)
   const images = await Promise.all(
     outputs
       .filter((output): output is Inventory & { sbom: File } => output.sbom !== undefined)
       .map(async ({ artifact, sbom, scope }, index) => ({
         service: artifact.name,
-        reference: [sha, scope, index === 0 ? declared?.scope : undefined]
+        reference: [
+          sha,
+          scope,
+          index === 0 && artifact !== declared?.artifact ? declared?.scope : undefined,
+        ]
           .filter(Boolean)
           .join(' · '),
         source: 'Direct browser build',

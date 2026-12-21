@@ -223,7 +223,7 @@ onMounted(() => {
           GitHub and OSV directly.
         </p>
         <p v-else-if="choice === 'build' && canBuild">
-          Build a public Go, JavaScript or TypeScript project in this tab. Download the files and
+          Scan public Go, JavaScript, TypeScript, Python and Rust projects in this tab. Download
           CycloneDX SBOMs and see OSV matches in Findings. No sign-in or exit node required.
         </p>
         <p v-else-if="choice === 'build'">

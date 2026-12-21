@@ -79,6 +79,23 @@ test('a build deduplicates versions and keeps declared dev tools out of shipped 
   assert.ok(service.reference.includes('including development packages'))
 })
 
+test('a dependency-only build appears under Lockfiles only and remains searchable', async () => {
+  const { outputs, sha } = output()
+  const { repository, packages } = await buildTarget('org/app', { outputs: outputs.slice(1), sha })
+  const scan = {
+    repository,
+    matches: packages.map((pkg) => Object.assign(pkg, { advisories: [] })),
+  }
+  const [inventory] = directInventory([scan])
+  assert.equal(inventory?.images.state, 'missing')
+  assert.deepEqual(inventory.services, [])
+  assert.equal(inventory.lockfiles.lockfiles[0]?.path, 'package-lock.json')
+  assert.deepEqual(
+    directSearch([scan], 'prod').hits.map((hit) => hit.kind),
+    ['lockfile'],
+  )
+})
+
 const noInventory = /No SBOM was generated/u
 
 test('an unscanned archive cannot stand in for a runtime inventory', async () => {

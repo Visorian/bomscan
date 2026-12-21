@@ -2,7 +2,9 @@
 
 The browser build serves bomscan's own code together with the third-party software below. bomscan's own code is in the [Visorian/bomscan](https://github.com/Visorian/bomscan) repository.
 
-Direct browser builds use unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The browser fetches project inputs from GitHub, GitLab, the public Go module mirror and npm. Only Tailscale mode uses the Debian image and downloads software inside the Debian guest.
+Direct browser builds for Python and Rust read dependency files in a web worker. The worker uses [smol-toml](smol-toml.txt) (BSD-3-Clause) to parse Cargo, uv and Poetry files.
+
+Other browser builds use unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The browser fetches project inputs from GitHub, GitLab, the public Go module mirror and npm. Only Tailscale mode uses the Debian image and downloads software inside the Debian guest.
 
 ## unkernel
 

@@ -34,7 +34,7 @@ const routeUnavailable = computed(
 )
 const modeSummary = computed(() => {
   if (mode.value === 'build') {
-    return 'Public Go, JavaScript and TypeScript projects'
+    return 'Public Go, JavaScript, TypeScript, Python and Rust projects'
   }
   if (mode.value === 'direct') {
     return archiveSupported

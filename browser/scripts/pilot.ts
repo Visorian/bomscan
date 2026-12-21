@@ -61,6 +61,7 @@ async function notices(): Promise<void> {
 await Promise.all([
   prepareLibraries(out),
   bundlePilot(out),
+  copyFile(join(browser, 'node_modules/smol-toml/LICENSE'), join(out, 'licenses/smol-toml.txt')),
   ...['LICENSE', 'LICENSE-MIT', 'THIRD-PARTY.md'].map(async (file) => {
     await copyFile(join(sdk, file), join(out, 'licenses/unkernel', file))
   }),

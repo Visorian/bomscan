@@ -155,8 +155,8 @@ onMounted(() => {
               <div class="settings-section-heading">
                 <h2>Computed SBOMs</h2>
                 <p>
-                  Choose Direct browser build to scan a public Go, JavaScript or TypeScript project
-                  in Findings. Coverage depends on the project and its Dockerfile.
+                  Choose Direct browser build to scan a public Go, JavaScript, TypeScript, Python or
+                  Rust project in Findings. Python and Rust scans cover pinned dependencies.
                 </p>
               </div>
               <div class="settings-fields">

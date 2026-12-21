@@ -5,6 +5,7 @@ import { array, fields, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
+import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import {
   lockedPackages,
   PACKAGE,
@@ -32,18 +33,6 @@ const ROUTE =
   /^(?:src\/)?(?:pages\/.+|app\/(?:.*\/)?(?:page|route|layout|default|error|loading|not-found|global-error|template|sitemap|robots|manifest|icon|opengraph-image|twitter-image))\.[cm]?[jt]sx?$/u
 const TEST = /(?:^|\/)(?:__tests__|tests?|fixtures)\/|\.(?:spec|test)\.[^.]+$/u
 const CJS = /\.c[jt]s$/u
-const WORKSPACE = /^(?<dir>(?:apps|packages)\/[^/]+\/)package\.json$/u
-const ENTRY_NAMES = [
-  'src/index',
-  'src/main',
-  'source/index',
-  'index',
-  'main',
-  'lib/index',
-  'src/cli',
-  'cli',
-]
-const EXTENSIONS = ['ts', 'tsx', 'js', 'jsx', 'mjs', 'mts', 'cjs', 'cts']
 const MISSING =
   /^✘ \[ERROR\] Could not resolve "(?<pkg>(?:@[^/"]+\/)?[^/"]+)(?:\/[^"]*)?"\n\n +(?<issuer>[^\n]+):\d+:\d+:/gmu
 
@@ -121,9 +110,7 @@ function guess(files: Files, dir: string, manifest: Manifest, conventional = tru
   const hints = ['source', 'exports', 'module', 'main', 'browser', 'bin']
     .flatMap((field) => declared(manifest.get(field)))
     .map((path) => clean(path))
-  const defaults = conventional
-    ? ENTRY_NAMES.flatMap((name) => EXTENSIONS.map((ext) => `${name}.${ext}`))
-    : []
+  const defaults = conventional ? defaultEntries : []
   return [...hints, ...defaults]
     .map((file) => dir + file)
     .find((file) => sourceFile(file) && files.has(file))

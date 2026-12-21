@@ -206,7 +206,7 @@ export async function officialImage(
     throw new Error('Expected a Docker Library recipe pinned to a GitHub commit.')
   }
   const directory = value('Directory') ?? ''
-  const { files, sha } = await checkout({ repository, ref, directory, entry: '' }, () => {
+  const { files, sha } = await checkout({ repository, ref, directory }, () => {
     // The caller reports the image as a single download.
   })
   if (sha !== ref) {

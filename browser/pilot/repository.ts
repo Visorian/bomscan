@@ -1,5 +1,7 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
+import { dependencyInput, needsInput } from './dependency-input.ts'
+import type { DependencyInput } from './dependency-input.ts'
 import { download } from './inputs.ts'
 import type { BuildLog } from './messages.ts'
 
@@ -14,7 +16,8 @@ export interface BuildRequest {
 const HASH = /^[\da-f]{40}$/u
 const SLASH = /^\.\/|\/$/gu
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
-const LIMIT = 192 * 1024 * 1024
+const MIB = 1024 * 1024
+const METADATA_MIB = 16
 
 function hash(value: unknown): string {
   const id = string(value)
@@ -58,38 +61,61 @@ interface BlobEntry {
   mode: string
 }
 
-function entries(tree: ReadonlyMap<string, unknown>, prefix: string): BlobEntry[] {
+type Checkout = BuildRequest | Pick<BuildRequest, 'repository' | 'ref' | 'directory'>
+
+function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Checkout) {
   if (boolean(tree.get('truncated'))) {
     throw new Error('GitHub returned an incomplete source tree. Choose a smaller repository.')
   }
-  const list: BlobEntry[] = []
-  let total = 0
+  const project = new Map<string, unknown>()
   for (const item of array(tree.get('tree'))) {
     const entry = fields(item)
     const full = string(entry.get('path'))
-    if (!full.startsWith(prefix) || entry.get('type') === 'tree') {
-      continue
+    if (full.startsWith(prefix) && entry.get('type') !== 'tree') {
+      project.set(full.slice(prefix.length), item)
     }
-    const path = pathOf(full.slice(prefix.length))
+  }
+  // Docker Library recipe checkouts have no entry point and need their whole tree.
+  const input = 'entry' in request ? dependencyInput(project, request) : undefined
+  const limit = input ? METADATA_MIB : 192
+  const list: BlobEntry[] = []
+  let total = 0
+  function include(path: string) {
+    const item = project.get(path)
+    if (item === undefined) {
+      return
+    }
+    project.delete(path)
+    const entry = fields(item)
     if (entry.get('type') !== 'blob') {
       throw new Error(`Submodule ${path} requires a separate checkout.`)
     }
     const size = number(entry.get('size'))
     total += size
-    if (!Number.isSafeInteger(size) || size < 0 || total > LIMIT || list.length >= 10000) {
-      throw new Error('Project exceeds the 192 MiB or 10,000 file limit. Choose a subdirectory.')
+    if (!Number.isSafeInteger(size) || size < 0 || total > limit * MIB || list.length >= 10000) {
+      throw new Error(
+        `Project exceeds the ${String(limit)} MiB or 10,000 file limit. Choose a subdirectory.`,
+      )
     }
     list.push({
-      path,
+      path: pathOf(path),
       size,
       blob: hash(entry.get('sha')),
       mode: string(entry.get('mode') ?? '100644'),
     })
   }
+  for (const path of project.keys()) {
+    if (!input || needsInput(input, path)) {
+      include(path)
+    }
+  }
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
   }
-  return list
+  if (!list.some((item) => item.mode === '120000')) {
+    project.clear()
+  }
+  return { list, input, include }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -140,7 +166,7 @@ function resolveLinks(
 
 /** Resolve one immutable Git tree. Raw blob downloads do not consume the REST request budget. */
 export async function checkout(
-  request: BuildRequest,
+  request: Checkout,
   log: BuildLog,
 ): Promise<{
   files: Map<string, Uint8Array>
@@ -148,6 +174,7 @@ export async function checkout(
   name: string
   sha: string
   time: string
+  input: DependencyInput | undefined
 }> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
@@ -167,14 +194,22 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`, true), prefix)
+  const { list, input, include } = entries(
+    await github(`${api}/git/trees/${tree}?recursive=1`, true),
+    prefix,
+    request,
+  )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
   const executables = new Set<string>()
-  const queue = list.values()
+  let next = 0
   async function fetchFiles(): Promise<void> {
-    for (const item of queue) {
+    while (next < list.length) {
+      const item = list[next++]
+      if (!item) {
+        return
+      }
       const encoded = (prefix + item.path)
         .split('/')
         .map((part) => encodeURIComponent(part))
@@ -185,8 +220,14 @@ export async function checkout(
       if (item.mode === '100755') {
         executables.add(item.path)
       }
-      const target = item.mode === '120000' ? links : files
-      target.set(item.path, bytes)
+      if (item.mode === '120000') {
+        links.set(item.path, bytes)
+        if (input) {
+          include(linkTarget(item.path, bytes))
+        }
+      } else {
+        files.set(item.path, bytes)
+      }
       const done = files.size + links.size
       if (done % Math.ceil(list.length / 50) === 0 || done === list.length) {
         log(
@@ -198,8 +239,21 @@ export async function checkout(
   }
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
   resolveLinks(files, links, executables)
+  if (input && links.size > 0) {
+    let size = 0
+    for (const [path, bytes] of files) {
+      if (needsInput(input, path)) {
+        size += bytes.byteLength
+      } else {
+        files.delete(path)
+      }
+    }
+    if (size > METADATA_MIB * MIB) {
+      throw new Error('Resolved dependency files exceed the 16 MiB limit.')
+    }
+  }
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
-  return { files, executables, name, sha, time }
+  return { files, executables, name, sha, time, input }
 }
 
 const releaseTag = /^v\d+\.\d+\.\d+(?:-[\w.-]+)?$/u

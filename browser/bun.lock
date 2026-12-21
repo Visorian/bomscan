@@ -5,6 +5,7 @@
     "": {
       "name": "bomscan-browser",
       "dependencies": {
+        "smol-toml": "1.9.1",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
     },
@@ -13,6 +14,8 @@
     "unkernel@0.3.0-261211-8c60aa6": "patches/unkernel@0.3.0-261211-8c60aa6.patch",
   },
   "packages": {
+    "smol-toml": ["smol-toml@1.9.1", "", {}, "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ=="],
+
     "unkernel": ["unkernel@0.3.0-261211-8c60aa6", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g=="],
   }
 }

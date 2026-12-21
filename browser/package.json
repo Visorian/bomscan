@@ -15,6 +15,7 @@
     "typecheck": "../node_modules/.bin/tsc -p . && ../node_modules/.bin/tsc -p sw"
   },
   "dependencies": {
+    "smol-toml": "1.9.1",
     "unkernel": "0.3.0-261211-8c60aa6"
   },
   "patchedDependencies": {

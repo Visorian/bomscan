@@ -1,4 +1,5 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
+import { dependencyBuild } from './dependency-build.ts'
 import { goList } from './go-driver.ts'
 import { makeGoBuild } from './go-make.ts'
 import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
@@ -180,7 +181,12 @@ async function goBuild(
 }
 
 async function run(request: BuildRequest): Promise<void> {
-  const { files, executables, name, sha, time } = await checkout(request, log)
+  const { files, executables, name, sha, time, input: dependency } = await checkout(request, log)
+  if (dependency) {
+    const result = dependencyBuild(dependency, files, name, sha, log)
+    postMessage({ outputs: [result], sha })
+    return
+  }
   log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
   const module = await WebAssembly.compileStreaming(fetch('./pilot.wasm'))

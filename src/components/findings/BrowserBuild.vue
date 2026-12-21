@@ -136,12 +136,12 @@ async function start(): Promise<void> {
   <section class="browser-build" aria-labelledby="build-title">
     <h2 id="build-title">Build from GitHub</h2>
     <p>
-      Build a public Go, JavaScript or TypeScript project in this tab. Bomscan saves the SBOMs
-      locally and sends package names and versions to OSV.
+      Scan a public Go, JavaScript, TypeScript, Python or Rust project. Bomscan saves the SBOMs in
+      this browser and sends package names and versions to OSV.
     </p>
     <p v-if="!jspi" class="notice" role="status">
-      This browser lacks WebAssembly JSPI. It can scan standalone Go commands. For runtime images,
-      JavaScript or TypeScript, use a browser with JSPI support.
+      This browser lacks WebAssembly JSPI. You can scan Python and Rust dependencies and standalone
+      Go commands. JavaScript, TypeScript and runtime images need JSPI.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">
@@ -200,8 +200,13 @@ async function start(): Promise<void> {
           /></label>
         </div>
         <p>
-          Set a Go package directory or comma-separated script paths relative to the project
-          directory to skip project scripts and runtime assembly.
+          Set a Go package directory or comma-separated script paths to skip project scripts and
+          runtime assembly. Paths are relative to the project directory.
+        </p>
+        <p>
+          Python and Rust scans read pinned dependencies. For a mixed project, enter
+          <code>uv.lock</code>, <code>poetry.lock</code>, <code>Pipfile.lock</code>,
+          <code>requirements.txt</code> or <code>Cargo.lock</code> as the entry point.
         </p>
         <p>
           Go scans resolve dependencies without compiling an executable. The first scan downloads
@@ -211,8 +216,8 @@ async function start(): Promise<void> {
         </p>
       </details>
       <p v-if="scripts === 'auto'">
-        Automatic prioritizes the runtime SBOM. It may skip compilation or produce a partial
-        inventory. Check the coverage below each result.
+        Automatic prioritizes the runtime SBOM when available. Python and Rust scans cover pinned
+        dependencies. Check the coverage below each result.
       </p>
       <p v-else-if="scripts === 'run'">
         Project scripts run in an isolated Linux guest. Builds can take over an hour. Keep this tab
