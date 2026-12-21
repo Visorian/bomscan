@@ -2,12 +2,10 @@
 
 # bomscan
 
-[![Latest release][version-badge]][version] [![GitHub release downloads][downloads-badge]][downloads] [![CI on main][ci-badge]][ci] [![Apache 2.0 license][license-badge]][license] [![OpenSSF Scorecard][scorecard-badge]][scorecard]
+[![Latest release][version-badge]][version] [![CI on main][ci-badge]][ci] [![Apache 2.0 license][license-badge]][license] [![OpenSSF Scorecard][scorecard-badge]][scorecard]
 
 [version-badge]: https://img.shields.io/github/v/release/Visorian/bomscan?label=version&labelColor=25283f&color=a5afff
 [version]: https://github.com/Visorian/bomscan/releases/latest
-[downloads-badge]: https://img.shields.io/github/downloads/Visorian/bomscan/total?label=release%20downloads&labelColor=25283f&color=76f2d0
-[downloads]: https://github.com/Visorian/bomscan/releases
 [ci-badge]: https://img.shields.io/github/actions/workflow/status/Visorian/bomscan/ci.yml?branch=main&label=CI&labelColor=25283f
 [ci]: https://github.com/Visorian/bomscan/actions/workflows/ci.yml
 [license-badge]: https://img.shields.io/github/license/Visorian/bomscan?labelColor=25283f&color=a5afff
