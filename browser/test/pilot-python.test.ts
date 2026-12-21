@@ -35,7 +35,7 @@ test('uv follows the selected runtime fork through cycles and flags missing or p
           name: 'web_app',
           version: '1',
           source,
-          dependencies: [{ name: 'client', marker: "sys_platform == 'win32'" }],
+          dependencies: [{ name: 'client', marker: "sys_platform == 'linux'" }],
         },
         { name: 'web_app', version: '2', source },
         { name: 'web_app', version: '1', source: { registry: privateURL } },
@@ -139,7 +139,7 @@ test('requirements accept exact pins with extras, markers, comments and continue
       'My_LIB[socks] == 1.0rc2 \\',
       '  --hash=sha256:0123 \\',
       '  --hash=sha256:abcd # from lock',
-      'client==1.0.dev1+local.2 ; python_version < "3.10"',
+      'client==1.0.dev1+local.2 ; python_version >= "3.10"',
       '-r other.txt',
       `pkg @ ${privateURL}`,
       'bad==1.2.*',
@@ -153,11 +153,83 @@ test('requirements accept exact pins with extras, markers, comments and continue
     { name: 'my-lib', version: '1.0rc2' },
     { name: 'client', version: '1.0.dev1+local.2' },
   ])
-  assert.equal(result.skipped, 7)
+  assert.equal(result.skipped, 8)
+  assert.ok(result.coverage.includes('extras'))
   assert.throws(
     () => pythonPackages('requirements.txt', `ok==1\n--extra-index-url ${privateURL}`),
     {
       message: 'Cannot verify PyPI origins with custom package sources in requirements.txt.',
     },
   )
+})
+
+test('uv filters inactive forks before traversing Linux runtime dependencies', () => {
+  const lock = {
+    package: [
+      {
+        name: 'app',
+        source: { editable: '.' },
+        dependencies: [
+          { name: 'colorama', marker: "sys_platform == 'win32'" },
+          { name: 'client', version: '1', marker: "python_full_version < '3.11'" },
+          { name: 'client', version: '2', marker: "python_full_version >= '3.11'" },
+        ],
+      },
+      { name: 'client', version: '1', source, dependencies: [{ name: 'tomli' }] },
+      { name: 'client', version: '2', source },
+      { name: 'tomli', version: '2.3.0', source },
+    ],
+  }
+  const current = pythonPackages('uv.lock', lock)
+  assert.deepEqual(current.packages, [{ name: 'client', version: '2' }])
+  assert.equal(current.skipped, 0)
+  assert.ok(current.coverage.includes('CPython 3.14'))
+  assert.deepEqual(pythonPackages('uv.lock', lock, undefined, '3.10').packages, [
+    { name: 'client', version: '1' },
+    { name: 'tomli', version: '2.3.0' },
+  ])
+})
+
+test('filters conditional pins in requirements and both Python lock formats', () => {
+  const markers = "platform_system == 'Windows'"
+  const pins = pythonPackages(
+    'requirements.txt',
+    [
+      'old==1 ; python_version < "3.11" --hash=sha256:abcd',
+      'new==2 ; python_version >= "3.11" --hash=sha256:abcd',
+      'custom==3 ; unknown == "x"',
+    ].join('\n'),
+  )
+  assert.deepEqual(pins.packages, [{ name: 'new', version: '2' }])
+  assert.equal(pins.skipped, 1)
+  assert.ok(pins.coverage.includes('unsupported'))
+  assert.deepEqual(
+    pythonPackages('poetry.lock', {
+      package: [
+        { name: 'a', version: '1', markers },
+        { name: 'b', version: '2', groups: ['main', 'dev'], markers: { main: markers } },
+      ],
+    }).packages,
+    [],
+  )
+  assert.deepEqual(
+    pythonPackages('Pipfile.lock', { default: { a: { version: '==1', markers } } }).packages,
+    [],
+  )
+})
+
+test('uv rejects CPython targets outside the versions covered by the lock', () => {
+  const lock = {
+    'requires-python': '>=3.13, !=3.14.1, <3.15',
+    package: [
+      { name: 'app', source: { editable: '.' }, dependencies: [{ name: 'client' }] },
+      { name: 'client', version: '1', source },
+    ],
+  }
+  assert.equal(pythonPackages('uv.lock', lock).packages.length, 1)
+  for (const version of ['3.12', '3.14.1', '3.15']) {
+    assert.throws(() => pythonPackages('uv.lock', lock, undefined, version), {
+      message: 'uv.lock requires Python >=3.13, !=3.14.1, <3.15. Change CPython in Build options.',
+    })
+  }
 })

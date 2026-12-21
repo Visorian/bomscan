@@ -2,13 +2,16 @@ import { array, fields, optional, string } from '../../shared/json.ts'
 import type { DependencyInput } from './dependency-input.ts'
 import { checkPackageCount } from './lock-inventory.ts'
 import type { PackageSet } from './lock-inventory.ts'
+import { compareVersion, pythonMarker, versionBound } from './python-marker.ts'
 
+type Active = (marker: unknown) => boolean
 type Entry = ReadonlyMap<string, unknown>
 
+const CPYTHON = /^3\.\d{1,2}(?:\.\d{1,3})?$/u
 const NAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/u
 const SEPARATORS = /[._-]+/gu
 // PEP 440 versions, excluding ranges, wildcards and arbitrary equality.
-const VERSION =
+export const VERSION =
   /^v?(?:\d+!)?\d+(?:\.\d+)*(?:[-_.]?(?:a|alpha|b|beta|c|rc|pre|preview)[-_.]?\d*)?(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$/iu
 const REQUIREMENT = /^([\w.-]+)(?:\[[\w., -]+\])?\s*==\s*(\S+)$/u
 const CONTINUATION = /\\\r?\n/gu
@@ -18,7 +21,7 @@ const HASH = /\s--hash[= ]sha(?:256|384|512):[\da-fA-F]+(?=\s|$)/gu
 const PUBLIC_INDEX = /^(?:--index-url[= ]|-i ?)https:\/\/pypi\.org\/simple\/?$/u
 const INDEX_OPTION = /^(?:--(?:extra-index-url|index-url|find-links|no-index)\b|-[if])/u
 
-function packageName(value: unknown): string {
+export function packageName(value: unknown): string {
   return typeof value === 'string' && NAME.test(value)
     ? value.toLowerCase().replaceAll(SEPARATORS, '-')
     : ''
@@ -51,8 +54,8 @@ function pypi(url: unknown): boolean {
   return url === 'https://pypi.org/simple' || url === 'https://pypi.org/simple/'
 }
 
-function requirements(result: PackageSet, text: string): void {
-  result.coverage = 'Only listed == pins. Unlisted dependencies are not resolved.'
+function requirements(result: PackageSet, text: string, active: Active): void {
+  result.coverage = 'Exact requirements.txt pins.'
   const pins = new Set<string>()
   for (const [raw] of text.replaceAll(CONTINUATION, '').matchAll(LINES)) {
     const line = raw.trim().replace(COMMENT, '').trimEnd()
@@ -63,14 +66,29 @@ function requirements(result: PackageSet, text: string): void {
       throw new Error('Cannot verify PyPI origins with custom package sources in requirements.txt.')
     }
     const marker = line.indexOf(';')
+    if (
+      marker !== -1 &&
+      !active(
+        line
+          .slice(marker + 1)
+          .replaceAll(HASH, '')
+          .trim(),
+      )
+    ) {
+      continue
+    }
     const pin = REQUIREMENT.exec(
       (marker === -1 ? line : line.slice(0, marker)).replaceAll(HASH, '').trimEnd(),
     )
+    if (pin?.[0].includes('[') === true) {
+      result.skipped += 1
+      result.coverage = 'Exact requirements.txt pins. Requested extras are excluded.'
+    }
     add(result, pin?.[1], pin?.[2], true, pins)
   }
 }
 
-function pipenv(result: PackageSet, lock: Entry): void {
+function pipenv(result: PackageSet, lock: Entry, active: Active): void {
   result.coverage = 'Locked Pipenv default packages only.'
   const sources = optional(fields(lock.get('_meta') ?? {}).get('sources'), array)?.map((item) =>
     fields(item),
@@ -78,6 +96,9 @@ function pipenv(result: PackageSet, lock: Entry): void {
   const indexes = new Map(sources?.map((source) => [source.get('name'), pypi(source.get('url'))]))
   for (const [name, data] of fields(lock.get('default'))) {
     const pkg = fields(data)
+    if (!active(pkg.get('markers'))) {
+      continue
+    }
     const index = pkg.get('index') ?? sources?.[0]?.get('name') ?? 'pypi'
     const publicIndex = sources ? indexes.get(index) === true : index === 'pypi'
     const version = string(pkg.get('version') ?? '')
@@ -88,13 +109,17 @@ function pipenv(result: PackageSet, lock: Entry): void {
   }
 }
 
-function poetry(result: PackageSet, lock: Entry): void {
+function poetry(result: PackageSet, lock: Entry, active: Active): void {
   result.coverage = 'Non-optional Poetry main packages.'
   for (const item of array(lock.get('package'))) {
     const pkg = fields(item)
     const groups = optional(pkg.get('groups'), array)
     const main = groups ? groups.includes('main') : (pkg.get('category') ?? 'main') === 'main'
     if (main && pkg.get('optional') !== true) {
+      const markers = pkg.get('markers')
+      if (!active(typeof markers === 'object' && markers ? fields(markers).get('main') : markers)) {
+        continue
+      }
       if (!groups && !pkg.has('category')) {
         result.coverage =
           'This Poetry lock lacks group labels and may include development packages.'
@@ -106,7 +131,7 @@ function poetry(result: PackageSet, lock: Entry): void {
   }
 }
 
-function uv(result: PackageSet, lock: Entry, project: unknown): void {
+function uv(result: PackageSet, lock: Entry, project: unknown, active: Active): void {
   if (lock.has('version') && lock.get('version') !== 1) {
     throw new Error('Python scans need uv.lock version 1.')
   }
@@ -156,6 +181,9 @@ function uv(result: PackageSet, lock: Entry, project: unknown): void {
     }
     for (const dependency of array(pkg.get('dependencies') ?? [])) {
       const edge = fields(dependency)
+      if (!active(edge.get('marker'))) {
+        continue
+      }
       const name = packageName(edge.get('name'))
       const key = JSON.stringify([name, edge.get('version'), edge.get('source')])
       const match = index.get(key)
@@ -174,26 +202,62 @@ export function pythonPackages(
   input: Exclude<DependencyInput, 'Cargo.lock'>,
   data: unknown,
   project?: unknown,
+  version = '3.14',
 ): PackageSet {
   const result: PackageSet = { packages: [], skipped: 0, coverage: '' }
+  if (!CPYTHON.test(version)) {
+    throw new Error('Enter a CPython version such as 3.14 or 3.14.1.')
+  }
+  let unsupported = 0
+  function active(marker: unknown): boolean {
+    if (marker === undefined) {
+      return true
+    }
+    const match = typeof marker === 'string' ? pythonMarker(marker, version) : undefined
+    if (match === undefined) {
+      unsupported += 1
+      result.skipped += 1
+    }
+    return match === true
+  }
   switch (input) {
     case 'uv.lock': {
-      uv(result, fields(data), project)
+      const lock = fields(data)
+      const required = string(lock.get('requires-python') ?? '')
+      if (required) {
+        const matches =
+          required.length <= 256
+            ? required.split(',').map((part) => {
+                const bound = versionBound(part)
+                return bound && compareVersion(version, bound.operator, bound.version)
+              })
+            : [undefined]
+        if (matches.includes(undefined)) {
+          throw new Error('Cannot evaluate the Python version range in uv.lock.')
+        }
+        if (matches.includes(false)) {
+          throw new Error(`uv.lock requires Python ${required}. Change CPython in Build options.`)
+        }
+      }
+      uv(result, lock, project, active)
       break
     }
     case 'poetry.lock': {
-      poetry(result, fields(data))
+      poetry(result, fields(data), active)
       break
     }
     case 'Pipfile.lock': {
-      pipenv(result, fields(data))
+      pipenv(result, fields(data), active)
       break
     }
     case 'requirements.txt': {
-      requirements(result, string(data))
+      requirements(result, string(data), active)
       break
     }
   }
-  result.coverage += ' Environment markers are not evaluated.'
+  result.coverage += ` Evaluated markers for CPython ${version} on Linux x86_64.`
+  if (unsupported > 0) {
+    result.coverage += ' Some markers are unsupported.'
+  }
   return result
 }

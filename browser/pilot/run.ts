@@ -13,6 +13,7 @@ import { checkout, verifiedRelease } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
 import { downloadRuntimeFiles } from './runtime-downloads.ts'
 import { assembleRuntime } from './runtime.ts'
+import { rustBuild } from './rust-evidence.ts'
 import { targetFor } from './target.ts'
 
 declare function postMessage(message: BuildMessage): void
@@ -183,7 +184,7 @@ async function goBuild(
 async function run(request: BuildRequest): Promise<void> {
   const { files, executables, name, sha, time, input: dependency } = await checkout(request, log)
   if (dependency) {
-    const result = dependencyBuild(dependency, files, name, sha, log)
+    const result = await dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
     postMessage({ outputs: [result], sha })
     return
   }
@@ -527,8 +528,12 @@ async function run(request: BuildRequest): Promise<void> {
   postMessage({ outputs, sha, warnings })
 }
 
-async function start(request: BuildRequest): Promise<void> {
+async function start(request: BuildRequest | File): Promise<void> {
   try {
+    if (request instanceof File) {
+      postMessage(await rustBuild(request, log))
+      return
+    }
     await run(request)
   } catch (error) {
     postMessage({ error: error instanceof Error ? error.message : String(error) })
@@ -537,7 +542,7 @@ async function start(request: BuildRequest): Promise<void> {
 
 globalThis.addEventListener(
   'message',
-  (event: MessageEvent<BuildRequest>) => {
+  (event: MessageEvent<BuildRequest | File>) => {
     void start(event.data)
   },
   { once: true },

@@ -6,11 +6,11 @@ Open the [hosted browser app](https://visorian.github.io/bomscan/) on a desktop 
 
 Open **Scan mode** in **Findings** or **Settings**. The dashboard shows the active mode on all three pages.
 
-| Mode                                          | What you can scan                                                          | How it connects                                                                  |
-| --------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [Direct](#direct-scans) (default)             | Public GitHub lockfiles, SBOM files and local image archives               | The tab contacts GitHub and OSV directly.                                        |
-| [Direct browser build](#direct-browser-build) | Public Go, JavaScript, TypeScript, Python and Rust projects on GitHub      | The tab downloads project files. Python and Rust scans read pinned dependencies. |
-| [Tailscale](#tailscale)                       | Dockerfiles, registry images, private repositories and published artifacts | The Linux engine sends internet traffic through an approved Tailscale exit node. |
+| Mode                                          | What you can scan                                                                  | How it connects                                                                  |
+| --------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Direct](#direct-scans) (default)             | Public GitHub lockfiles, SBOM files and local image archives                       | The tab contacts GitHub and OSV directly.                                        |
+| [Direct browser build](#direct-browser-build) | Public Go, JavaScript, TypeScript, Python and Rust projects or a local Rust binary | The tab reads project files or embedded Cargo metadata.                          |
+| [Tailscale](#tailscale)                       | Dockerfiles, registry images, private repositories and published artifacts         | The Linux engine sends internet traffic through an approved Tailscale exit node. |
 
 The two direct modes share your saved scans. Both work without a tailnet or a local helper.
 
@@ -95,12 +95,18 @@ Select **Automatic** and set **Project directory** to the folder containing the 
 | `uv.lock`             | Dependencies reachable from the local project or virtual workspace members. Bomscan excludes development groups and extras.                                                                                  |
 | `poetry.lock`         | Non-optional main packages. Older locks without group labels can include development packages.                                                                                                               |
 | `Pipfile.lock`        | Pinned packages in the default section.                                                                                                                                                                      |
-| `requirements.txt`    | Listed `==` pins. Bomscan skips ranges, includes and direct URLs. It does not resolve unlisted dependencies.                                                                                                 |
+| `requirements.txt`    | Exact `==` pins and compatible transitive dependencies from PyPI. Ranges, includes, extras and direct URLs in this file limit coverage.                                                                      |
 | `Cargo.lock` v3 or v4 | Locked crates across features and targets. Bomscan uses local `Cargo.toml` files to omit identifiable dev-only and build-only dependencies. Transitive build dependencies and ambiguous branches can remain. |
 
 Bomscan fetches up to 16 MiB of dependency files. The browser worker reads all five formats directly, using `smol-toml` for Cargo, uv and Poetry. These scans work without WebAssembly JSPI or a Linux guest. They skip package installation, compilation and project scripts.
 
-The SBOM lists public PyPI or crates.io package versions. Python environment markers stay unevaluated. Check the coverage and skipped entries below the result. These scans cannot confirm installed files or base image packages. Find the saved report under **Inventory → Lockfiles only** and OSV matches in **Findings**.
+**Python.** Under **Build options**, choose the CPython version for Linux x86_64. The default is 3.14. Enter a patch version if a dependency checks one. Bomscan treats 3.14 as 3.14.0 for full-version checks. It skips inactive dependencies and flags markers it cannot evaluate.
+
+For `requirements.txt`, Bomscan asks PyPI for the dependencies of the pinned releases. It tries the exact version when specified or the current release otherwise. It checks numeric constraints and the selected Python version. It does not search older releases. If a constraint conflicts, metadata is missing or the scan reaches its limits, the result covers only the direct pins. Unpinned versions can change between scans.
+
+**Rust.** A GitHub scan of `Cargo.lock` is partial. It cannot determine which features, targets or workspace members went into a particular build. For an existing Linux binary, choose **Findings → Scan a local Rust binary**. Select the file and choose **Scan binary**. Bomscan reads the ELF headers and embedded Cargo inventory (`.dep-v0`) without uploading or running the file. If the inventory is absent, the scan stops. The SBOM retains local, Git and build dependencies. Only crates.io names and versions go to OSV.
+
+GitHub dependency scans appear under **Inventory → Lockfiles only**. They cannot verify installed files or base image packages. The [CLI comparison](../validation/public/browser-parity.json) records the inputs, package counts and version checks for 13 Python and 13 Rust projects.
 
 ### Static sites on Alpine
 
