@@ -26,6 +26,8 @@ importers:
         specifier: 'catalog:'
         version: 2.0.0(react@19.0.0)
 packages:
+  fixture@file:test/deps/fixture:
+    resolution: {directory: test/deps/fixture, type: directory}
   '@demo/lib@1.0.0':
     resolution: {integrity: sha512-${hash}}
   '@demo/lib@2.0.0':
@@ -33,6 +35,7 @@ packages:
   tool@1.2.1:
     resolution: {integrity: sha512-${hash}}
 snapshots:
+  fixture@file:test/deps/fixture: {}
   '@demo/lib@1.0.0': {}
   '@demo/lib@2.0.0(react@19.0.0)': {}
   tool@1.2.1: {}

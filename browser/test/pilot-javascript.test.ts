@@ -26,6 +26,17 @@ test('selects real package exports ahead of conventional names, skipping declara
   assert.deepEqual(javascriptPlan(project, '').entries, ['lib/tool.mts'])
 })
 
+test('finds the source of a generated package export before guessing a conventional entry', () => {
+  const project = files({
+    'package.json': '{"exports":{".":{"types":"./dist/types.d.mts","import":"./dist/plugin.mjs"}}}',
+    'src/plugin.ts': '',
+    'src/index.ts': '',
+  })
+  assert.deepEqual(javascriptPlan(project, '').entries, ['src/plugin.ts'])
+  project.set('dist/plugin.mjs', new Uint8Array())
+  assert.deepEqual(javascriptPlan(project, '').entries, ['dist/plugin.mjs'])
+})
+
 test('selects Next routes alongside workspace entries and leaves supporting files for import resolution', () => {
   const project = files({
     'package.json': '{"dependencies":{"next":"16"}}',

@@ -10,6 +10,7 @@ const ENTRY_NAMES = [
   'cli',
 ]
 const EXTENSIONS = ['ts', 'tsx', 'js', 'jsx', 'mjs', 'mts', 'cjs', 'cts']
-export const defaultEntries = ENTRY_NAMES.flatMap((name) =>
-  EXTENSIONS.map((ext) => `${name}.${ext}`),
-)
+export function entryCandidates(name: string): string[] {
+  return EXTENSIONS.map((ext) => `${name}.${ext}`)
+}
+export const defaultEntries = ENTRY_NAMES.flatMap((name) => entryCandidates(name))

@@ -5,7 +5,7 @@ import { array, fields, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
-import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
+import { defaultEntries, entryCandidates, WORKSPACE } from './javascript-entries.ts'
 import {
   lockedDependency,
   lockedPackages,
@@ -107,12 +107,20 @@ function declared(value: unknown): string[] {
   )
 }
 
+const DIST_ENTRY = /^dist\/(.+)\.[cm]?js$/u
+
 function guess(files: Files, dir: string, manifest: Manifest, conventional = true) {
   const hints = ['source', 'exports', 'module', 'main', 'browser', 'bin']
     .flatMap((field) => declared(manifest.get(field)))
     .map((path) => clean(path))
+  // A published dist/plugin.mjs may only exist as src/plugin.ts in Git.
+  // Prefer a real exported file, then the matching source before generic names.
+  const sources = hints.flatMap((file) => {
+    const stem = DIST_ENTRY.exec(file)?.[1]
+    return stem === undefined ? [] : entryCandidates(`src/${stem}`)
+  })
   const defaults = conventional ? defaultEntries : []
-  return [...hints, ...defaults]
+  return [...hints, ...sources, ...defaults]
     .map((file) => dir + file)
     .find((file) => sourceFile(file) && files.has(file))
 }

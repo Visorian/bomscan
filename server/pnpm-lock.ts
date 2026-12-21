@@ -11,7 +11,9 @@ import type { Scope } from './bun-lock.ts'
 type Node = ReadonlyMap<string, Node | string>
 
 // pnpm writes a restricted YAML: block mappings, block sequences of scalars, flow values on one line.
-const ENTRY = /^(?<key>'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|[^\s'"#][^:]*?):(?:\s+(?<value>.*))?$/u
+// A plain key can include colons (e.g. pkg@file:fixtures/pkg). Only a colon
+// followed by whitespace or the end of the line separates the value.
+const ENTRY = /^(?<key>'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|[^\s'"#].*?):(?:\s+(?<value>.*))?$/u
 const RUNTIME = ['dependencies', 'optionalDependencies'] as const
 const DEV = ['devDependencies'] as const
 const V6_KEY_PREFIX = /^\//u
