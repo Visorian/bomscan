@@ -19,7 +19,7 @@ importers:
       other:
         version: link:../other
       alias:
-        version: real@1.2.0(peer@1.0.0)
+        version: real@1.2.0(tool@3.0.0)
   packages/two:
     dependencies:
       local:
@@ -42,8 +42,8 @@ packages:
     resolution: {integrity: ${integrity}}
   native@1.0.0:
     resolution: {integrity: ${integrity}}
-    os: [linux]
-    cpu: [x64]
+    os: ['!win32']
+    cpu: ["x64"]
     libc: [glibc]
   other@1.0.0:
     resolution: {integrity: ${integrity}}
@@ -51,12 +51,12 @@ packages:
   tool@3.0.0:
     resolution: {integrity: ${integrity}}
 snapshots:
-  real@1.2.0(peer@1.0.0):
+  real@1.2.0(tool@3.0.0):
     optionalDependencies:
       tool: 3.0.0
       native: 1.0.0
       other: 1.0.0
-  real@1.2.0(peer@2.0.0):
+  real@1.2.0(tool@4.0.0):
     dependencies:
       tool: 3.0.0
   native@1.0.0: {}
@@ -65,11 +65,12 @@ snapshots:
   tool@3.0.0: {}
 `
 
-function plan(text: string) {
+function plan(text: string, settings = '') {
   const files = new Map<string, Uint8Array>()
   const encode = new TextEncoder()
   files.set('package.json', encode.encode('{"private":true}'))
   files.set('pnpm-lock.yaml', encode.encode(text))
+  files.set('pnpm-workspace.yaml', encode.encode(settings))
   for (const name of ['one', 'two', 'other']) {
     files.set(`packages/${name}/package.json`, encode.encode(JSON.stringify({ name })))
   }
@@ -91,6 +92,26 @@ test('the chosen pnpm package follows production links and exact snapshots for L
   const pins = workspacePins(project, 'packages/one')
   assert.deepEqual([...pins.keys()].toSorted(), ['base@2.0.0', 'native@1.0.0', 'real@1.2.0'])
   assert.deepEqual([...workspacePins(project, 'packages/other').keys()], ['tool@3.0.0'])
+})
+
+test('root dev tools supply optional peers only when workspace resolution allows it', () => {
+  const hashed = lock.replaceAll('(tool@3.0.0)', `(${'a'.repeat(32)})`)
+  const isolated = plan(hashed, 'resolvePeersFromWorkspaceRoot: false')
+  assert.equal(workspacePins(plan(hashed), 'packages/one').has('tool@3.0.0'), false)
+  assert.equal(workspacePins(isolated, 'packages/one').has('tool@3.0.0'), true)
+})
+
+test('a dev-only peer is omitted only when every importer reaching the snapshot supplies it', () => {
+  const local = lock.replace('  packages/one:\n', '').replace('  .:\n', '  packages/one:\n')
+  const shared = local.replace(
+    '  packages/two:\n    dependencies:',
+    `  packages/two:
+    dependencies:
+      alias:
+        version: real@1.2.0(tool@3.0.0)`,
+  )
+  assert.equal(workspacePins(plan(local), 'packages/one').has('tool@3.0.0'), false)
+  assert.equal(workspacePins(plan(shared), 'packages/one').has('tool@3.0.0'), true)
 })
 
 const missing = /Missing pnpm snapshot/u

@@ -157,6 +157,44 @@ function rootKeys(layout: Layout, importers: readonly Node[], groups: readonly s
   )
 }
 
+// A long list of peer bindings is stored as one opaque suffix in pnpm v9.
+const PEER_HASH = /\([\da-f]{32}\)$/iu
+
+// When pnpm filters out dev dependencies, a resolved optional peer stays
+// in the graph if any importer needs the parent without supplying that peer.
+export function peerProviders(
+  { document, layout }: { document: Node; layout: Layout },
+  resolveFromRoot: boolean,
+): (parent: string, target: string) => boolean {
+  const importers = importersOf(document)
+  const root = importers.get('.')
+  const shared = new Set(resolveFromRoot && root ? rootKeys(layout, [root], DEV) : [])
+  const direct = [...importers.values()].map(
+    (item) => new Set(rootKeys(layout, [item], [...RUNTIME, ...DEV])),
+  )
+  return (parent, target) => {
+    const id = layout.identity(target)
+    if (!PEER_HASH.test(parent) && !parent.includes(`(${id})`) && !parent.includes(`(${target})`)) {
+      return false
+    }
+    if (shared.has(target)) {
+      return true
+    }
+    const others = new Set<string>()
+    let listed = false
+    for (const keys of direct) {
+      if (keys.has(target)) {
+        listed = true
+      } else {
+        for (const key of keys) {
+          others.add(key)
+        }
+      }
+    }
+    return listed && !reachable(layout, [...others]).has(parent)
+  }
+}
+
 function readLayout(content: string): { document: Node; layout: Layout } | null {
   let document: Node
   try {
@@ -270,4 +308,13 @@ function pnpmPackages(content: string): Set<string> {
   return new Set([...graph.keys()].map((key) => identity(key)))
 }
 
-export { mapping, pnpmPackages, pnpmPeers, pnpmScopes, pnpmWorkspaces, readLayout, withoutPeers }
+export {
+  mapping,
+  pnpmPackages,
+  pnpmPeers,
+  pnpmScopes,
+  pnpmWorkspaces,
+  readLayout,
+  unquote,
+  withoutPeers,
+}

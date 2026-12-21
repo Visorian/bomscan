@@ -1,3 +1,4 @@
+import { unquote } from '../../server/pnpm-lock.ts'
 import { array, fields, optional, string } from '../../shared/json.ts'
 
 const DOCUMENT_SEPARATOR = /^---[ \t]*$/mu
@@ -81,7 +82,7 @@ function platforms(value: unknown): string[] {
     return value
       .slice(1, -1)
       .split(',')
-      .map((item) => item.trim())
+      .map((item) => unquote(item.trim()))
   }
   return [value]
 }

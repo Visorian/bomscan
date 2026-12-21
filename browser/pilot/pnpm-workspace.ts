@@ -1,4 +1,4 @@
-import { mapping, resolvedVersion } from '../../server/pnpm-lock.ts'
+import { mapping, peerProviders, resolvedVersion } from '../../server/pnpm-lock.ts'
 import { fields, optional } from '../../shared/json.ts'
 import { WORKSPACE } from './javascript-entries.ts'
 import { lockedPackages, PACKAGE, packageAt, registryPin } from './javascript-npm.ts'
@@ -14,10 +14,12 @@ export interface WorkspaceOption {
 export interface WorkspacePlan {
   options: WorkspaceOption[]
   externalPeers: Map<string, Set<string>>
+  resolveFromRoot: boolean
   locked: Registry
   pnpm: NonNullable<Registry['pnpm']>
 }
 
+const NO_ROOT_PEERS = /^resolvePeersFromWorkspaceRoot:[ \t]*false[ \t]*(?:#.*)?$/mu
 const order = new Intl.Collator('en')
 const runtime = ['dependencies', 'optionalDependencies']
 
@@ -61,7 +63,10 @@ export function workspacePlan(files: ReadonlyMap<string, Uint8Array>): Workspace
     }
   }
   options.sort((a, b) => order.compare(a.name, b.name))
-  return options.length > 1 ? { options, locked, pnpm, externalPeers } : undefined
+  const resolveFromRoot = !NO_ROOT_PEERS.test(
+    new TextDecoder().decode(files.get('pnpm-workspace.yaml')),
+  )
+  return options.length > 1 ? { options, locked, pnpm, externalPeers, resolveFromRoot } : undefined
 }
 
 function archive(locked: Registry, id: string, index: number): ProductionPackage {
@@ -87,7 +92,7 @@ export function workspacePins(plan: WorkspacePlan, path: string): Map<string, Pr
   } = plan
   const importers = mapping(document.get('importers'))
   const packages = mapping(document.get('packages'))
-  const dev = mapping(mapping(importers.get('.')).get('devDependencies'))
+  const provided = peerProviders(plan.pnpm, plan.resolveFromRoot)
   const archives = new Map<string, ProductionPackage>()
   const pending = new Map([[path, { entry: importers.get(path), owner: path }]])
   function enqueue(key: string, optionalPackage: boolean) {
@@ -126,17 +131,15 @@ export function workspacePins(plan: WorkspacePlan, path: string): Map<string, Pr
           pending.set(linked, { entry: importers.get(linked), owner: linked })
           continue
         }
-        // pnpm can satisfy an optional peer with a root dev dependency.
-        // Another production edge to the same snapshot still includes it.
-        const direct = dev.get(name)
+        const key = layout.key(name, version)
         if (
-          direct !== undefined &&
-          resolvedVersion(direct) === version &&
-          mapping(peers.get(name)).get('optional') === 'true'
+          mapping(peers.get(name)).get('optional') === 'true' &&
+          mapping(metadata.get('peerDependencies')).has(name) &&
+          provided(parent, key)
         ) {
           continue
         }
-        enqueue(layout.key(name, version), section === 'optionalDependencies')
+        enqueue(key, section === 'optionalDependencies')
       }
     }
   }
