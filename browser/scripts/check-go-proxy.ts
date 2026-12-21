@@ -6,8 +6,19 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
+import { buildScanner, buildToolchains } from './pilot-wasm.ts'
 
-const pilot = fileURLToPath(new URL('../dist/pilot/', import.meta.url))
+// Worker-only PRs reuse the script bundle and need no guest image or runtime downloads.
+const fromBundle = process.argv.includes('--from-bundle')
+const worker = new URL(
+  fromBundle ? '../.cache/scripts/pilot/run.js' : '../dist/pilot/run.js',
+  import.meta.url,
+)
+const pilot = fileURLToPath(new URL('.', worker))
+if (fromBundle) {
+  buildToolchains(pilot)
+  buildScanner(pilot)
+}
 const sha = 'a'.repeat(40)
 const app = new Map([
   ['go.mod', 'module example.org/app\n\ngo 1.26\n\nrequire example.org/demo v1.0.0\n'],
@@ -78,7 +89,7 @@ globalThis.fetch = async (input, init) => {
 }
 const result = Promise.withResolvers<BuildResult>()
 Object.assign(globalThis, {
-  location: new URL('../dist/pilot/run.js', import.meta.url),
+  location: worker,
   postMessage(message: BuildMessage) {
     if ('error' in message) {
       result.reject(new Error(message.error))
@@ -87,7 +98,7 @@ Object.assign(globalThis, {
     }
   },
 })
-await import(join(pilot, 'run.js'))
+await import(worker.href)
 globalThis.dispatchEvent(
   new MessageEvent('message', {
     data: { repository: 'example/app', directory: '', entry: '', ref: '', scripts: 'auto' },

@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -47,7 +47,8 @@ export function buildToolchains(out: string): void {
     const { root } = primary ? current : toolchain(version)
     mkdirSync(dir, { recursive: true })
     prepareDriver(dir, root)
-    copyFileSync(join(root, 'lib/wasm/wasm_exec.js'), join(dir, 'wasm_exec.js'))
+    // Keep repeated fixture builds writable even when the SDK is read-only.
+    writeFileSync(join(dir, 'wasm_exec.js'), readFileSync(join(root, 'lib/wasm/wasm_exec.js')))
   }
   writeFileSync(
     join(out, 'go-versions.json'),
