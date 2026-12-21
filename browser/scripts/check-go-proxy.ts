@@ -88,10 +88,13 @@ globalThis.fetch = async (input, init) => {
   throw new Error(`Unexpected download: ${url}`)
 }
 const result = Promise.withResolvers<BuildResult>()
+const checkpoints: number[] = []
 Object.assign(globalThis, {
   location: worker,
   postMessage(message: BuildMessage) {
-    if ('error' in message) {
+    if ('log' in message && message.percent !== undefined) {
+      checkpoints.push(message.percent)
+    } else if ('error' in message) {
       result.reject(new Error(message.error))
     } else if ('outputs' in message) {
       result.resolve(message)
@@ -105,6 +108,8 @@ globalThis.dispatchEvent(
   }),
 )
 const [output] = (await result.promise).outputs
+assert.ok(checkpoints.length > 1, 'Expected progress during checkout and scanning')
+assert.ok(checkpoints.every((value, i) => value >= (checkpoints[i - 1] ?? 0) && value < 100))
 assert.equal(output?.artifact.name, 'app.buildinfo.elf')
 assert.ok(output.sbom)
 assert.ok((await output.sbom.text()).includes('pkg:golang/example.org/demo@v1.0.0'))

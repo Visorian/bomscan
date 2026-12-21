@@ -1,6 +1,7 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import { download } from './inputs.ts'
+import type { BuildLog } from './messages.ts'
 
 export interface BuildRequest {
   repository: string
@@ -140,7 +141,7 @@ function resolveLinks(
 /** Resolve one immutable Git tree. Raw blob downloads do not consume the REST request budget. */
 export async function checkout(
   request: BuildRequest,
-  log: (message: string) => void,
+  log: BuildLog,
 ): Promise<{
   files: Map<string, Uint8Array>
   executables: Set<string>
@@ -156,7 +157,7 @@ export async function checkout(
   const prefix = dir && dir !== '.' ? `${pathOf(dir)}/` : ''
   const ref = request.ref || 'HEAD'
   const api = `https://api.github.com/repos/${repo}`
-  log(`Resolving ${repo} at ${ref}`)
+  log(`Resolving ${repo} at ${ref}`, 1)
   const commit = await github(
     `${api}/commits/${encodeURIComponent(pathOf(ref))}?per_page=1`,
     HASH.test(ref),
@@ -167,7 +168,7 @@ export async function checkout(
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
   const list = entries(await github(`${api}/git/trees/${tree}?recursive=1`, true), prefix)
-  log(`Reading ${String(list.length)} files at ${sha}`)
+  log(`Reading ${String(list.length)} files at ${sha}`, 3)
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
   const executables = new Set<string>()
@@ -187,8 +188,11 @@ export async function checkout(
       const target = item.mode === '120000' ? links : files
       target.set(item.path, bytes)
       const done = files.size + links.size
-      if (done % 100 === 0 || done === list.length) {
-        log(`Verified ${String(done)} / ${String(list.length)} files`)
+      if (done % Math.ceil(list.length / 50) === 0 || done === list.length) {
+        log(
+          `Verified ${String(done)} / ${String(list.length)} files`,
+          3 + (21 * done) / list.length,
+        )
       }
     }
   }

@@ -2,6 +2,7 @@ import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
 import { readOrigin } from './go-origin.ts'
 import { runTool } from './go-tool.ts'
+import type { BuildLog } from './messages.ts'
 import { extractGzipTar } from './tar-manifests.ts'
 import { mainPackage } from './target.ts'
 
@@ -28,10 +29,10 @@ async function sdk(files: Map<string, Uint8Array>, directory: string) {
 export async function goList(
   files: Map<string, Uint8Array>,
   directory: string,
-  log: (message: string) => void,
+  log: BuildLog,
   selection: string[] | { requireSingle: boolean; select: (entry: string) => Promise<string[]> },
 ): Promise<{ output: string; downloaded: boolean }> {
-  log('Loading Go and the standard library')
+  log('Loading Go and the standard library', 35)
   const [module] = await Promise.all([
     WebAssembly.compileStreaming(fetch(`${directory}go.wasm`)),
     sdk(files, directory),
@@ -85,7 +86,7 @@ export async function goList(
     if (Array.isArray(selection)) {
       query = selection
     } else {
-      log('Finding Go commands for Linux amd64')
+      log('Finding Go commands for Linux amd64', 39)
       const list = [
         'go',
         'list',
@@ -109,7 +110,7 @@ export async function goList(
       trace = ''
       listing = ''
     }
-    log('Resolving the Go dependency graph for Linux amd64')
+    log('Resolving the Go dependency graph for Linux amd64', 42)
     const status = await runTool(module, ['go', ...query], env)
     if (status !== 0) {
       throw new Error((trace + decoder.decode()).trim() || 'Could not resolve Go dependencies.')

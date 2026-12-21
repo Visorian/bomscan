@@ -17,4 +17,12 @@ export interface BuildResult {
   sha: string
 }
 
-export type BuildMessage = { log: string } | { approval: string } | { error: string } | BuildResult
+/** Milestones reflect completed work. Reserve the last 15% for SBOM import,
+ * OSV lookups and saving. A plain log message leaves the bar where it is. */
+export type BuildLog = (message: string, percent?: number) => void
+
+export type BuildMessage =
+  | { log: string; percent?: number }
+  | { approval: string }
+  | { error: string }
+  | BuildResult

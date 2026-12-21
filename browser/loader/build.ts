@@ -1,5 +1,5 @@
 import { gitlabCache } from '../pilot/inputs.ts'
-import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
+import type { BuildLog, BuildMessage, BuildResult } from '../pilot/messages.ts'
 import type { BuildRequest } from '../pilot/repository.ts'
 
 const goFetchFailure = /\bGet "(https:\/\/[^"\s]+)": net\/http: fetch\(\) failed/gu
@@ -47,7 +47,7 @@ async function discardCache(name: string): Promise<void> {
 export async function buildProject(
   request: BuildRequest,
   signal: AbortSignal,
-  log: (text: string) => void,
+  log: BuildLog,
   approve: (url: string, respond: (allow: boolean) => void) => void,
 ): Promise<BuildResult> {
   signal.throwIfAborted()
@@ -87,7 +87,7 @@ export async function buildProject(
             worker.postMessage(allow ? data.approval : null, [])
           })
         } else if ('log' in data) {
-          log(data.log)
+          log(data.log, data.percent)
         } else if ('error' in data) {
           reject(new Error(data.error))
         } else {

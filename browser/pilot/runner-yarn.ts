@@ -4,6 +4,7 @@ import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { registryPin, resolvePackage } from './javascript-npm.ts'
 import type { PackagePin } from './javascript-npm.ts'
+import type { BuildLog } from './messages.ts'
 import { archives, setup } from './project-script.ts'
 import { guestRegistry } from './runner-registry.ts'
 import {
@@ -114,7 +115,7 @@ async function fetchRegistryMetadata(
 export function yarnManifestHandler(
   pins: ReadonlyMap<string, PackagePin>,
   names: ReadonlyMap<string, string>,
-  log: (message: string) => void,
+  log: BuildLog,
   fetchMetadata = fetchRegistryMetadata,
   fetchArchive = download,
 ): (request: Request) => Promise<Response> {
@@ -211,7 +212,7 @@ export async function hydrateInstalledYarnManifests(
   installed: readonly InstalledYarnPackage[],
   byPackage: ReadonlyMap<string, PackagePin>,
   rootManifest: { path: string; bytes: Uint8Array } | undefined,
-  log: (message: string) => void,
+  log: BuildLog,
   fetchArchive = download,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const groups = new Map<
@@ -234,7 +235,7 @@ export async function hydrateInstalledYarnManifests(
     }
   }
 
-  log(`Verifying ${String(groups.size)} installed production Yarn packages`)
+  log(`Verifying ${String(groups.size)} installed production Yarn packages`, 48)
   const outputs = new Map<string, Uint8Array>()
   let totalBytes = 0
   let verified = 0
@@ -275,7 +276,10 @@ export async function hydrateInstalledYarnManifests(
       }
       verified++
       if (verified % 50 === 0 || verified === groups.size) {
-        log(`Verified ${String(verified)} / ${String(groups.size)} production Yarn packages`)
+        log(
+          `Verified ${String(verified)} / ${String(groups.size)} production Yarn packages`,
+          48 + (16 * verified) / groups.size,
+        )
       }
     }
   }
@@ -290,7 +294,7 @@ export async function hydrateInstalledYarnManifests(
   if (entries.length === 0) {
     throw new Error('Yarn runner produced no package manifests.')
   }
-  log(`Scanning ${String(entries.length)} verified Yarn runner manifests`)
+  log(`Scanning ${String(entries.length)} verified Yarn runner manifests`, 67)
   return packTar(entries)
 }
 
@@ -299,7 +303,7 @@ export async function runnerYarn(
   files: ReadonlyMap<string, Uint8Array>,
   nodeVersion: string,
   yarnVersion: string,
-  log: (message: string) => void,
+  log: BuildLog,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (!WORKDIR.test(plan.workdir)) {
     throw new Error('Unsupported Yarn runner working directory.')
@@ -315,7 +319,7 @@ export async function runnerYarn(
     registryPin,
     true,
   )
-  log(`Resolving locked production Yarn dependencies with yarn ${yarnVersion} for Linux x64`)
+  log(`Resolving locked production Yarn dependencies with yarn ${yarnVersion} for Linux x64`, 36)
   const yarnPin = await resolvePackage(new Map(), 'yarn', yarnVersion)
   if (yarnPin.version !== yarnVersion) {
     throw new Error('Unexpected Yarn release.')

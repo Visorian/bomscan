@@ -4,6 +4,7 @@ import { array, fields, string } from '../../shared/json.ts'
 import { findingKey, findingsOf } from '../../shared/osv-findings.ts'
 import type { Finding } from '../../shared/osv-findings.ts'
 import type { Remediation, RemediationState } from '../../shared/remediation-model.ts'
+import type { BuildLog } from '../pilot/messages.ts'
 import type { Match, ScanRequest } from './scan.ts'
 
 const CONCURRENCY = 8
@@ -149,7 +150,7 @@ export async function directFindings(
   repository: string,
   matches: readonly Match[],
   signal: AbortSignal,
-  progress: (message: string) => void,
+  progress: BuildLog,
   request: ScanRequest = fetch,
 ): Promise<FeedFinding[]> {
   signal.throwIfAborted()
@@ -167,7 +168,10 @@ export async function directFindings(
         records.set(id, detail)
       }
       completed += 1
-      progress(`Reading OSV advisories (${completed} of ${ids.size})`)
+      progress(
+        `Reading OSV advisories (${completed} of ${ids.size})`,
+        94 + (4 * completed) / ids.size,
+      )
     }
   }
   await Promise.all(Array.from({ length: Math.min(ids.size, CONCURRENCY) }, worker))

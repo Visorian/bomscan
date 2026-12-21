@@ -33,8 +33,16 @@ async function approve(url: string): Promise<boolean> {
   })
 }
 
-function log(message: string): void {
-  postMessage({ log: message })
+// Each worker handles one scan. Discovery can download modules before the
+// main dependency walk, and parallel work can finish out of order.
+let progress = 0
+function log(message: string, percent?: number): void {
+  if (percent !== undefined && percent > progress) {
+    progress = percent
+    postMessage({ log: message, percent })
+  } else {
+    postMessage({ log: message })
+  }
 }
 
 /** Only the build worker sees the Go bridge. Each call releases its Wasm heap on exit. */
@@ -97,7 +105,7 @@ async function goBuild(
       `Go ${requested ?? ''} is unavailable. The standard library may differ from the project build.`,
     )
   }
-  log(`Using Go ${sdk.version} for Linux amd64`)
+  log(`Using Go ${sdk.version} for Linux amd64`, 33)
   const makefile = sources.get('Makefile')
   const encode = new TextEncoder()
   const decoder = new TextDecoder()
@@ -167,12 +175,13 @@ async function goBuild(
       : {}),
   })
   const data = await helper(module, 'go-elf', encode.encode(listing), metadata)
-  log('Generated scan-only Go build information. No runnable executable was compiled.')
+  log('Generated scan-only Go build information. No runnable executable was compiled.', 64)
   return data
 }
 
 async function run(request: BuildRequest): Promise<void> {
   const { files, executables, name, sha, time } = await checkout(request, log)
+  log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
   const module = await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
   const dockerfile = files.get('Dockerfile')
@@ -181,7 +190,7 @@ async function run(request: BuildRequest): Promise<void> {
   let moduleOutput = false
   let recipeFiles: Record<string, string> | undefined
   if (dockerfile) {
-    log(`Dockerfile · sha256:${await sha256(dockerfile.slice())}`)
+    log(`Dockerfile · sha256:${await sha256(dockerfile.slice())}`, 27)
     try {
       recipe = await helper(module, 'recipe', dockerfile)
       const hints = fields(parse(new TextDecoder().decode(recipe)))
@@ -197,7 +206,7 @@ async function run(request: BuildRequest): Promise<void> {
   }
   let target = targetFor(files, request.entry, recipe)
   if (target.images.length > 0) {
-    log(`Dockerfile bases: ${target.images.join(', ')}`)
+    log(`Dockerfile bases: ${target.images.join(', ')}`, 28)
   }
   // Local prebuilds see the checkout before Docker applies its ignore rules.
   // A builder that copies the checkout sees any excluded tracked files as deletions.
@@ -232,7 +241,7 @@ async function run(request: BuildRequest): Promise<void> {
       }
     }
     if (modified) {
-      log(`Excluded ${String(omitted.length)} paths using Docker ignore rules`)
+      log(`Excluded ${String(omitted.length)} paths using Docker ignore rules`, 29)
     }
     if ((driver || moduleOutput) && dockerfile) {
       const mod = files.get('go.mod')
@@ -269,18 +278,22 @@ async function run(request: BuildRequest): Promise<void> {
       !omitted.includes('.git') &&
       !omitted.includes('.git/HEAD')
   }
+  log(`Selected ${target.language} scan`, 30)
   const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
   const runner = target.runner
   if (target.staticBase !== undefined && request.scripts === 'auto') {
-    log('Reading the final Nginx package inventory. Skipping the static frontend build.')
+    log('Reading the final Nginx package inventory. Skipping the static frontend build.', 35)
     const { alpineInventory } = await import('./nginx.ts')
     const base = await alpineInventory(target.staticBase, name, log)
     postMessage({ outputs: [base], sha })
     return
   }
   if (target.staticAlpine && request.scripts === 'auto') {
-    log('Reconstructing the final Alpine package inventory. Skipping the static frontend build.')
+    log(
+      'Reconstructing the final Alpine package inventory. Skipping the static frontend build.',
+      35,
+    )
     const { staticAlpineFiles } = await import('./static-alpine.ts')
     const result = await staticAlpineFiles(target.staticAlpine, log)
     const scan = await inventory(result.bytes, `${name}.rootfs.tar`, result.scope, 'runtime')
@@ -290,7 +303,7 @@ async function run(request: BuildRequest): Promise<void> {
   // An independent install in the final stage is better evidence for the
   // deployed dependencies than the development lockfile or route bundles.
   if (runner && request.scripts !== 'skip' && request.scripts !== 'run') {
-    log('Scanning the Dockerfile runner dependencies. Skipping the full application build.')
+    log('Scanning the Dockerfile runner dependencies. Skipping the full application build.', 32)
     const { runnerFiles } = await import('./runner.js')
     const result = await runnerFiles(runner, files, log)
     const scan = await inventory(
@@ -306,7 +319,10 @@ async function run(request: BuildRequest): Promise<void> {
   }
   const runnerYarn = target.runnerYarn
   if (runnerYarn && request.scripts !== 'skip' && request.scripts !== 'run') {
-    log('Scanning the Dockerfile Yarn runner dependencies. Skipping the full application build.')
+    log(
+      'Scanning the Dockerfile Yarn runner dependencies. Skipping the full application build.',
+      32,
+    )
     const { runnerYarnFiles } = await import('./runner.js')
     const result = await runnerYarnFiles(runnerYarn, files, log)
     const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
@@ -418,7 +434,7 @@ async function run(request: BuildRequest): Promise<void> {
     artifact = bytes,
     copied?: string[],
   ) {
-    log(`Scanning ${path} with Bomscan`)
+    log(`Scanning ${path} with Bomscan`, operation === 'executable' && target.runtime ? 66 : 81)
     const input = operation === 'runtime' ? JSON.stringify({ ...target.runtime, copied }) : path
     const json = await helper(module, operation, bytes, input)
     return {
@@ -469,7 +485,7 @@ async function run(request: BuildRequest): Promise<void> {
   if (target.runtime) {
     const plan = target.runtime
     try {
-      log(`Assembling ${plan.base} with Go build information at ${plan.binary}`)
+      log(`Assembling ${plan.base} with Go build information at ${plan.binary}`, 68)
       const downloads =
         plan.downloads && plan.downloads.length > 0
           ? await downloadRuntimeFiles(plan.downloads, approve, log)

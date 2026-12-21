@@ -1,9 +1,9 @@
 import { download, sha256 } from './inputs.ts'
 import { resolvePackage } from './javascript-npm.ts'
+import type { BuildLog } from './messages.ts'
 import { nodeAlpineDockerfile } from './official.ts'
 import { assembleAlpine } from './runtime.ts'
 
-type Log = (message: string) => void
 const alpine = /^FROM (alpine:\d+\.\d+)$/mu
 const nodeVersion = /^ENV NODE_VERSION=(\d+\.\d+\.\d+)$/mu
 const yarnVersion = /^ENV YARN_VERSION=(\d+\.\d+\.\d+)$/mu
@@ -46,7 +46,7 @@ const anonymous = { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-
 
 // The official distribution server omits CORS. Take the expected digest
 // from Node's own release announcement, independently of the archive mirror.
-async function nodeRelease(version: string, log: Log) {
+async function nodeRelease(version: string, log: BuildLog) {
   const prefix = `node-v${version}-linux-x64-musl`
   const file = `${prefix}.tar.xz`
   const source = `https://raw.githubusercontent.com/nodejs/nodejs.org/main/apps/site/pages/en/blog/release/v${version}.md`
@@ -57,7 +57,7 @@ async function nodeRelease(version: string, log: Log) {
     throw new Error(`Missing official Node.js SHA-256 for ${file}.`)
   }
   const url = `https://cdn.npmmirror.com/binaries/node/v${version}/${file}`
-  log(`Reading ${url}`)
+  log(`Reading ${url}`, 69)
   const response = await fetch(url, { ...anonymous, cache: 'force-cache' })
   const size = Number(response.headers.get('content-length'))
   if (!response.ok || !(size > 0 && size <= 64 * 1024 ** 2)) {
@@ -67,7 +67,7 @@ async function nodeRelease(version: string, log: Log) {
   if (bytes.length !== size || (await sha256(bytes)) !== hash) {
     throw new Error(`Node.js integrity check failed for ${file}.`)
   }
-  log(`Verified ${file} · sha256:${hash}`)
+  log(`Verified ${file} · sha256:${hash}`, 70)
   return { prefix, bytes }
 }
 
@@ -95,7 +95,7 @@ fi
 export async function runnerAlpine(
   base: string,
   packages: string[],
-  log: Log,
+  log: BuildLog,
   removeNpm = false,
   upgrade = false,
   recipe?: { file: string; ref: string },
@@ -105,7 +105,7 @@ export async function runnerAlpine(
   }
   const { file, ref } = recipe ?? (await nodeAlpineDockerfile(base))
   const plan = nodeAlpineInputs(file)
-  log(`Reading ${base} at docker-node ${ref} · ${plan.base}`)
+  log(`Reading ${base} at docker-node ${ref} · ${plan.base}`, 68)
   const [node, yarn] = await Promise.all([
     nodeRelease(plan.version, log),
     plan.yarn === undefined ? undefined : yarnRelease(plan.yarn),
@@ -119,7 +119,7 @@ export async function runnerAlpine(
       if (yarn) {
         inputs.writeFile('yarn', yarn)
       }
-      log('Unpacking the verified Node.js runtime in the offline guest')
+      log('Unpacking the verified Node.js runtime in the offline guest', 79)
       const result = await vm.exec('sh', [
         '-ec',
         install,

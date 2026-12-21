@@ -5,6 +5,7 @@ import { fields, optional, parse } from '../../shared/json.ts'
 import { buildFiles, preload } from './build-files.ts'
 import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
+import type { BuildLog } from './messages.ts'
 import { stageFonts } from './next-fonts.ts'
 import { npmInstall } from './npm-install.ts'
 import { unwrapPnpmLock } from './pnpm-lock.ts'
@@ -17,7 +18,6 @@ const bun = {
     '+Sm6y+lSiSFBOtXmnekp5Q6n1tUKlyv71FCPWBc61Cgb14T5eBs8SN/nh4MUCOKzONkI3O+as3MGUgikS4aCBQ==',
 }
 type Files = ReadonlyMap<string, Uint8Array>
-type Log = (message: string) => void
 const project = '/tmp/project'
 const MiB = 1024 ** 2
 const archiveMiB = 512
@@ -37,10 +37,14 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
   )
 }
 
-export async function archives(files: Files, log: Log, signal?: AbortSignal): Promise<MemoryFs> {
+export async function archives(
+  files: Files,
+  log: BuildLog,
+  signal?: AbortSignal,
+): Promise<MemoryFs> {
   const install = files.has('package-lock.json') ? npmInstall(files) : []
   if (install.length > 0) {
-    log(`Reading ${String(install.length)} locked packages for the build guest`)
+    log(`Reading ${String(install.length)} locked packages for the build guest`, 33)
   }
   const inputs = new MemoryFs()
   const queue = install.entries()
@@ -57,7 +61,10 @@ export async function archives(files: Files, log: Log, signal?: AbortSignal): Pr
       inputs.writeFile(String(index), bytes)
       count++
       if (count % 25 === 0 || count === install.length) {
-        log(`Verified ${String(count)} / ${String(install.length)} packages`)
+        log(
+          `Verified ${String(count)} / ${String(install.length)} packages`,
+          33 + (12 * count) / install.length,
+        )
       }
     }
   }
@@ -286,7 +293,7 @@ export async function installBundlePackages(
   vm: KernelHandle,
   source: MemoryFs,
   root: string,
-  log: Log,
+  log: BuildLog,
 ): Promise<void> {
   const { pnpmInstall } = await import('./pnpm-install.js')
   await pnpmInstall(await readPnpmLock(vm, root), source, log, root)
@@ -297,9 +304,9 @@ async function preparePnpm(
   inputs: MemoryFs,
   source: MemoryFs,
   version: string,
-  log: Log,
+  log: BuildLog,
 ) {
-  log(`Preparing pnpm ${version} for this project`)
+  log(`Preparing pnpm ${version} for this project`, 36)
   const lock = await readPnpmLock(vm, project)
   // The separate module keeps pnpm graph handling out of every other build.
   const { pnpmInstall } = await import('./pnpm-install.js')
@@ -354,7 +361,7 @@ export async function projectBuild(
   executables: ReadonlySet<string>,
   go: boolean,
   settings: ScriptSettings,
-  log: Log,
+  log: BuildLog,
   approve: (url: string) => Promise<boolean>,
 ): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
   const script = settings.script ?? 'build'
@@ -376,7 +383,7 @@ export async function projectBuild(
     mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
   })
   try {
-    log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`)
+    log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`, 46)
     const installed = await vm.exec('sh', ['-ec', setup])
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
@@ -384,7 +391,7 @@ export async function projectBuild(
     if (pnpm !== undefined) {
       await preparePnpm(vm, inputs, source, pnpm, log)
     }
-    log(`Running package.json ${script} in the offline guest`)
+    log(`Running package.json ${script} in the offline guest`, 60)
     const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
     const args = pnpm === undefined ? ['run', '--bun', script] : ['run', script]
     const child = await vm.spawn(manager, args, {

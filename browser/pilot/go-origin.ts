@@ -1,5 +1,6 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { buildCache, download, inputKey } from './inputs.ts'
+import type { BuildLog } from './messages.ts'
 
 const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
@@ -218,7 +219,7 @@ export async function readOrigin(
   url: string,
   hash: string,
   subdir: string,
-  log: (message: string) => void,
+  log: BuildLog,
 ): Promise<OriginFile[]> {
   const origin = ORIGIN.exec(url)?.groups
   const repo = origin?.['repo']?.replace(SUFFIX, '')
@@ -286,7 +287,10 @@ export async function readOrigin(
         await pending
         completed += batch.length
         if (completed % 100 < batch.length || completed === filesByBlob.length) {
-          log(`${repo} · ${String(completed)} / ${String(filesByBlob.length)} blobs`)
+          log(
+            `${repo} · ${String(completed)} / ${String(filesByBlob.length)} blobs`,
+            43 + (16 * completed) / filesByBlob.length,
+          )
         }
       }
       const data = (await pending)[index]
