@@ -6,6 +6,14 @@ import { pythonPackages } from '../pilot/python.ts'
 const registry = 'https://pypi.org/simple'
 const source = { registry }
 const privateURL = 'https://user:secret@example.invalid/simple'
+const tooMany = /10,000 packages/u
+
+test('bounds requirements by distinct package versions during extraction', () => {
+  const repeated = 'My_App==1\nmy-app==1\n'.repeat(10001)
+  assert.equal(pythonPackages('requirements.txt', repeated).packages.length, 1)
+  const many = Array.from({ length: 10001 }, (_, i) => `pkg==${String(i)}`).join('\n')
+  assert.throws(() => pythonPackages('requirements.txt', many), tooMany)
+})
 
 test('uv follows the selected runtime fork through cycles and flags missing or private dependencies', () => {
   const result = pythonPackages(

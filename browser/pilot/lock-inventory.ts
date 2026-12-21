@@ -8,6 +8,12 @@ export interface PackageSet {
   coverage: string
 }
 
+export function checkPackageCount(count: number): void {
+  if (count > 10000) {
+    throw new Error('Dependency inventory exceeds 10,000 packages. Choose a smaller project.')
+  }
+}
+
 /** A lockfile describes a dependency set. It cannot prove what a built image ships. */
 export function dependencyInventory(
   input: DependencyInput,
@@ -22,9 +28,7 @@ export function dependencyInventory(
   for (const pkg of packages) {
     const purl = `pkg:${ecosystem}/${encodeURIComponent(pkg.name)}@${encodeURIComponent(pkg.version)}`
     if (!declarations.has(purl)) {
-      if (declarations.size >= 10000) {
-        throw new Error('Dependency inventory exceeds 10,000 packages. Choose a smaller project.')
-      }
+      checkPackageCount(declarations.size + 1)
       declarations.set(purl, [{ kind: 'lockfile', path: input, scope: null }])
       components.push({ type: 'library', ...pkg, purl })
     }

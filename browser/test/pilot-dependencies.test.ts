@@ -27,6 +27,7 @@ test('only exact public dependencies reach OSV and the SBOM retains coverage at 
         outputs: [output],
         sha,
       })
+      assert.equal(repository.imageError, output === rust ? null : output.scope)
       assert.equal(repository.lockfiles.complete, output === rust)
       assert.equal(repository.imageState, 'none')
       assert.equal(packages.length, 1)

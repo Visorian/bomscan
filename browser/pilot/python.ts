@@ -1,5 +1,6 @@
 import { array, fields, optional, string } from '../../shared/json.ts'
 import type { DependencyInput } from './dependency-input.ts'
+import { checkPackageCount } from './lock-inventory.ts'
 import type { PackageSet } from './lock-inventory.ts'
 
 type Entry = ReadonlyMap<string, unknown>
@@ -11,6 +12,7 @@ const VERSION =
   /^v?(?:\d+!)?\d+(?:\.\d+)*(?:[-_.]?(?:a|alpha|b|beta|c|rc|pre|preview)[-_.]?\d*)?(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$/iu
 const REQUIREMENT = /^([\w.-]+)(?:\[[\w., -]+\])?\s*==\s*(\S+)$/u
 const CONTINUATION = /\\\r?\n/gu
+const LINES = /[^\r\n]+/gu
 const COMMENT = /\s#.*$/u
 const HASH = /\s--hash[= ]sha(?:256|384|512):[\da-fA-F]+(?=\s|$)/gu
 const PUBLIC_INDEX = /^(?:--index-url[= ]|-i ?)https:\/\/pypi\.org\/simple\/?$/u
@@ -22,9 +24,23 @@ function packageName(value: unknown): string {
     : ''
 }
 
-function add(result: PackageSet, name: unknown, version: unknown, publicIndex: boolean): void {
+function add(
+  result: PackageSet,
+  name: unknown,
+  version: unknown,
+  publicIndex: boolean,
+  pins?: Set<string>,
+): void {
   const normalized = packageName(name)
   if (publicIndex && normalized && typeof version === 'string' && VERSION.test(version)) {
+    if (pins) {
+      const key = `${normalized}@${version}`
+      if (pins.has(key)) {
+        return
+      }
+      pins.add(key)
+    }
+    checkPackageCount(result.packages.length + 1)
     result.packages.push({ name: normalized, version })
   } else {
     result.skipped += 1
@@ -37,7 +53,8 @@ function pypi(url: unknown): boolean {
 
 function requirements(result: PackageSet, text: string): void {
   result.coverage = 'Only listed == pins. Unlisted dependencies are not resolved.'
-  for (const raw of text.replaceAll(CONTINUATION, '').split('\n')) {
+  const pins = new Set<string>()
+  for (const [raw] of text.replaceAll(CONTINUATION, '').matchAll(LINES)) {
     const line = raw.trim().replace(COMMENT, '').trimEnd()
     if (!line || line.startsWith('#') || PUBLIC_INDEX.test(line)) {
       continue
@@ -49,7 +66,7 @@ function requirements(result: PackageSet, text: string): void {
     const pin = REQUIREMENT.exec(
       (marker === -1 ? line : line.slice(0, marker)).replaceAll(HASH, '').trimEnd(),
     )
-    add(result, pin?.[1], pin?.[2], true)
+    add(result, pin?.[1], pin?.[2], true, pins)
   }
 }
 

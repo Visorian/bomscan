@@ -126,6 +126,10 @@ async function buildTarget(
   const missing = outputs
     .filter((output) => !output.sbom)
     .map(({ artifact, scope }) => `${artifact.name}: ${scope}`)
+  // The download panel is temporary. Keep gaps visible after reopening a saved scan.
+  if (declared && outputs.length === 1 && (declared.skipped ?? 0) > 0) {
+    missing.push(declared.scope)
+  }
   missing.push(...warnings)
   const images = await Promise.all(
     outputs
