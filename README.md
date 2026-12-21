@@ -52,7 +52,7 @@ bomscan-engine build --file Dockerfile --output out/build .
 
 Open [visorian.github.io/bomscan](https://visorian.github.io/bomscan/) and choose **Open in browser**. The default **Direct** mode scans public GitHub lockfiles, CycloneDX and SPDX JSON files, and local image `.tar` archives.
 
-To scan a public Go, JavaScript, TypeScript, Python or Rust project, choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, enter a GitHub URL and choose **Build and scan**. Python and Rust scans read [pinned dependencies](docs/browser.md#python-and-rust) without compiling the project. Check [what the build covers](docs/browser.md#browser-build-coverage) for your project. For registry pulls or Dockerfile commands that need network access, choose **Tailscale** and connect to an exit node.
+To scan a public Go, JavaScript, TypeScript, Python or Rust project, choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, enter a GitHub URL and choose **Build and scan**. For [Python and Rust](docs/browser.md#python-and-rust), the browser reads dependency files without compiling the project. To check the crates in a specific Linux build, choose **Scan a local Rust binary**. Check [what the build covers](docs/browser.md#browser-build-coverage) for your project. For registry pulls or Dockerfile commands that need network access, choose **Tailscale** and connect to an exit node.
 
 ### Local server (prebuilt archive)
 

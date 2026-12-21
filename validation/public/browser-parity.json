@@ -1,0 +1,485 @@
+{
+  "date": "2026-12-21",
+  "cliRevision": "a7efd3567d3a24a48d53600a5a1557e2d00eef66",
+  "platform": "linux/amd64",
+  "reference": "I used bomscan-engine build with FROM scratch. I copied the full Python dependency installations to /usr/lib/python/site-packages and application package sources to /app, or a prebuilt Nix executable to /usr/bin. I ran no project code. These fixtures have no base distribution.",
+  "python": "I exported uv locks with uv 0.13.10 export --frozen --offline --no-dev --no-default-groups --no-emit-project and installed the resulting requirements with hashes and wheels only. I installed SearXNG from its requirements.txt with normal dependency resolution. The applications were copied as source, not installed as distributions.",
+  "rust": "I supplied the same Linux ELF file to the CLI and the local Rust scanner, then checked Cargo.lock from the corresponding upstream tag separately. The binary digest identifies the actual build, including any downstream changes.",
+  "browser": "I ran the bundled worker in mobile Chrome and Linux WebKit with an iPhone profile. I replayed GitHub responses from pinned repository files and used live PyPI metadata for SearXNG. Both browsers agreed.",
+  "comparison": "I compared every components[] entry including duplicates, in both directions. I normalized only Python package names per PyPA. I compared versions literally. Spelling differences count Python entries with different capitalization or separators. The common SHA-256 covers sorted UTF-8 name@version lines including a final LF. Before refers to the published worker at the CLI revision. Missing and extra are relative to the CLI.",
+  "cases": [
+    {
+      "repository": "fastapi/fastapi",
+      "commit": "a667b69cae38ac7bfb8cf63c6d1ab4fa06967afe",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 10,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 2,
+      "commonSha256": "92de3dab67e5d2bd5827589f74cba6ccdda250684222c8e4477cda3242d5527e"
+    },
+    {
+      "repository": "pallets/flask",
+      "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": ["colorama@0.4.6"]
+      },
+      "packages": 6,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 3,
+      "commonSha256": "7a22cc0735f725e915fcc0b00962a598232215c6464518dc43ac8501daa68d96"
+    },
+    {
+      "repository": "pallets/jinja",
+      "commit": "b09c8735acaa4c2672efd24a254c417c161c0ded",
+      "input": "uv.lock",
+      "cpython": "3.13.12",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 1,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "5ade6fdf448b2975e3c5a9cb7e593d179e7fc1fdcedb9da3640f8d91167971b2"
+    },
+    {
+      "repository": "litestar-org/litestar",
+      "commit": "2a81527716e45d1de21e32a1d9653ba1337457e5",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 6,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "e6b8d57af14d0c0769410efb294cbf39e28b8ef04c1292a9d01b5dafcd4a8e9f"
+    },
+    {
+      "repository": "pytest-dev/pytest",
+      "commit": "1ea3d2a3d4b1d1f58907e2764291d3149d44c242",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": [
+          "colorama@0.4.6",
+          "exceptiongroup@1.3.1",
+          "tomli@2.3.0",
+          "typing-extensions@4.15.0"
+        ]
+      },
+      "packages": 4,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "d8a519b8fb9180a0a1159337bfad5299a2dfe3f9dfb8761363409492e2fb43dd"
+    },
+    {
+      "repository": "pallets/quart",
+      "commit": "29d339c87f9efd1ba5268666e2404530fe078911",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": ["colorama@0.4.6"]
+      },
+      "packages": 15,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 5,
+      "commonSha256": "692162e0063fff0db206a295426a334e4f57530eaeda502505b6dc16868a27a8"
+    },
+    {
+      "repository": "Textualize/rich",
+      "commit": "7d1483398facc2a90e7dd247cf5a355980fb2d97",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 3,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "eb80b66d492fd1dcf6a2ff5f60ca6ea477f494626522fe2913c9d0c41c897419"
+    },
+    {
+      "repository": "searxng/searxng",
+      "commit": "7338ddb4683a620c534c4803b7c29dc091949131",
+      "input": "requirements.txt",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [
+          "annotated-doc@0.0.7",
+          "annotated-types@0.8.0",
+          "blinker@1.9.0",
+          "cffi@2.1.1",
+          "click@8.5.1",
+          "itsdangerous@2.2.0",
+          "markupsafe@3.0.4",
+          "mdurl@0.1.2",
+          "pycparser@3.12",
+          "pydantic-core@2.50.5",
+          "pydantic@2.14.4",
+          "pytz@2026.6",
+          "rich@15.0.0",
+          "shellingham@1.5.4",
+          "six@1.17.0",
+          "typing-inspection@0.4.5",
+          "tzdata@2026.6",
+          "werkzeug@3.1.9"
+        ],
+        "extra": []
+      },
+      "indirectVersions": [
+        "annotated-doc@0.0.7",
+        "annotated-types@0.8.0",
+        "blinker@1.9.0",
+        "cffi@2.1.1",
+        "click@8.5.1",
+        "itsdangerous@2.2.0",
+        "markupsafe@3.0.4",
+        "mdurl@0.1.2",
+        "pycparser@3.12",
+        "pydantic-core@2.50.5",
+        "pydantic@2.14.4",
+        "pytz@2026.6",
+        "rich@15.0.0",
+        "shellingham@1.5.4",
+        "six@1.17.0",
+        "typing-inspection@0.4.5",
+        "tzdata@2026.6",
+        "werkzeug@3.1.9"
+      ],
+      "packages": 35,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 9,
+      "commonSha256": "4057dff3245d175548aa36cddfcd5222f3381e84086b577c164e9840b0bb6f36"
+    },
+    {
+      "repository": "fastapi/sqlmodel",
+      "commit": "6fdfe76eaa1b10e796f6f02dd9ed66bf53da6826",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 6,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 3,
+      "commonSha256": "f50caae2994e91dc8afb2043cbacfab02c7cf3c31fcadeac1d445e401e679d37"
+    },
+    {
+      "repository": "Kludex/starlette",
+      "commit": "a82d6354056b4a4e6454d95868677077b7fbb60d",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 3,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "30542996c5b76ebc2973202e5fde0fa59163df69dc76e4f0d26f194cfa31bd8c"
+    },
+    {
+      "repository": "fastapi/typer",
+      "commit": "22c3b597b15ea3d154108adaff709ac3de299fcb",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": ["colorama@0.4.6"]
+      },
+      "packages": 11,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 3,
+      "commonSha256": "875b0092ad8874a10147b3137117e7e2f2c27eb7480c5902d43f3d104c99c21c"
+    },
+    {
+      "repository": "Kludex/uvicorn",
+      "commit": "2a9369d442e16d565f51f70d3520dfd7cfcbc87b",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 2,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "eab56d6b3a11724d93889291f0c14ef02975afc4f566724c8939f7fb524f08a0"
+    },
+    {
+      "repository": "pallets/werkzeug",
+      "commit": "0f43c6ebd426039e4b99ec22535c2c8a2ec2f69f",
+      "input": "uv.lock",
+      "cpython": "3.14.10",
+      "before": {
+        "missing": [],
+        "extra": []
+      },
+      "packages": 1,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 1,
+      "commonSha256": "f621449eb3012e2d95275af5568e7eb65a76c5df80879c5239f142d0af88d05b"
+    },
+    {
+      "repository": "atuinsh/atuin",
+      "commit": "c5604ebfc65f122de773fa708156844e8a44270b",
+      "input": "local ELF .dep-v0",
+      "tag": "v18.26.0",
+      "binary": "atuin",
+      "binarySha256": "bbef14904d6f465049cc1e2b6e036ca16e4d5db5d56cb784ee21f7ba1f49b705",
+      "cargoLock": {
+        "packages": 732,
+        "missing": 20,
+        "extra": 145
+      },
+      "packages": 607,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "6e04805aef835ee362e58025e6f73879fea0c88c6bbb742e735fc59c025d52f4"
+    },
+    {
+      "repository": "biomejs/biome",
+      "commit": "8b032240882efdb1f9c3d3c77392c11877b4d6bb",
+      "input": "local ELF .dep-v0",
+      "tag": "@biomejs/biome@2.6.8",
+      "binary": "biome",
+      "binarySha256": "53923c043669bee3e55df7140241c45b0aa8cb2d78e6bc2c592d941a2d09ce3d",
+      "cargoLock": {
+        "packages": 516,
+        "missing": 111,
+        "extra": 122
+      },
+      "packages": 505,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "f24d6092ec5ef6c9fd08cbc29a609691295eb639018fe1b430114a703952f442"
+    },
+    {
+      "repository": "Canop/dysk",
+      "commit": "990df3edc2a1312d2f943064f605025a45691c55",
+      "input": "local ELF .dep-v0",
+      "tag": "v3.8.2",
+      "binary": "dysk",
+      "binarySha256": "e42759a7a9885f9ba241b9d69857e68d920d256cb9290f8ada96d0f55e2d6766",
+      "cargoLock": {
+        "packages": 116,
+        "missing": 14,
+        "extra": 34
+      },
+      "packages": 96,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "6478924fc63f3caa5b54b648793bfa0532c11842e163650c77441d86edffe182"
+    },
+    {
+      "repository": "sharkdp/fd",
+      "commit": "b2a287b3993768e0ec52f0852916917f23fb2a38",
+      "input": "local ELF .dep-v0",
+      "tag": "v10.5.2",
+      "binary": "fd",
+      "binarySha256": "f35f112defb2d03c683fb29a3043780ca09d2522973c4ec3f693cf4056af340f",
+      "cargoLock": {
+        "packages": 85,
+        "missing": 1,
+        "extra": 17
+      },
+      "packages": 69,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "23b33b78f68ef7e604a2e021dba26d78d7c115c137cb64575fd78ab1d3de5b9c"
+    },
+    {
+      "repository": "gleam-lang/gleam",
+      "commit": "4a83802ca33a8a96227a1b332768725f232f9779",
+      "input": "local ELF .dep-v0",
+      "tag": "v1.18.1",
+      "binary": "gleam",
+      "binarySha256": "8f98d419e2fe783c9f8572b83ed8aada199bdf2ea64336396aacea8d29e141a6",
+      "cargoLock": {
+        "packages": 434,
+        "missing": 15,
+        "extra": 71
+      },
+      "packages": 378,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "7f04e2bfbeef983ec3671f6153b7633c36128f3267429fb0decf25c3f06cf822"
+    },
+    {
+      "repository": "Automattic/harper",
+      "commit": "8ad653e68d1dd4a809b3d1124249cad8573a4731",
+      "input": "local ELF .dep-v0",
+      "tag": "v3.3.0",
+      "binary": "harper-ls",
+      "binarySha256": "8bdde3b4246039116c54ab20be535f1e64ef582b899a55bf7a27be3c0a0aa4b9",
+      "cargoLock": {
+        "packages": 645,
+        "missing": 22,
+        "extra": 132
+      },
+      "packages": 535,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "45df1ca055d99df162dac57df76845a399e000a8b0153f34fd4f525dacc5223e"
+    },
+    {
+      "repository": "nushell/nushell",
+      "commit": "a4819256a2d875ca42c8600242388da291f3beaa",
+      "input": "local ELF .dep-v0",
+      "tag": "0.117.0",
+      "binary": "nu",
+      "binarySha256": "b004cc0471dae1b82d9b545a81972634e439c6f482cfa3c7bbcef1cc4870f7cb",
+      "cargoLock": {
+        "packages": 948,
+        "missing": 34,
+        "extra": 357
+      },
+      "packages": 625,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "39fd2ed325e033b70ece7d863fd8bc0892810ec4ecc149e61024ca5141ae5e10"
+    },
+    {
+      "repository": "j178/prek",
+      "commit": "5110eb9fc14b39e89c5310b177cb35c9cb9407da",
+      "input": "local ELF .dep-v0",
+      "tag": "v0.2.17",
+      "binary": "prek",
+      "binarySha256": "2764fa919c81c0912299e187f68fab4201bbaa7401d8745414ccdd2a994039aa",
+      "cargoLock": {
+        "packages": 352,
+        "missing": 3,
+        "extra": 118
+      },
+      "packages": 237,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "2d1d84bf993e7e0cef2bd7b5ade4f10b8694fd6dc46e9fe5db398a0b6d812814"
+    },
+    {
+      "repository": "linebender/resvg",
+      "commit": "5bdbae64eefadc4bf0caa56dcf91702037929086",
+      "input": "local ELF .dep-v0",
+      "tag": "v0.50.0",
+      "binary": "resvg",
+      "binarySha256": "db4bbf18a05337ea6ccdc231a33513d514f623fb5b5da1e06db8489aed24531d",
+      "cargoLock": {
+        "packages": 95,
+        "missing": 4,
+        "extra": 25
+      },
+      "packages": 74,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "73de0d213326e4411d09755d4bc74b2a5f6b34c2bcdae406f2855fe0c2e646f4"
+    },
+    {
+      "repository": "BurntSushi/ripgrep",
+      "commit": "669cb4c755db20b26c3af3d923c042ae224c7496",
+      "input": "local ELF .dep-v0",
+      "tag": "16.0.0",
+      "binary": "rg",
+      "binarySha256": "b9e87bd1e0b94de7a133cf189b21cf2afe26b0863f8ee75dc71e36b02747ea1f",
+      "cargoLock": {
+        "packages": 51,
+        "missing": 10,
+        "extra": 14
+      },
+      "packages": 47,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "e19637a548dafd9b18487e9889e13f19a7c21659bc23cffdabc27e7b41f9a992"
+    },
+    {
+      "repository": "starship/starship",
+      "commit": "f8e4e2155542cc84f49b342122d371f74e0ad253",
+      "input": "local ELF .dep-v0",
+      "tag": "v1.27.0",
+      "binary": "starship",
+      "binarySha256": "2873d2dd5f6b4777b1ae9783cc9efecfe0d2285a518ee424ba6f1c959d0e028f",
+      "cargoLock": {
+        "packages": 408,
+        "missing": 1,
+        "extra": 113
+      },
+      "packages": 296,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "0b4d60d16649cc6015cd57352641aebcdb9144af7997a636944e77df209276c5"
+    },
+    {
+      "repository": "astral-sh/uv",
+      "commit": "635500036e1705961315e86447f0fab0a8ddb309",
+      "input": "local ELF .dep-v0",
+      "tag": "0.12.17",
+      "binary": "uv",
+      "binarySha256": "fadaa5399071c53470715a7fe685815722e2e563e10303aea284c6368bc38022",
+      "cargoLock": {
+        "packages": 631,
+        "missing": 70,
+        "extra": 153
+      },
+      "packages": 548,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "79ae7719db761cfe2950ac7d2014424a19607a63cccccde4bdaee621154435a7"
+    },
+    {
+      "repository": "ajeetdsouza/zoxide",
+      "commit": "155acd3c836306a662b02983e4b77bcfe3a5e9dd",
+      "input": "local ELF .dep-v0",
+      "tag": "v0.11.0",
+      "binary": "zoxide",
+      "binarySha256": "6f63c94bcf378071066dd30b1a7eeb9e9cc568b4c26739447c184ee2e70dc5c8",
+      "cargoLock": {
+        "packages": 60,
+        "missing": 4,
+        "extra": 9
+      },
+      "packages": 55,
+      "missing": 0,
+      "extra": 0,
+      "spellingDifferences": 0,
+      "commonSha256": "cba77348a600a50a1b2bde72e6290064e1670c8c9ce7d272413cd7bcc7328564"
+    }
+  ]
+}
