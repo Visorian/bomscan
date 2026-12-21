@@ -219,47 +219,59 @@ test('selects a single Go command and lets a Dockerfile or explicit entry resolv
   assert.throws(() => targetFor(files, '../outside'), badEntry)
 })
 
-const circular = /cycle/iu
-test('resolves chains independent of fetch order and rejects link cycles', async () => {
+async function readLinks(links: Record<string, string>, entry = '') {
   const original = globalThis.fetch
-  const values = new Map([
-    ['a', 'b'],
-    ['b', 'c'],
-    ['c', source],
-  ])
-  async function readLinks(cycle: boolean) {
-    const responses = [
-      Response.json({
-        sha,
-        commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
-      }),
-      Response.json({
-        truncated: false,
-        tree: [...values].map(([path, value]) => ({
-          path,
-          type: 'blob',
-          mode: !cycle && path === 'c' ? '100644' : '120000',
-          size: value.length,
-          sha: createHash('sha1')
-            .update(`blob ${String(value.length)}\0${value}`)
-            .digest('hex'),
-        })),
-      }),
-    ]
-    globalThis.fetch = async (input) => {
-      const path = (input instanceof Request ? input.url : String(input)).split('/').at(-1) ?? ''
-      return responses.shift() ?? new Response(values.get(path))
-    }
-    return await checkout({ ...request, directory: '' }, () => {})
+  const files = new Map([['cmd/app/main.go', source], ...Object.entries(links)])
+  const responses = [
+    Response.json({
+      sha,
+      commit: { tree: { sha: tree }, committer: { date: '2026-03-22T09:30:55Z' } },
+    }),
+    Response.json({
+      truncated: false,
+      tree: [...files].map(([path, value]) => ({
+        path,
+        type: 'blob',
+        mode: Object.hasOwn(links, path) ? '120000' : '100644',
+        size: value.length,
+        sha: createHash('sha1')
+          .update(`blob ${String(value.length)}\0${value}`)
+          .digest('hex'),
+      })),
+    }),
+  ]
+  globalThis.fetch = async (input) => {
+    const url = input instanceof Request ? input.url : String(input)
+    return responses.shift() ?? new Response(files.get(url.split(`/${sha}/`)[1] ?? ''))
   }
   try {
-    const project = await readLinks(false)
-    assert.equal(new TextDecoder().decode(project.files.get('a')), source)
-    values.set('c', 'a')
-    await assert.rejects(readLinks(true), circular)
+    return await checkout({ ...request, directory: '', entry }, () => {})
   } finally {
     globalThis.fetch = original
   }
+}
+
+const circular = /cycle/iu
+const outside = /leaves the project/u
+const invalidLink = /does not point to a regular project file/u
+
+test('resolves chains independent of fetch order and rejects link cycles', async () => {
+  const project = await readLinks({ a: 'b', b: 'cmd/app/main.go' })
+  assert.equal(new TextDecoder().decode(project.files.get('a')), source)
+  await assert.rejects(readLinks({ a: 'b', b: 'a' }, 'cmd/app'), circular)
+})
+
+test('an explicit source entry skips unrelated directory and dangling documentation links', async () => {
+  const links = { 'testdata/shared': '../cmd/app', '.github/README.md': '../README.md\n' }
+  const project = await readLinks(links, 'cmd/app')
+  assert.deepEqual([...project.files.keys()], ['cmd/app/main.go'])
+  await assert.rejects(readLinks(links), invalidLink)
+})
+
+test('an explicit source entry still rejects unsafe and required links', async () => {
+  await assert.rejects(readLinks({ 'README.md': '../outside' }, 'cmd/app'), outside)
+  await assert.rejects(readLinks({ 'go.mod': 'cmd' }, 'cmd/app'), invalidLink)
+  await assert.rejects(readLinks({ alias: 'cmd' }, './alias/app'), invalidLink)
 })
 
 const interrupted = /raw\.githubusercontent\.com.*verified files/iu

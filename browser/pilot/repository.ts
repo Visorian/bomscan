@@ -134,17 +134,42 @@ function linkTarget(path: string, value: Uint8Array): string {
   return parts.join('/')
 }
 
+const MARKDOWN = /\.md$/iu
+const DIRECTORY_NAME = /(?:^|\/)[^/.]+$/u
+
+function sourceDirectories(files: ReadonlyMap<string, Uint8Array>) {
+  const directories = new Set<string>()
+  for (const path of files.keys()) {
+    for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1)) {
+      directories.add(path.slice(0, end))
+    }
+  }
+  return directories
+}
+
 function resolveLinks(
   files: Map<string, Uint8Array>,
   links: ReadonlyMap<string, Uint8Array>,
   executables: Set<string>,
+  entry: string,
 ) {
+  const selected = entry.split(',').map((part) => part.trim().replaceAll(SLASH, ''))
+  const directories = entry && links.size > 0 ? sourceDirectories(files) : undefined
   for (const path of links.keys()) {
     const chain = new Set<string>()
     let next = path
     while (!files.has(next)) {
       const link = links.get(next)
       if (!link) {
+        // Explicit source builds bypass scripts. Leave unrelated directory trees
+        // and dangling documentation out of the guest, never a selected entry.
+        if (
+          directories &&
+          !selected.some((file) => file === path || file.startsWith(`${path}/`)) &&
+          (MARKDOWN.test(path) || (DIRECTORY_NAME.test(path) && directories.has(next)))
+        ) {
+          break
+        }
         throw new Error(`Source link ${path} does not point to a regular project file.`)
       }
       if (chain.has(next)) {
@@ -239,7 +264,7 @@ export async function checkout(
     }
   }
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
-  resolveLinks(files, links, executables)
+  resolveLinks(files, links, executables, !input && 'entry' in request ? request.entry : '')
   if (input && links.size > 0) {
     let size = 0
     for (const [path, bytes] of files) {
