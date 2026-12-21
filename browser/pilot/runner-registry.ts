@@ -67,14 +67,7 @@ export function runnerRegistry(
     }
     const pin = pins.get(url.pathname)
     if (pin) {
-      const load = { cached: true }
-      const bytes = await download(pin, async () => {
-        load.cached = false
-        return await get(pin.url, '*/*', request.signal)
-      })
-      if (load.cached) {
-        account(bytes.length, bytes.length)
-      }
+      const bytes = await download(pin, async () => await get(pin.url, '*/*', request.signal))
       if (++verified % 25 === 0) {
         log(`Verified ${String(verified)} runner packages`)
       }

@@ -93,6 +93,31 @@ test('checks npm tarballs against base64 SHA-512 pins', async () => {
   await assert.rejects(download({ ...pin, url: 'data:,changed' }), badDigest)
 })
 
+test('immutable GitHub and npm downloads need no second copy in Cache Storage', async () => {
+  const writes: string[] = []
+  const cache = {
+    match: async () => null,
+    put: async (key: string) => {
+      writes.push(key)
+    },
+  }
+  Object.assign(globalThis, { caches: { open: async () => cache } })
+  try {
+    const read = async () => new Response(source)
+    await download({ url: `https://raw.githubusercontent.com/org/app/${sha}/main.go`, blob }, read)
+    await download(
+      {
+        url: 'https://registry.npmjs.org/a/-/a-1.0.0.tgz',
+        sha512: createHash('sha512').update(source).digest('base64'),
+      },
+      read,
+    )
+    assert.deepEqual(writes, [])
+  } finally {
+    Reflect.deleteProperty(globalThis, 'caches')
+  }
+})
+
 test('selects a single Go command and lets a Dockerfile or explicit entry resolve ambiguity', () => {
   const files = new Map([
     ['go.mod', text.encode('module example.test/cli')],

@@ -1,3 +1,4 @@
+import { gitlabCache } from '../pilot/inputs.ts'
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
 import type { BuildRequest } from '../pilot/repository.ts'
 
@@ -36,6 +37,12 @@ export function buildFailure(error: unknown): { message: string; details?: strin
   return { message: details || fallback }
 }
 
+async function discardCache(name: string): Promise<void> {
+  if (typeof caches !== 'undefined') {
+    await caches.delete(name).catch(() => false)
+  }
+}
+
 /** One disposable worker per build. Only an explicit answer releases the requested URL. */
 export async function buildProject(
   request: BuildRequest,
@@ -44,10 +51,14 @@ export async function buildProject(
   approve: (url: string, respond: (allow: boolean) => void) => void,
 ): Promise<BuildResult> {
   signal.throwIfAborted()
+  // Retire the unbounded cache from earlier versions, including interrupted scans.
+  await discardCache('bomscan-build-inputs')
+  signal.throwIfAborted()
   const worker = new Worker(new URL('pilot/run.js', location.href), { type: 'module' })
   let deadline: ReturnType<typeof setTimeout> | undefined
+  let completed = false
   try {
-    return await new Promise<BuildResult>((resolve, reject) => {
+    const result = await new Promise<BuildResult>((resolve, reject) => {
       if (request.scripts !== 'run') {
         deadline = setTimeout(
           () => {
@@ -85,8 +96,14 @@ export async function buildProject(
       })
       worker.postMessage(request, [])
     })
+    completed = true
+    return result
   } finally {
     clearTimeout(deadline)
     worker.terminate()
+    // Keep rate-limited GitLab inputs for a retry after a failed download.
+    if (completed || signal.aborted) {
+      await discardCache(gitlabCache)
+    }
   }
 }
