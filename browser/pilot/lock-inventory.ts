@@ -40,7 +40,16 @@ export function dependencyInventory(
     ? ` Skipped ${String(skipped)} unsupported ${skipped === 1 ? 'entry' : 'entries'}.`
     : ''
   const scope = `${coverage}${warning} This inventory excludes the base image and does not verify installed files.`
-  return lockInventory(input, bytes, name, sha, { components, declarations, skipped, scope })
+  const inventory = lockInventory(input, bytes, name, sha, {
+    components,
+    declarations,
+    skipped,
+    scope,
+  })
+  if (input === 'Cargo.lock') {
+    inventory.partial = true
+  }
+  return inventory
 }
 
 export function lockInventory(

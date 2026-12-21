@@ -176,6 +176,6 @@ export function cargoPackages(lock: unknown, manifests: ReadonlyMap<string, unkn
   }
   result.coverage = broad
     ? 'Partial crates.io inventory. Missing or ambiguous Cargo.toml files can leave dev and build dependencies in scope.'
-    : 'Locked crates.io dependencies across targets and features. Transitive build dependencies may appear.'
+    : 'Partial crates.io inventory across targets and features. Scan a local Rust binary to see its embedded packages.'
   return result
 }

@@ -9,6 +9,8 @@ import { plural } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 
 const emit = defineEmits<{ saved: [key: string] }>()
+const localRust = ref(false)
+const binary = useTemplateRef<HTMLInputElement>('binary')
 const repository = ref('')
 const revision = ref('')
 const directory = ref('')
@@ -24,7 +26,7 @@ const approval = shallowRef<{ url: string; respond: (allow: boolean) => void }>(
 const results = shallowRef<
   {
     name: string
-    artifact: string
+    artifact: string | null
     sbom: string | null
     filename: string | undefined
     components: number | undefined
@@ -35,7 +37,9 @@ let controller: AbortController | undefined
 
 function clearDownloads(): void {
   for (const result of results.value) {
-    URL.revokeObjectURL(result.artifact)
+    if (result.artifact) {
+      URL.revokeObjectURL(result.artifact)
+    }
     if (result.sbom) {
       URL.revokeObjectURL(result.sbom)
     }
@@ -78,7 +82,11 @@ async function start(): Promise<void> {
   if (buildRunning.value) {
     return
   }
-  const request: BuildRequest = {
+  const file = binary.value?.files?.[0]
+  if (localRust.value && !file) {
+    return
+  }
+  const request: BuildRequest | File = file ?? {
     repository: repository.value.trim(),
     directory: directory.value.trim(),
     entry: entry.value.trim(),
@@ -100,15 +108,23 @@ async function start(): Promise<void> {
     })
     results.value = build.outputs.map(({ artifact, sbom, components, scope }) => ({
       name: artifact.name,
-      artifact: URL.createObjectURL(artifact),
+      artifact: file ? null : URL.createObjectURL(artifact),
       sbom: sbom ? URL.createObjectURL(sbom) : null,
       filename: sbom?.name,
       components,
       scope,
     }))
-    report(`Reading SBOMs for commit ${build.sha}`, 85)
+    report(
+      file ? 'Reading the embedded Cargo inventory' : `Reading SBOMs for commit ${build.sha}`,
+      85,
+    )
     const { saveBuild } = await import('../../../browser/loader/direct.ts')
-    const key = await saveBuild(request.repository, build, signal, report)
+    const key = await saveBuild(
+      request instanceof File ? request : request.repository,
+      build,
+      signal,
+      report,
+    )
     progress.value = 100
     status.value = `Saved ${importTargetName(key)} in this browser.`
     emit('saved', key)
@@ -127,6 +143,9 @@ async function start(): Promise<void> {
       }
     }
   } finally {
+    if (binary.value) {
+      binary.value.value = ''
+    }
     controller = undefined
     approval.value = undefined
     buildRunning.value = false
@@ -136,18 +155,31 @@ async function start(): Promise<void> {
 
 <template>
   <section class="browser-build" aria-labelledby="build-title">
-    <h2 id="build-title">Build from GitHub</h2>
-    <p>
+    <div class="build-heading">
+      <h2 id="build-title">{{ localRust ? 'Scan a local Rust binary' : 'Build from GitHub' }}</h2>
+      <button type="button" class="button" :disabled="buildRunning" @click="localRust = !localRust">
+        {{ localRust ? 'Build from GitHub' : 'Scan a local Rust binary' }}
+      </button>
+    </div>
+    <p v-if="localRust">
+      Choose a Linux ELF file with embedded Cargo metadata (<code>.dep-v0</code>). The file stays in
+      this tab. Bomscan sends only crates.io names and versions to OSV.
+    </p>
+    <p v-else>
       Scan a public Go, JavaScript, TypeScript, Python or Rust project. Bomscan saves the SBOMs in
       this browser and sends package names and versions to OSV.
     </p>
-    <p v-if="!jspi" class="notice" role="status">
+    <p v-if="!localRust && !jspi" class="notice" role="status">
       This browser lacks WebAssembly JSPI. You can scan Python and Rust dependencies and standalone
       Go commands. JavaScript, TypeScript and runtime images need JSPI.
     </p>
     <form @submit.prevent="start">
       <div class="build-source">
-        <label
+        <label v-if="localRust">
+          Rust binary
+          <input ref="binary" type="file" class="input" required :disabled="buildRunning" />
+        </label>
+        <label v-else
           >Public repository
           <input
             v-model="repository"
@@ -160,7 +192,7 @@ async function start(): Promise<void> {
             placeholder="owner/repository or GitHub URL"
           />
         </label>
-        <label
+        <label v-if="!localRust"
           >Build mode
           <select v-model="scripts" class="input" :disabled="buildRunning">
             <option value="auto">Automatic · 10 min limit</option>
@@ -171,9 +203,11 @@ async function start(): Promise<void> {
         <button v-if="buildRunning" type="button" class="button" @click="controller?.abort()">
           Cancel
         </button>
-        <button v-else type="submit" class="button button-primary">Build and scan</button>
+        <button v-else type="submit" class="button button-primary">
+          {{ localRust ? 'Scan binary' : 'Build and scan' }}
+        </button>
       </div>
-      <details>
+      <details v-if="!localRust">
         <summary>Build options</summary>
         <div class="build-options">
           <label
@@ -235,11 +269,11 @@ async function start(): Promise<void> {
           <a href="./pilot/licenses/NOTICE.md">Software notices</a>
         </p>
       </details>
-      <p v-if="scripts === 'auto'">
+      <p v-if="!localRust && scripts === 'auto'">
         Automatic prioritizes the runtime SBOM when available. Python and Rust scans cover pinned
         dependencies. Check the coverage below each result.
       </p>
-      <p v-else-if="scripts === 'run'">
+      <p v-else-if="!localRust && scripts === 'run'">
         Project scripts run in an isolated Linux guest. Builds can take over an hour. Keep this tab
         open.
       </p>
@@ -275,7 +309,10 @@ async function start(): Promise<void> {
       <strong>{{
         result.components === undefined ? 'Unscanned' : plural(result.components, 'component')
       }}</strong>
-      <a :download="result.name" :href="result.artifact">{{ result.name }}</a>
+      <a v-if="result.artifact" :download="result.name" :href="result.artifact">{{
+        result.name
+      }}</a>
+      <span v-else>{{ result.name }}</span>
       <a v-if="result.sbom" :download="result.filename" :href="result.sbom">CycloneDX JSON</a>
       <p>{{ result.scope }}</p>
     </div>
@@ -290,6 +327,13 @@ async function start(): Promise<void> {
   padding: clamp(16px, 2vw, 24px);
   margin-bottom: var(--section-gap);
   overflow-wrap: anywhere;
+}
+.build-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 h2 {
   font-size: var(--text-lg);

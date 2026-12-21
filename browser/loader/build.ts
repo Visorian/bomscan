@@ -45,7 +45,7 @@ async function discardCache(name: string): Promise<void> {
 
 /** One disposable worker per build. Only an explicit answer releases the requested URL. */
 export async function buildProject(
-  request: BuildRequest,
+  request: BuildRequest | File,
   signal: AbortSignal,
   log: BuildLog,
   approve: (url: string, respond: (allow: boolean) => void) => void,
@@ -59,7 +59,7 @@ export async function buildProject(
   let completed = false
   try {
     const result = await new Promise<BuildResult>((resolve, reject) => {
-      if (request.scripts !== 'run') {
+      if (request instanceof File || request.scripts !== 'run') {
         deadline = setTimeout(
           () => {
             reject(

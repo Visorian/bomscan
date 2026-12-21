@@ -45,14 +45,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     ],
   ])
   const rust = dependencyBuild('Cargo.lock', cargo, 'app', sha, () => {})
+  assert.ok(rust.scope.includes('Partial'))
   const queries = await Promise.all(
     [python, rust].map(async (output) => {
       const { packages, repository, document } = await buildTarget('org/app', {
         outputs: [output],
         sha,
       })
-      assert.equal(repository.imageError, output === rust ? null : output.scope)
-      assert.equal(repository.lockfiles.complete, output === rust)
+      assert.equal(repository.imageError, output.scope)
+      assert.equal(repository.lockfiles.complete, false)
       assert.equal(repository.imageState, 'none')
       assert.equal(packages.length, 1)
       assert.deepEqual(packages[0]?.locations, [

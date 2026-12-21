@@ -227,12 +227,20 @@ function failedMatch(input: ScanInput, error: unknown, saved?: Snapshot): Snapsh
 
 /** Keep artifact downloads in the tab. Persist only the SBOMs and OSV snapshot. */
 export async function saveBuild(
-  repository: string,
+  repository: string | File,
   build: BuildResult,
   signal: AbortSignal,
   progress: BuildLog,
 ): Promise<string> {
-  const [repo] = publicRepositoryNames([repository])
+  const [repo] =
+    typeof repository === 'string'
+      ? publicRepositoryNames([repository])
+      : [
+          `rust-${repository.name
+            .toLowerCase()
+            .replaceAll(/[^a-z0-9_-]+/gu, '-')
+            .slice(0, 100)}`,
+        ]
   if (repo === undefined) {
     throw new Error('Enter a public GitHub repository.')
   }

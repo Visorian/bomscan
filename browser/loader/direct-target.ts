@@ -127,7 +127,8 @@ async function buildTarget(
     .filter((output) => !output.sbom)
     .map(({ artifact, scope }) => `${artifact.name}: ${scope}`)
   // The download panel is temporary. Keep gaps visible after reopening a saved scan.
-  if (declared && outputs.length === 1 && (declared.skipped ?? 0) > 0) {
+  const partial = declared?.partial === true || (declared?.skipped ?? 0) > 0
+  if (declared && outputs.length === 1 && partial) {
     missing.push(declared.scope)
   }
   missing.push(...warnings)
@@ -161,7 +162,7 @@ async function buildTarget(
           ...repository.lockfiles,
           checkedAt: repository.scannedAt,
           collected: true,
-          complete: (declared.skipped ?? 0) === 0,
+          complete: !partial,
           lockfiles: [{ path: declared.artifact.name, state: 'read', problem: null, kept: false }],
         }
       : repository.lockfiles,
