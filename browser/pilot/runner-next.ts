@@ -318,6 +318,68 @@ export function tracedManifests(result: string, imports?: string): Map<string, U
   return output
 }
 
+// pnpm may succeed even when a requested optional archive failed. Keep the
+// error until a verified retry succeeds. Unrequested platform pins are fine.
+export function traceRegistry(
+  pins: readonly PackagePin[],
+  log: BuildLog,
+  signal: AbortSignal,
+): { serve: (request: Request) => Promise<Response>; verify: () => void } {
+  const metadata = runnerRegistry(log)
+  const registry = new Map(pins.map((pin) => [new URL(pin.url).pathname, pin]))
+  const failures = new Map<string, Error>()
+  let total = 0
+  const expected = registry.size
+  let verified = 0
+  async function serve(request: Request) {
+    const url = new URL(request.url)
+    if (request.method !== 'GET' || url.origin !== guestRegistry || url.search || url.hash) {
+      return new Response(null, { status: 403 })
+    }
+    const pin = registry.get(url.pathname)
+    if (pin) {
+      // Only hold archives that pnpm is currently reading.
+      let bytes
+      try {
+        bytes = await download(pin, undefined, AbortSignal.any([request.signal, signal]))
+        total += bytes.length
+        if (bytes.length > 64 * mib || total > 192 * mib) {
+          throw new Error('Next.js trace inputs exceed 64 MiB per file or 192 MiB total.')
+        }
+      } catch (error) {
+        failures.set(
+          url.pathname,
+          error instanceof Error ? error : new Error('Trace download failed.'),
+        )
+        return new Response(null, { status: 503 })
+      }
+      failures.delete(url.pathname)
+      registry.delete(url.pathname)
+      verified++
+      if (verified % Math.ceil(expected / 20) === 0 || verified === expected) {
+        log(
+          `Verified ${String(verified)} / ${String(expected)} locked packages for the server trace`,
+          44 + (9 * verified) / expected,
+        )
+      }
+      return new Response(bytes)
+    }
+    if (url.pathname.endsWith('.tgz')) {
+      return new Response(null, { status: 404 })
+    }
+    return await metadata(
+      new Request(request, { signal: AbortSignal.any([request.signal, signal]) }),
+    )
+  }
+  function verify() {
+    const failure = failures.values().next().value
+    if (failure) {
+      throw failure
+    }
+  }
+  return { serve, verify }
+}
+
 export async function runnerNext(
   files: ReadonlyMap<string, Uint8Array>,
   tool: Uint8Array,
@@ -342,46 +404,9 @@ export async function runnerNext(
   inputs.writeFile('pnpm', tool)
   inputs.writeFile('pnpm-lock.yaml', lock)
   inputs.writeFile('project', manifest)
-  const metadata = runnerRegistry(log)
-  let registry: Map<string, PackagePin> | undefined
-  let total = 0
-  let expected = 0
-  let verified = 0
+  let registry: ReturnType<typeof traceRegistry> | undefined
   async function serve(request: Request) {
-    const url = new URL(request.url)
-    if (
-      !registry ||
-      request.method !== 'GET' ||
-      url.origin !== guestRegistry ||
-      url.search ||
-      url.hash
-    ) {
-      return new Response(null, { status: 403 })
-    }
-    const pin = registry.get(url.pathname)
-    if (pin) {
-      // Only hold archives that pnpm is currently reading.
-      const bytes = await download(pin, undefined, AbortSignal.any([request.signal, signal]))
-      registry.delete(url.pathname)
-      total += bytes.length
-      if (bytes.length > 64 * mib || total > 192 * mib) {
-        throw new Error('Next.js trace inputs exceed 64 MiB per file or 192 MiB total.')
-      }
-      verified++
-      if (verified % Math.ceil(expected / 20) === 0 || verified === expected) {
-        log(
-          `Verified ${String(verified)} / ${String(expected)} locked packages for the server trace`,
-          44 + (9 * verified) / expected,
-        )
-      }
-      return new Response(bytes)
-    }
-    if (url.pathname.endsWith('.tgz')) {
-      return new Response(null, { status: 404 })
-    }
-    return await metadata(
-      new Request(request, { signal: AbortSignal.any([request.signal, signal]) }),
-    )
+    return registry ? await registry.serve(request) : new Response(null, { status: 403 })
   }
   const source = new MemoryFs()
   const vm = await createKernel({
@@ -462,8 +487,7 @@ mkdir -p /tmp/builder`,
       '-ec',
       'cp /archives/package.json /archives/pnpm-workspace.yaml .; cp /archives/staged pnpm-lock.yaml',
     ])
-    expected = project.pins.length
-    registry = new Map(project.pins.map((pin) => [new URL(pin.url).pathname, pin]))
+    registry = traceRegistry(project.pins, log, signal)
     log('Installing locked Next.js packages with pnpm for Linux x64 musl', 44)
     await run('/bin/pnpm', [
       'install',
@@ -477,6 +501,7 @@ mkdir -p /tmp/builder`,
       '--config.fetch-retries=1',
       '--config.fetch-timeout=120000',
     ])
+    registry.verify()
     registry = undefined
     await run('cp', ['/archives/project', 'package.json'])
     log('Tracing the Next.js standalone server without compiling the framework.', 54)

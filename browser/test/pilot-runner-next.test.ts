@@ -1,9 +1,11 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 import { fields, parse } from '../../shared/json.ts'
-import { traceWorkspace, tracedManifests } from '../pilot/runner-next.ts'
+import { traceRegistry, traceWorkspace, tracedManifests } from '../pilot/runner-next.ts'
 
+const badDigest = /Integrity check failed/u
 const integrity = `sha512-${'A'.repeat(86)}==`
 const pkg = { resolution: { integrity } }
 const dependencies = { next: { specifier: '^16.0.0', version: '16.1.0(react@19.0.0)' } }
@@ -78,6 +80,36 @@ test('accepts only real package manifest paths below the traced store and projec
     'node_modules/.pnpm/foo\n/package.json',
   ]) {
     assert.throws(() => tracedManifests(encode(invalid)))
+  }
+})
+
+test('requires a verified retry for a failed optional trace package but skips unused pins', async () => {
+  const original = globalThis.fetch
+  const path = '/a/-/a-1.0.0.tgz'
+  const url = `https://registry.npmjs.org${path}`
+  const pin = {
+    url,
+    version: '1.0.0',
+    sha512: createHash('sha512').update('verified').digest('base64'),
+  }
+  const registry = traceRegistry(
+    [pin, { ...pin, url: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' }],
+    () => {},
+    new AbortController().signal,
+  )
+  const request = new Request(`http://npm.invalid${path}`)
+  const responses = ['changed', 'verified']
+  globalThis.fetch = async (target) => {
+    assert.equal(target, url)
+    return new Response(responses.shift())
+  }
+  try {
+    assert.equal((await registry.serve(request)).status, 503)
+    assert.throws(registry.verify, badDigest)
+    assert.equal(await (await registry.serve(request)).text(), 'verified')
+    registry.verify()
+  } finally {
+    globalThis.fetch = original
   }
 })
 
