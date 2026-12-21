@@ -1,3 +1,4 @@
+import { mapping, readLayout, withoutPeers } from '../../server/pnpm-lock.ts'
 import { fields, optional, parse, string } from '../../shared/json.ts'
 import { compareVersions, parseRange } from '../../shared/version-range.ts'
 import { pnpmLockMainText } from './pnpm-lock.ts'
@@ -8,6 +9,7 @@ type Files = ReadonlyMap<string, Uint8Array>
 interface Release {
   readonly version: string
   readonly integrity: string
+  readonly pnpm?: boolean
 }
 
 const npm = 'https://registry.npmjs.org'
@@ -38,7 +40,10 @@ export function requirement(manifest: Manifest, name: string): string | null {
   return null
 }
 
-type Registry = Map<string, Release[]>
+export type Registry = Map<string, Release[]> & {
+  pnpm?: ReturnType<typeof readLayout>
+  npm?: Map<string, Release>
+}
 const NODE_MODULES = /^(?:.*\/)?node_modules\/(?<name>(?:@[^/]+\/)?[^/]+)$/u
 // Only package records in the block-style packages section emitted by pnpm v6 and v9.
 const PNPM_PACKAGES = /^packages:\r?\n(?<body>(?:[ \t].*\r?\n|\r?\n)*)/mu
@@ -48,29 +53,36 @@ const PNPM_ENTRY =
 /** Only registry names, versions and integrity are used. Never fetch a lockfile URL. */
 export function lockedPackages(files: Files): Registry {
   const locked: Registry = new Map()
-  function record(name: string, version: string, integrity: string): void {
+  function record(name: string, release: Release): void {
     const candidates = locked.get(name) ?? []
-    candidates.push({ version, integrity })
+    candidates.push(release)
     locked.set(name, candidates)
   }
   const packages = packageAt(files, 'package-lock.json').get('packages')
   if (packages !== undefined) {
+    locked.npm = new Map()
     for (const [path, entry] of fields(packages)) {
       const name = NODE_MODULES.exec(path)?.groups?.['name']
       const data = fields(entry)
       if (name !== undefined && data.has('version') && !data.has('link')) {
-        record(name, string(data.get('version')), string(data.get('integrity') ?? ''))
+        const release = {
+          version: string(data.get('version')),
+          integrity: string(data.get('integrity') ?? ''),
+        }
+        locked.npm.set(path, release)
+        record(name, release)
       }
     }
   }
   const yaml = files.get('pnpm-lock.yaml')
   if (yaml) {
     const main = pnpmLockMainText(decoder.decode(yaml))
+    locked.pnpm = readLayout(main)
     const text = PNPM_PACKAGES.exec(main)?.groups?.['body'] ?? ''
     for (const entry of text.matchAll(PNPM_ENTRY)) {
       const { name, version, sri } = entry.groups ?? {}
       if (name !== undefined && version !== undefined && sri !== undefined) {
-        record(name, version, sri)
+        record(name, { version, integrity: sri, pnpm: true })
       }
     }
   }
@@ -80,7 +92,7 @@ export function lockedPackages(files: Files): Registry {
     if (YARN_V1.test(text)) {
       for (const entry of parseYarnLock(text).entries) {
         if (entry.version && entry.integrity) {
-          record(entry.name, entry.version, entry.integrity)
+          record(entry.name, { version: entry.version, integrity: entry.integrity })
         }
       }
     }
@@ -134,21 +146,108 @@ async function fromRegistry(name: string, spec: string): Promise<Release | undef
 }
 
 export interface PackagePin {
+  readonly context?: string
   readonly version: string
   readonly url: string
   readonly sha512: string
+}
+
+// Importers record the exact selection, including peer context and overrides
+// that replaced a catalog reference with a different specifier.
+function pnpmImporter(
+  locked: Registry,
+  directory: string,
+  name: string,
+  spec: string,
+): string | undefined {
+  const document = locked.pnpm?.document
+  if (!document) {
+    return undefined
+  }
+  const importer = mapping(mapping(document.get('importers')).get(directory || '.'))
+  const override = mapping(document.get('overrides')).get(name)
+  for (const section of ['dependencies', 'optionalDependencies', 'devDependencies']) {
+    const entry = mapping(mapping(importer.get(section)).get(name))
+    const specifier = entry.get('specifier')
+    const version = entry.get('version')
+    if (
+      typeof version === 'string' &&
+      typeof specifier === 'string' &&
+      (specifier === spec || specifier === override)
+    ) {
+      return version
+    }
+  }
+  return undefined
+}
+
+// A guarded import may be installed only where the lock actually puts it.
+// npm records physical paths. pnpm distinguishes peer sets in snapshot keys.
+export function lockedDependency(
+  locked: Registry,
+  directory: string,
+  context: string | undefined,
+  name: string,
+  spec: string,
+): PackagePin | undefined {
+  if (locked.pnpm) {
+    const { layout } = locked.pnpm
+    let ref
+    if (context === undefined) {
+      ref = pnpmImporter(locked, directory, name, spec)
+    } else {
+      const parent = mapping(layout.graph.get(context))
+      ref =
+        mapping(parent.get('dependencies')).get(name) ??
+        mapping(parent.get('optionalDependencies')).get(name)
+    }
+    if (typeof ref === 'string') {
+      const key = layout.key(name, ref)
+      const version = withoutPeers(ref)
+      const release = locked.get(name)?.find((pin) => pin.pnpm === true && pin.version === version)
+      if (release && layout.graph.has(key)) {
+        return { ...registryPin(name, version, release.integrity), context: key }
+      }
+    }
+  } else if (locked.npm && !spec.startsWith('catalog:')) {
+    let path = context ?? directory
+    for (;;) {
+      const key = path ? `${path}/node_modules/${name}` : `node_modules/${name}`
+      const release = locked.npm.get(key)
+      if (release) {
+        if (!newest([release], spec)) {
+          break
+        }
+        return { ...registryPin(name, release.version, release.integrity), context: key }
+      }
+      if (!path) {
+        break
+      }
+      path = path.slice(0, Math.max(0, path.lastIndexOf('/')))
+    }
+  }
+  return undefined
 }
 
 export async function resolvePackage(
   locked: Registry,
   name: string,
   spec: string,
+  directory = '',
+  parent?: string,
 ): Promise<PackagePin> {
   if (!PACKAGE.test(name)) {
     throw new Error(`Unsupported package name: ${name}.`)
   }
+  const selected = lockedDependency(locked, directory, parent, name, spec)
+  if (selected) {
+    return selected
+  }
   const pins = locked.get(name)
-  const release = pins ? newest(pins, spec) : await fromRegistry(name, spec)
+  let release: Release | undefined
+  if (!spec.startsWith('catalog:')) {
+    release = pins ? newest(pins, spec) : await fromRegistry(name, spec)
+  }
   if (!release) {
     throw new Error(`Cannot resolve ${name}@${spec}${pins ? ' in the lockfile' : ''}.`)
   }

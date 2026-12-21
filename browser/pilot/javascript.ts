@@ -7,13 +7,14 @@ import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
 import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import {
+  lockedDependency,
   lockedPackages,
   PACKAGE,
   packageAt,
   requirement,
   resolvePackage,
 } from './javascript-npm.ts'
-import type { Manifest, PackagePin } from './javascript-npm.ts'
+import type { Manifest, PackagePin, Registry } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { archives, installBundlePackages, setup } from './project-script.ts'
 
@@ -128,6 +129,89 @@ function manifestAt(path: string, manifests: ReadonlyMap<string, Manifest>) {
   return { manifest: manifests.get('') ?? new Map<string, unknown>(), directory: '' }
 }
 
+function exportMap(value: unknown) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? fields(value)
+    : new Map<string, unknown>()
+}
+
+const DIST_REQUIRE = /^module\.exports\s*=\s*require\(\s*['"]\.\/(dist\/[^'"]+)['"]\s*\);?$/u
+const WRAPPER_LINE =
+  /^(?:['"]use strict['"];?|if\s*\(process\.env\.NODE_ENV\s*===\s*['"]production['"]\)\s*\{|\}\s*else\s*\{|\})$/u
+
+function missingWrapper(files: Files, path: string, dir: string) {
+  let missing = false
+  for (const line of new TextDecoder().decode(files.get(path)).split('\n')) {
+    const text = line.trim()
+    if (!text || WRAPPER_LINE.test(text)) {
+      continue
+    }
+    const dist = DIST_REQUIRE.exec(text)?.[1]
+    if (dist === undefined) {
+      return false
+    }
+    missing ||= !files.has(dir + dist)
+  }
+  return missing
+}
+
+function workspaceTarget(files: Files, path: string, manifest: Manifest) {
+  const dir = path.slice(0, path.lastIndexOf('/') + 1)
+  // Some workspaces commit only the CommonJS wrapper of their published entry.
+  if (
+    path === `${dir}index.js` &&
+    files.has(`${dir}src/index.ts`) &&
+    missingWrapper(files, path, dir)
+  ) {
+    return `${dir}src/index.ts`
+  }
+  // A file alias would append the imported subpath to index.ts.
+  if (
+    path.endsWith('/src/index.ts') &&
+    !files.has(`${dir}package.json`) &&
+    [...exportMap(manifest.get('exports')).keys()].some((key) => key.startsWith('./'))
+  ) {
+    return dir.slice(0, -1)
+  }
+  return path
+}
+
+function selfImports(files: Files, root: Manifest) {
+  const name = root.get('name')
+  const aliases: string[] = []
+  if (typeof name !== 'string' || !PACKAGE.test(name)) {
+    return aliases
+  }
+  for (const [key, conditions] of exportMap(root.get('exports'))) {
+    const subpath = clean(key)
+    const exports = exportMap(conditions)
+    const source = exports.get('dev')
+    const output = exports.get('default')
+    if (
+      key.startsWith('./') &&
+      relative(subpath) &&
+      !subpath.includes('=') &&
+      !subpath.includes('*') &&
+      // Leave any platform-specific conditions to esbuild.
+      exports.size === 2 &&
+      typeof output === 'string' &&
+      output.startsWith('./') &&
+      !files.has(clean(output)) &&
+      typeof source === 'string' &&
+      source.startsWith('./') &&
+      sourceFile(clean(source)) &&
+      files.has(clean(source))
+    ) {
+      aliases.push(`--alias:${name}/${subpath}=${source}`)
+    }
+  }
+  return aliases
+}
+
+function nestedModules(path: string, entry: string) {
+  return entry.trim() !== '' && path.includes('/node_modules/')
+}
+
 interface Plan {
   readonly entries: string[]
   readonly routes: string[]
@@ -142,6 +226,9 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
   const manifests = new Map([['', root]])
   const workspaces = new Map<string, string>()
   for (const path of files.keys()) {
+    if (nestedModules(path, entry)) {
+      continue
+    }
     if (!relative(path)) {
       throw new Error(`Invalid JavaScript source path: ${path}`)
     }
@@ -190,7 +277,13 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
     list.push(`./${file}`)
     groups.set(format, list)
   }
-  const aliases = [...workspaces].map(([name, path]) => `--alias:${name}=./${path}`)
+  const aliases = entry.trim() ? selfImports(files, root) : []
+  for (const [name, path] of workspaces) {
+    const target = entry.trim()
+      ? workspaceTarget(files, path, manifestAt(path, manifests).manifest)
+      : path
+    aliases.push(`--alias:${name}=./${target}`)
+  }
   return { entries, routes, aliases, groups, manifests, browser }
 }
 
@@ -217,18 +310,60 @@ interface DependencyLink {
   name: string
   directory: string
   spec: string
+  pin: PackagePin | undefined
+}
+
+interface BundleGraph {
+  meta: unknown
+  locked: Registry
+  contexts: ReadonlyMap<string, string>
+}
+
+function* externalPaths(file: unknown) {
+  for (const value of array(fields(file).get('imports'))) {
+    const item = fields(value)
+    if (item.get('external') === true) {
+      yield string(item.get('path'))
+    }
+  }
+}
+
+// esbuild leaves unresolved imports inside try/catch external without an error.
+// Intersect inputs with the emitted imports so tree-shaken code stays excluded.
+function* guardedImports(meta: unknown) {
+  const graph = fields(meta)
+  const emitted = new Set<string>()
+  for (const output of fields(graph.get('outputs')).values()) {
+    for (const path of externalPaths(output)) {
+      emitted.add(path)
+    }
+  }
+  for (const [issuer, input] of fields(graph.get('inputs'))) {
+    for (const path of externalPaths(input)) {
+      if (emitted.has(path)) {
+        const name = path
+          .split('/')
+          .slice(0, path.startsWith('@') ? 2 : 1)
+          .join('/')
+        if (PACKAGE.test(name)) {
+          yield { issuer, name }
+        }
+      }
+    }
+  }
 }
 
 export function missingPackages(
   diagnostics: string,
   manifests: ReadonlyMap<string, Manifest>,
   installed: ReadonlySet<string>,
+  graph?: BundleGraph,
 ): Map<string, DependencyLink> {
   const pending = new Map<string, DependencyLink>()
-  function enqueue(directory: string, name: string, spec: string) {
+  function enqueue(directory: string, name: string, spec: string, pin?: PackagePin) {
     const key = `${directory}node_modules/${name}`
     if (!installed.has(key)) {
-      pending.set(key, { name, directory, spec })
+      pending.set(key, { name, directory, spec, pin })
     }
   }
   for (const match of diagnostics.matchAll(MISSING)) {
@@ -256,7 +391,51 @@ export function missingPackages(
       }
     }
   }
+  if (graph) {
+    for (const { issuer, name } of guardedImports(graph.meta)) {
+      if (!graph.locked.has(name)) {
+        continue
+      }
+      const { manifest, directory } = manifestAt(issuer, manifests)
+      const dir = directory ? `${directory}/` : ''
+      const spec = requirement(manifest, name)
+      const peer = exportMap(manifest.get('peerDependenciesMeta')).get(name)
+      const context = graph.contexts.get(dir)
+      if (
+        (spec === null && exportMap(peer).get('optional') !== true) ||
+        (dir.startsWith(STORE) && context === undefined)
+      ) {
+        continue
+      }
+      const pin = lockedDependency(graph.locked, directory, context, name, spec ?? '*')
+      if (pin) {
+        enqueue(dir, name, pin.version, pin)
+      }
+    }
+  }
   return pending
+}
+
+// The scanner understands Bun's 16-hex peer suffix. Give each physical npm
+// location or pnpm snapshot its own links, even for the same package version.
+export function packageDirectory(
+  name: string,
+  pin: PackagePin,
+  stores: Map<string, string>,
+  contexts: Map<string, string>,
+): string {
+  const id = `${STORE}${name.replace('/', '+')}@${pin.version}`
+  if (pin.context === undefined) {
+    return `${id}/node_modules/${name}/`
+  }
+  const known = stores.get(pin.context)
+  if (known !== undefined) {
+    return known
+  }
+  const path = `${id}+${stores.size.toString(16).padStart(16, '0')}/node_modules/${name}/`
+  stores.set(pin.context, path)
+  contexts.set(path, pin.context)
+  return path
 }
 
 // Keep each package's links next to its real versioned directory. The source maps
@@ -267,12 +446,12 @@ async function install(
   directory: string,
   src: MemoryFs,
   pin: PackagePin,
+  key: string,
   manifests: Map<string, Manifest>,
   log: BuildLog,
 ) {
-  const key = `${STORE}${name.replace('/', '+')}@${pin.version}/node_modules/${name}`
-  const dir = `${SOURCE}/${key}`
-  if (!manifests.has(`${key}/`)) {
+  const dir = `${SOURCE}/${key.slice(0, -1)}`
+  if (!manifests.has(key)) {
     log(`Verifying ${name}@${pin.version}`)
     const data = await download(pin)
     await command(vm, 'mkdir', ['-p', dir])
@@ -281,7 +460,7 @@ async function install(
     if (manifest.get('name') !== name || manifest.get('version') !== pin.version) {
       throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
     }
-    manifests.set(`${key}/`, manifest)
+    manifests.set(key, manifest)
   }
   if (!directory.startsWith(STORE)) {
     src.writeLink(`${directory}node_modules/${name}`, dir)
@@ -305,7 +484,10 @@ export async function buildJS(
   }
   const src = new MemoryFs()
   for (const [path, data] of files) {
-    src.writeFile(path, sourceBytes(data, browser.get(path)))
+    // Committed fixture installs must never shadow the verified package store.
+    if (!nestedModules(path, entry)) {
+      src.writeFile(path, sourceBytes(data, browser.get(path)))
+    }
   }
   const inputs = includeLocked ? await archives(files, log) : undefined
   const binary = await download(compiler)
@@ -318,15 +500,20 @@ export async function buildJS(
     },
   })
   const installed = new Set<string>()
+  const contexts = new Map<string, string>()
+  const stores = new Map<string, string>()
 
   // Let esbuild discover reachable imports, including conditional exports. Only
   // a declared, unresolved npm import can authorize another registry fetch.
   async function bundle(args: string[]): Promise<void> {
+    const trace =
+      !inputs && Boolean(locks.npm ?? locks.pnpm) && !args.includes('--packages=external')
     const result = await vm.exec(
       '/tmp/package/bin/esbuild',
       [
         ...args,
         ...aliases,
+        ...(trace ? ['--metafile=/tmp/imports.json'] : []),
         '--bundle',
         '--target=es2022',
         '--loader:.ttf=file',
@@ -337,22 +524,35 @@ export async function buildJS(
       ],
       { cwd: SOURCE },
     )
+    let graph: BundleGraph | undefined
     if (result.exitCode === 0) {
-      return
-    }
-    if (inputs) {
+      if (!trace) {
+        return
+      }
+      const report = await vm.exec('cat', ['/tmp/imports.json'], { maxBuffer: 32 * 1024 ** 2 })
+      if (report.exitCode !== 0) {
+        throw new Error('Could not read the bundle dependency graph.')
+      }
+      graph = { meta: parse(report.stdout), locked: locks, contexts }
+    } else if (inputs) {
       throw new Error(result.stderr || 'Could not bundle the locked project.')
     }
-    const pending = missingPackages(result.stderr, manifests, installed)
+    const pending = missingPackages(result.stderr, manifests, installed, graph)
     if (pending.size === 0) {
+      if (result.exitCode === 0) {
+        return
+      }
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
     // The guest must finish extracting a package before a second importer links it.
-    for (const [key, { name, directory, spec }] of pending) {
-      // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
-      const pin = await resolvePackage(locks, name, spec)
+    for (const [key, { name, directory, spec, pin: guarded }] of pending) {
+      const pin =
+        guarded ??
+        // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
+        (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
+      const dest = packageDirectory(name, pin, stores, contexts)
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      await install(vm, name, directory, src, pin, manifests, log)
+      await install(vm, name, directory, src, pin, dest, manifests, log)
       installed.add(key)
     }
     await bundle(args)
