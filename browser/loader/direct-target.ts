@@ -106,7 +106,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
     repository: {
       ...blank(importStorageKey(name)),
       contract: 'imported',
-      imageState: 'read',
+      imageState: images.length > 0 ? 'read' : 'none',
       images,
       importKind: 'local',
       scannedAt: Date.now(),
@@ -132,7 +132,11 @@ async function buildTarget(
       .filter((output): output is Inventory & { sbom: File } => output.sbom !== undefined)
       .map(async ({ artifact, sbom, scope }, index) => ({
         service: artifact.name,
-        reference: [sha, scope, index === 0 ? declared?.scope : undefined]
+        reference: [
+          sha,
+          scope,
+          index === 0 && artifact !== declared?.artifact ? declared?.scope : undefined,
+        ]
           .filter(Boolean)
           .join(' · '),
         source: 'Direct browser build',

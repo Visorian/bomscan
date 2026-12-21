@@ -140,7 +140,10 @@ function summary({ repository: entry, findings, matches }: Snapshot) {
         (pkg) => pkg.locations?.some((location) => location.path === image.service) === true,
       ).length,
     })),
-    components: entry.images.reduce((sum, item) => sum + item.components, 0),
+    components:
+      entry.images.length > 0
+        ? entry.images.reduce((sum, item) => sum + item.components, 0)
+        : matches.length,
     packages: matches.length,
     findings: findings.length,
     matchedAt: entry.matchedAt,
