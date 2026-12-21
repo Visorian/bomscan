@@ -387,9 +387,15 @@ export async function extractTarPackageJsons(
   tgz: Uint8Array<ArrayBuffer>,
   options: ExtractOptions = {},
 ): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
-  const extractor = new TarStreamExtractor({ stripTopDir: true, ...options })
-  const stream = new Blob([tgz]).stream().pipeThrough(new DecompressionStream('gzip'))
-  const reader = stream.getReader()
+  return await extractGzipTar(new Blob([tgz]).stream(), { stripTopDir: true, ...options })
+}
+
+export async function extractGzipTar(
+  source: ReadableStream<Uint8Array<ArrayBuffer>>,
+  options: ExtractOptions,
+): Promise<Map<string, Uint8Array<ArrayBuffer>>> {
+  const extractor = new TarStreamExtractor(options)
+  const reader = source.pipeThrough(new DecompressionStream('gzip')).getReader()
   try {
     let chunk = await reader.read()
     while (!chunk.done) {

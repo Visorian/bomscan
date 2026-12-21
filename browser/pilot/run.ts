@@ -1,9 +1,7 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
-import { compileGo } from './go-build.ts'
-import { goTrace } from './go-driver.ts'
+import { goList } from './go-driver.ts'
 import { makeGoBuild } from './go-make.ts'
-import { jobsFor } from './go-plan.ts'
-import { checkoutVersion, inventorySDK, requestedSDK, selectSDK } from './go-sdk.ts'
+import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
 import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
 import { buildJS, nextRoutes } from './javascript.ts'
@@ -73,7 +71,6 @@ async function goBuild(
   module: WebAssembly.Module,
   sources: ReadonlyMap<string, Uint8Array>,
   target: ReturnType<typeof targetFor>,
-  allowMetadata: boolean,
   revision?: GoRevision,
 ) {
   const plan = target.runtime
@@ -101,92 +98,77 @@ async function goBuild(
     )
   }
   log(`Using Go ${sdk.version} for Linux amd64`)
-  // When the native builder only needs build info, run the same go list
-  // against the project and let the shared shim encode the scan input.
   const makefile = sources.get('Makefile')
-  let selection: string[] | undefined
-  if (plan?.workDir !== undefined) {
-    const encode = new TextEncoder()
-    const decoder = new TextDecoder()
-    const args =
-      plan.buildArgs ??
-      (plan.makeTarget !== undefined && makefile
-        ? makeGoBuild(
-            decoder.decode(makefile),
-            plan.makeTarget,
-            plan.makeOutput,
-            sources,
-            plan.defaultMake,
-          )
-        : undefined)
-    if (plan.makeTarget !== undefined && !args) {
-      throw new Error(`Could not verify the Go command and output for make ${plan.makeTarget}.`)
-    }
-    if (args) {
-      const command = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
-      selection = array(parse(decoder.decode(command))).map((arg) => string(arg))
-    }
-    if (args && selection && allowMetadata) {
-      const { output: listing, downloaded } = await goTrace(files, target.entry, true, log, {
-        directory: sdk.directory,
-        selection,
-        scanOnly: true,
-      })
-      // The native shim inspects Git after go list. At the official image's
-      // GOPATH root, downloaded modules are untracked files inside the checkout.
-      const modified = revision?.modified === true || (plan.workDir === '/go' && downloaded)
-      const metadata = JSON.stringify({
-        args,
-        goVersion: `go${sdk.version}`,
-        goos: 'linux',
-        goarch: 'amd64',
-        goamd64: 'v1',
-        cgoEnabled: '0',
-        workDir: plan.workDir,
-        stage: plan.builderStage ?? 0,
-        command: plan.builderCommand ?? 0,
-        ...(revision
-          ? {
-              mainVersion: revision.tag + (modified ? '+dirty' : ''),
-              vcs: [
-                { key: 'vcs', value: 'git' },
-                { key: 'vcs.revision', value: revision.sha },
-                { key: 'vcs.time', value: revision.time },
-                { key: 'vcs.modified', value: String(modified) },
-              ],
-            }
-          : {}),
-      })
-      const data = await helper(module, 'go-elf', encode.encode(listing), metadata)
-      log('Generated scan-only Go build information. No runnable executable was compiled.')
-      return { data, scanOnly: true }
-    }
+  const encode = new TextEncoder()
+  const decoder = new TextDecoder()
+  const command =
+    plan?.buildArgs ??
+    (plan?.makeTarget !== undefined && makefile
+      ? makeGoBuild(
+          decoder.decode(makefile),
+          plan.makeTarget,
+          plan.makeOutput,
+          sources,
+          plan.defaultMake,
+        )
+      : undefined)
+  if (plan?.makeTarget !== undefined && !command) {
+    throw new Error(`Could not verify the Go command and output for make ${plan.makeTarget}.`)
   }
-  const { output: trace } = await goTrace(files, target.entry, target.runtime !== undefined, log, {
-    directory: sdk.directory,
-    ...(revision ? { revision } : {}),
-    ...(selection ? { selection } : {}),
+  // With no builder command the runtime may copy a missing prebuilt file.
+  // Describe that file to the native shim without building or executing it.
+  const args = command ?? [
+    'build',
+    '-trimpath',
+    '-o',
+    plan?.binary ?? '/s/app',
+    files.has('/s/vendor/modules.txt') ? '-mod=vendor' : '-mod=readonly',
+  ]
+  async function select(entry: string) {
+    if (!command) {
+      args.push(entry)
+    }
+    const query = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
+    return array(parse(decoder.decode(query))).map((arg) => string(arg))
+  }
+  const selection =
+    command || target.entry
+      ? await select(target.entry)
+      : { requireSingle: plan !== undefined, select }
+  const { output: listing, downloaded } = await goList(files, sdk.directory, log, selection)
+  // The native shim inspects Git after go list. At the official image's
+  // GOPATH root, downloaded modules are untracked files inside the checkout.
+  const modified = revision?.modified === true || (plan?.workDir === '/go' && downloaded)
+  // A local prebuild used cmd/go's version stamping. Ignore release tags
+  // belonging to a different major of the checked-out module.
+  const stamp =
+    revision !== undefined &&
+    (command !== undefined || matchesModule(revision.tag, sources.get('go.mod')))
+  const metadata = JSON.stringify({
+    args,
+    goVersion: `go${sdk.version}`,
+    goos: 'linux',
+    goarch: 'amd64',
+    goamd64: 'v1',
+    cgoEnabled: '0',
+    workDir: plan?.workDir ?? '/s',
+    stage: plan?.builderStage ?? 0,
+    command: plan?.builderCommand ?? 0,
+    ...(stamp
+      ? {
+          mainVersion: revision.tag + (modified ? '+dirty' : ''),
+          vcs: [
+            { key: 'vcs', value: 'git' },
+            { key: 'vcs.revision', value: revision.sha },
+            { key: 'vcs.time', value: revision.time },
+            { key: 'vcs.modified', value: String(modified) },
+          ],
+        }
+      : {}),
   })
-  const jobs = jobsFor(trace, files)
-  // Large Go modules can contain hundreds of megabytes for other targets.
-  // Leave only compiler inputs reachable while workers allocate their heaps.
-  const used = new Set(jobs.flatMap((job) => job.files))
-  for (const [path, bytes] of files) {
-    if (!used.has(path)) {
-      files.delete(path)
-    } else if (bytes.byteLength !== bytes.buffer.byteLength) {
-      files.set(path, bytes.slice())
-    }
-  }
-  log(`Prepared ${String(jobs.length)} jobs in the browser`)
-  const data = await compileGo(
-    jobs,
-    files,
-    log,
-    sdk.directory,
-    Number(sdk.version.slice(2, sdk.version.lastIndexOf('.'))),
-  )
-  return { data, scanOnly: false }
+  const data = await helper(module, 'go-elf', encode.encode(listing), metadata)
+  log('Generated scan-only Go build information. No runnable executable was compiled.')
+  return data
 }
 
 async function run(request: BuildRequest): Promise<void> {
@@ -331,10 +313,7 @@ async function run(request: BuildRequest): Promise<void> {
     postMessage({ outputs: [scan], sha })
     return
   }
-  // A later setcap RUN needs the actual build output in the native builder.
-  const allowMetadata = request.scripts !== 'run' && target.runtime?.capability === undefined
-  const direct =
-    allowMetadata && target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
+  const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
   const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes && !direct)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
@@ -343,7 +322,6 @@ async function run(request: BuildRequest): Promise<void> {
       ? await projectBuild(files, executables, go, target, log, approve)
       : undefined
   let data: Uint8Array<ArrayBuffer>
-  let scanOnly = false
   let scope: string
   if (go) {
     if (!(generated instanceof Map) && files.has('package.json')) {
@@ -397,18 +375,13 @@ async function run(request: BuildRequest): Promise<void> {
         )
       }
     }
-    const output = await goBuild(
+    data = await goBuild(
       module,
       sources,
       target,
-      allowMetadata,
       revision ? { ...revision, sha, modified } : undefined,
     )
-    data = output.data
-    scanOnly = output.scanOnly
-    scope = scanOnly
-      ? 'Scanned Go build information only. The ELF is not runnable.'
-      : 'Scanned the Linux executable.'
+    scope = 'Scanned Go build information only. The ELF is not runnable.'
     if (files.has('package.json') && !generated) {
       scope += ' No frontend build script ran.'
     }
@@ -436,8 +409,7 @@ async function run(request: BuildRequest): Promise<void> {
       scope = `Scanned route bundles and detected entries. ${imports} This omits Next.js production output and generated files.`
     }
   }
-  const binaryName = scanOnly ? `${name}.buildinfo.elf` : name
-  const filename = go ? binaryName : `${name}.tar`
+  const filename = go ? `${name}.buildinfo.elf` : `${name}.tar`
   async function inventory(
     bytes: Uint8Array<ArrayBuffer>,
     path: string,
@@ -474,7 +446,7 @@ async function run(request: BuildRequest): Promise<void> {
       : ''
   if (runtime?.base.startsWith('gcr.io/distroless/') === true || runtime?.base === 'scratch') {
     const root = await assembleRuntime(runtime, data, log, { files, executables })
-    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. ${scanOnly ? 'The ELF contains Go build information only and cannot run independently.' : 'Only the executable and CycloneDX are kept.'}`
+    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. The ELF contains Go build information only and cannot run independently.`
     const result = await inventory(root, filename, description + coverage, 'runtime', data)
     postMessage({ outputs: [result], sha })
     return
@@ -497,9 +469,7 @@ async function run(request: BuildRequest): Promise<void> {
   if (target.runtime) {
     const plan = target.runtime
     try {
-      log(
-        `Assembling ${plan.base} with ${scanOnly ? 'Go build information' : 'the executable'} at ${plan.binary}`,
-      )
+      log(`Assembling ${plan.base} with Go build information at ${plan.binary}`)
       const downloads =
         plan.downloads && plan.downloads.length > 0
           ? await downloadRuntimeFiles(plan.downloads, approve, log)
@@ -509,9 +479,7 @@ async function run(request: BuildRequest): Promise<void> {
       if (plan.downloads && plan.downloads.length > 0) {
         description += ` Includes ${plan.downloads.map((entry) => entry.path).join(', ')}.`
       }
-      if (scanOnly) {
-        description += ' Contains scan-only Go build information. The application cannot run.'
-      }
+      description += ' Contains scan-only Go build information. The application cannot run.'
       if (plan.upgrade || plan.packages.length > 0) {
         description += ' Alpine package scripts were disabled.'
       }

@@ -35,7 +35,7 @@ export async function bundleSite(out: string, build: string): Promise<void> {
 }
 
 export async function bundlePilot(out: string): Promise<void> {
-  const entries = ['run', 'go-worker', 'pnpm-install', 'source-inventory', 'runner']
+  const entries = ['run', 'pnpm-install', 'source-inventory', 'runner']
   await Promise.all(
     entries.map(async (name) => {
       const built = await Bun.build({
@@ -44,7 +44,7 @@ export async function bundlePilot(out: string): Promise<void> {
         target: 'browser',
         external: ['*/pnpm-install.js', '*/source-inventory.js', '*/runner.js'],
         naming: `${name}.js`,
-        format: name === 'go-worker' ? 'iife' : 'esm',
+        format: 'esm',
         minify: true,
       })
       if (!built.success) {

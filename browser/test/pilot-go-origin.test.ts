@@ -5,6 +5,15 @@ import { createHash } from 'node:crypto'
 import { fields, parse, string } from '../../shared/json.ts'
 import { readOrigin } from '../pilot/go-origin.ts'
 
+async function contents(files: Awaited<ReturnType<typeof readOrigin>>) {
+  const result: [string, Uint8Array][] = []
+  for (const file of files) {
+    // oxlint-disable-next-line no-await-in-loop -- the module archive reads files in order.
+    result.push([file.path, await file.open()])
+  }
+  return result
+}
+
 const commit = 'a'.repeat(40)
 const content = 'package demo\n'
 const sha = createHash('sha1')
@@ -62,7 +71,9 @@ test('reads each GitHub blob once and keeps every module path and inherited lice
     return new Response(url.endsWith('/LICENSE') ? '' : content)
   }
   try {
-    const result = await readOrigin('https://github.com/example/lib.git', commit, 'demo', () => {})
+    const entries = await readOrigin('https://github.com/example/lib.git', commit, 'demo', () => {})
+    assert.equal(files.length, 0, 'enumerating the tree should not load every blob')
+    const result = await contents(entries)
     assert.deepEqual(result.map(([name]) => name).toSorted(), ['LICENSE', 'copy.go', 'foo bar.go'])
     assert.equal(new TextDecoder().decode(new Map(result).get('copy.go')), content)
     const base = `https://raw.githubusercontent.com/example/lib/${commit}`
@@ -75,7 +86,8 @@ test('reads each GitHub blob once and keeps every module path and inherited lice
 const gitlabURL = 'https://gitlab.com/example/module'
 const repository = 'https://gitlab.com/api/v4/projects/example%2Fmodule/repository'
 const graphURL = 'https://gitlab.com/api/graphql'
-const read = async () => await readOrigin(gitlabURL, commit, '', () => {})
+const read = async (revision = commit) =>
+  await contents(await readOrigin(gitlabURL, revision, '', () => {}))
 const pathsPattern = /"(\d+\.go)"/gu
 
 function treePage(nodes: unknown[], endCursor: string | null = null) {
@@ -185,7 +197,7 @@ test('retries a GitLab download with cached metadata and verifies the cached fil
     assert.deepEqual([pages, batches], [1, 3])
     // The same Git object in another revision needs a fresh tree, but
     // neither its size nor its contents need to be queried again.
-    assert.deepEqual(await readOrigin(gitlabURL, 'b'.repeat(40), '', () => {}), expected)
+    assert.deepEqual(await read('b'.repeat(40)), expected)
     assert.deepEqual([pages, batches], [2, 3])
     const key = [...stored.keys()].find((url) => url.includes('/blobs/'))
     assert.ok(key !== undefined)

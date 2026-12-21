@@ -2,13 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
 import { staticTarget } from '../pilot/distroless.ts'
-import {
-  checkoutVersion,
-  packageFlags,
-  requestedSDK,
-  selectSDK,
-  responseFile,
-} from '../pilot/go-sdk.ts'
+import { checkoutVersion, requestedSDK, selectSDK } from '../pilot/go-sdk.ts'
 import { verifiedRelease } from '../pilot/repository.ts'
 import { targetFor } from '../pilot/target.ts'
 
@@ -31,6 +25,14 @@ test('shallow builds use the module major only for implicit Go output', () => {
   assert.equal(checkoutVersion(sha, date, unversioned, true, 'v1.2.3'), 'v1.2.3')
   assert.equal(checkoutVersion(sha, date, mod, true, 'v4.2.1'), 'v4.2.1')
   assert.equal(checkoutVersion(sha, date, mod, false, 'v3.2.1'), 'v3.2.1')
+  const dotted = encode('module gopkg.in/example/tool.v3\n')
+  assert.equal(checkoutVersion(sha, date, dotted, true, 'v3.2.1'), 'v3.2.1')
+  assert.equal(
+    checkoutVersion(sha, date, dotted, true, 'v1.0.0'),
+    'v3.0.0-20260309140701-abcdabcdabcd',
+  )
+  const ordinary = encode('module example.org/tool.v3\n')
+  assert.equal(checkoutVersion(sha, date, ordinary, true, 'v1.0.0'), 'v1.0.0')
 })
 
 test('maps an amd64 Distroless tag to its index and rejects other architectures', () => {
@@ -66,28 +68,6 @@ test('uses the builder SDK or the project release file and fetches only the sele
     missing: true,
   })
   assert.throws(() => selectSDK({ default: '../bad', versions: ['../bad'] }))
-})
-
-test('keeps build tags and explicit module mode when planning a full Go build', () => {
-  const list = ['list', '-deps', '-json=Name', '-tags=netgo,sqlite', '-mod=readonly', './cmd/app']
-  assert.deepEqual(packageFlags(list, true), ['-mod=readonly', '-tags=netgo,sqlite'])
-  assert.deepEqual(packageFlags(['list', '-tags=feature', '.'], true), [
-    '-mod=vendor',
-    '-tags=feature',
-  ])
-  assert.deepEqual(packageFlags([], false), ['-mod=readonly'])
-})
-
-test('uses the response syntax of the compiler it invokes', () => {
-  const values = ['-p', 'a b', String.raw`a\b`, 'a\nb']
-  assert.equal(
-    responseFile(values, 25),
-    String.raw`-p
-a b
-a\\b
-a\nb`,
-  )
-  assert.equal(responseFile(values, 27), values.map((value) => JSON.stringify(value)).join('\n'))
 })
 
 test('confirms the exact release ref and commit before stamping a main module', async () => {

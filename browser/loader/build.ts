@@ -3,7 +3,7 @@ import type { BuildRequest } from '../pilot/repository.ts'
 
 const goFetchFailure = /\bGet "(https:\/\/[^"\s]+)": net\/http: fetch\(\) failed/gu
 
-/** Keep compiler output in the log so one failed command cannot fill the page. */
+/** Keep command output in the log so one failed command cannot fill the page. */
 export function buildFailure(error: unknown): { message: string; details?: string } {
   const fallback = 'The build failed.'
   if (!(error instanceof Error)) {
@@ -36,7 +36,7 @@ export function buildFailure(error: unknown): { message: string; details?: strin
   return { message: details || fallback }
 }
 
-/** One disposable compiler per build. Only an explicit answer releases the requested URL. */
+/** One disposable worker per build. Only an explicit answer releases the requested URL. */
 export async function buildProject(
   request: BuildRequest,
   signal: AbortSignal,

@@ -6,8 +6,26 @@ const goImage =
 const pin = /^go(?=1\.)/u
 const release = /^1\.\d+(?:\.\d+)?$/u
 const imageVersion = /^ENV GOLANG_VERSION=(1\.\d+\.\d+)$/mu
-const majorModule = /^\s*module\s+["`]?[^`"\s]+\/(v[2-9]\d*|v1\d+)["`]?\s*(?:\/\/.*)?$/mu
+const modulePath = /^\s*module\s+["`]?([^`"\s]+)["`]?\s*(?:\/\/.*)?$/mu
+const majorSuffix = /\/(v[2-9]\d*|v1\d+)$/u
+const gopkgSuffix = /\.(v\d+)(?:-unstable)?$/u
 const nonDigits = /\D/gu
+
+function moduleMajor(mod?: Uint8Array): string | undefined {
+  const path = mod && modulePath.exec(new TextDecoder().decode(mod))?.[1]
+  if (path === undefined) {
+    return undefined
+  }
+  // Go recognizes dotted major versions only on gopkg.in.
+  return (path.startsWith('gopkg.in/') ? gopkgSuffix : majorSuffix).exec(path)?.[1]
+}
+
+export function matchesModule(tag: string, mod?: Uint8Array): boolean {
+  const major = moduleMajor(mod)
+  return major === undefined
+    ? tag.startsWith('v0.') || tag.startsWith('v1.')
+    : tag.startsWith(`${major}.`)
+}
 
 // For an untagged shallow checkout Go uses the main module's major.
 // The native explicit-output shim instead stamps v0 for every major.
@@ -18,19 +36,12 @@ export function checkoutVersion(
   implicitOutput: boolean,
   tag?: string,
 ): string {
-  const major =
-    implicitOutput && mod ? majorModule.exec(new TextDecoder().decode(mod))?.[1] : undefined
   // The shim uses git describe directly. A native implicit build ignores
   // tags whose major version doesn't match the module path.
-  if (tag !== undefined) {
-    const compatible =
-      major === undefined
-        ? tag.startsWith('v0.') || tag.startsWith('v1.')
-        : tag.startsWith(`${major}.`)
-    if (!implicitOutput || compatible) {
-      return tag
-    }
+  if (tag !== undefined && (!implicitOutput || matchesModule(tag, mod))) {
+    return tag
   }
+  const major = implicitOutput ? moduleMajor(mod) : undefined
   const timestamp = time.replaceAll(nonDigits, '')
   if (timestamp.length !== 14) {
     throw new Error('Invalid Git commit timestamp.')
@@ -95,32 +106,4 @@ export interface GoRevision {
   time: string
   tag: string
   modified: boolean
-}
-
-export interface GoBuildSettings {
-  directory: string
-  revision?: GoRevision
-  selection?: string[]
-  scanOnly?: boolean
-}
-
-// The shared Go shim has already parsed the Dockerfile arguments into
-// go list flags. Forward only options that affect package selection.
-export function packageFlags(selection: string[], vendored: boolean): string[] {
-  const vendor = vendored && !selection.includes('-mod=readonly')
-  return [
-    vendor ? '-mod=vendor' : '-mod=readonly',
-    ...selection.filter((flag) => flag.startsWith('-tags=')),
-  ]
-}
-
-// Go 1.27 changed response files from escaped lines to JSON strings.
-export function responseFile(args: string[], minor: number): string {
-  return args
-    .map((arg) =>
-      minor >= 27
-        ? JSON.stringify(arg)
-        : arg.replaceAll('\\', String.raw`\\`).replaceAll('\n', String.raw`\n`),
-    )
-    .join('\n')
 }

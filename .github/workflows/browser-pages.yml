@@ -82,7 +82,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Check whether the PR changes site packaging
+      - name: Select the smallest browser check for this PR
         if: github.event_name == 'pull_request'
         id: scope
         env:
@@ -91,10 +91,16 @@ jobs:
           if git diff --quiet --no-renames "$BASE" HEAD -- \
             .github/workflows/browser-pages.yml browser/scripts browser/patches \
             browser/NOTICE.md browser/bun.lock browser/package.json browser/pins.json \
-            'browser/pilot/go-*.ts' \
             engine/go.mod engine/go.sum engine/cmd/bomscan-browser engine/cmd/bomscan-pilot \
             engine-vm/pins.json package.json tools/build-engine.ts tools/engine-version.ts; then
-            echo 'scripts_only=true' >> "$GITHUB_OUTPUT"
+            # The offline fixture runs the Go scan through the bundled worker.
+            if git diff --quiet --no-renames "$BASE" HEAD -- \
+              'browser/pilot/go-*.ts' browser/pilot/{run,inputs,messages,repository,runtime,target,tar-manifests}.ts \
+              shared/{json,settings-model}.ts; then
+              echo 'mode=scripts' >> "$GITHUB_OUTPUT"
+            else
+              echo 'mode=go' >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Set up Bun
@@ -103,11 +109,10 @@ jobs:
           bun-version-file: package.json
 
       - name: Set up Go
+        if: steps.scope.outputs.mode != 'scripts'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: engine/go.mod
-          # The plan test only runs go build -n on a local fixture.
-          cache: ${{ steps.scope.outputs.scripts_only != 'true' }}
           cache-dependency-path: engine/go.sum
 
       - name: Install
@@ -119,13 +124,17 @@ jobs:
         run: bun run --cwd browser check
 
       - name: Bundle the dashboard, loaders and workers
-        if: steps.scope.outputs.scripts_only == 'true'
+        if: steps.scope.outputs.mode != ''
         run: |
           bun run build --mode pages --base ./
           bun browser/scripts/bundle.ts
 
+      - name: Scan the offline Go fixture
+        if: steps.scope.outputs.mode == 'go'
+        run: bun browser/scripts/check-go-proxy.ts --from-bundle
+
       - name: Build the static site
-        if: steps.scope.outputs.scripts_only != 'true'
+        if: steps.scope.outputs.mode == ''
         env:
           BOMSCAN_GITHUB_CLIENT_ID: ${{ vars.BOMSCAN_GITHUB_CLIENT_ID }}
         run: bun run --cwd browser build

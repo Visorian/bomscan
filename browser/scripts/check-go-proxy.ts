@@ -1,45 +1,115 @@
-// Exercise the packaged cmd/go at the Fetch boundary. WebKit preflights an
-// explicit User-Agent, which the Go module proxy does not allow.
+// Exercise the packaged worker with one command and a local module. WebKit
+// preflights an explicit User-Agent, which the Go proxy does not allow.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { gzipSync } from 'node:zlib'
 
-import { goTrace } from '../pilot/go-driver.ts'
+import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
+import { buildScanner, buildToolchains } from './pilot-wasm.ts'
 
-const pilot = fileURLToPath(new URL('../dist/pilot/', import.meta.url))
-await import(join(pilot, 'wasm_exec.js'))
-const original = globalThis.fetch
+// Worker-only PRs reuse the script bundle and need no guest image or runtime downloads.
+const fromBundle = process.argv.includes('--from-bundle')
+const worker = new URL(
+  fromBundle ? '../.cache/scripts/pilot/run.js' : '../dist/pilot/run.js',
+  import.meta.url,
+)
+const pilot = fileURLToPath(new URL('.', worker))
+if (fromBundle) {
+  buildToolchains(pilot)
+  buildScanner(pilot)
+}
+const sha = 'a'.repeat(40)
+const app = new Map([
+  ['go.mod', 'module example.org/app\n\ngo 1.26\n\nrequire example.org/demo v1.0.0\n'],
+  [
+    'go.sum',
+    `example.org/demo v1.0.0 h1:zVGzc5ybZHWH4NHBHAOUyStch0KrjKWOwDS5vS3lUzw=
+example.org/demo v1.0.0/go.mod h1:WEmBxSat7swVo/evmgSH0U3rJT5tD3GSWMknNGfcpJc=
+`,
+  ],
+  ['cmd/tool/main.go', 'package main\nimport _ "example.org/demo"\nfunc main() {}\n'],
+])
+const dependency = new Map([
+  ['go.mod', 'module example.org/demo\n'],
+  ['demo.go', 'package demo\n'],
+])
 const requests: Request[] = []
-try {
-  globalThis.fetch = async (input, init) => {
-    if (input === './go.wasm') {
-      return new Response(Bun.file(join(pilot, 'go.wasm')), {
-        headers: { 'Content-Type': 'application/wasm' },
+globalThis.fetch = async (input, init) => {
+  const url = input instanceof Request ? input.url : String(input)
+  if (
+    url === './go.wasm' ||
+    url === './pilot.wasm' ||
+    url === './std.tar.gz' ||
+    url === './go-versions.json'
+  ) {
+    return new Response(Bun.file(join(pilot, url)))
+  }
+  const { origin, pathname } = new URL(url, location.href)
+  if (origin === 'https://proxy.golang.org') {
+    requests.push(new Request(input, init))
+    if (pathname.endsWith('.zip')) {
+      // A storage redirect failed. The worker must reconstruct and verify the ZIP.
+      throw new TypeError('Load failed')
+    }
+    if (pathname.endsWith('.mod')) {
+      return new Response(dependency.get('go.mod'))
+    }
+    return Response.json({
+      Version: 'v1.0.0',
+      Time: '2000-01-01T00:00:00Z',
+      Origin: { VCS: 'git', URL: 'https://github.com/example/demo', Hash: sha },
+    })
+  }
+  const repo = pathname.split('/').includes('app') ? app : dependency
+  if (origin === 'https://api.github.com') {
+    if (pathname.endsWith('/commits/HEAD')) {
+      return Response.json({
+        sha,
+        commit: { tree: { sha }, committer: { date: '2000-01-01T00:00:00Z' } },
       })
     }
-    if (input === './std.json.gz') {
-      // A module metadata lookup needs no standard library sources.
-      return new Response(gzipSync('{"/g/go.env":""}'))
-    }
-    const request = new Request(input, init)
-    requests.push(request)
-    return request.url.endsWith('.mod')
-      ? new Response('module example.org/demo\n')
-      : Response.json({ Version: 'v1.0.0', Time: '2000-01-01T00:00:00Z' })
+    const tree = [...repo].map(([path, data]) => ({
+      path,
+      type: 'blob',
+      mode: '100644',
+      size: data.length,
+      sha: createHash('sha1')
+        .update(`blob ${String(data.length)}\0${data}`)
+        .digest('hex'),
+    }))
+    return Response.json({ tree, truncated: false })
   }
-  const files = new Map([['/s/go.mod', new TextEncoder().encode('module app\ngo 1.26\n')]])
-  const { output } = await goTrace(files, '', false, console.log, {
-    directory: './',
-    scanOnly: true,
-    selection: ['list', '-m', 'example.org/demo@v1.0.0'],
-  })
-  assert.equal(output.trim(), 'example.org/demo v1.0.0')
-  assert.ok(requests.length > 0)
-  for (const request of requests) {
-    assert.equal(new URL(request.url).origin, 'https://proxy.golang.org')
-    assert.equal(request.headers.has('User-Agent'), false, request.url)
+  if (origin === 'https://raw.githubusercontent.com') {
+    const data = repo.get(pathname.split(`${sha}/`)[1] ?? '')
+    assert.ok(data !== undefined)
+    return new Response(data)
   }
-} finally {
-  globalThis.fetch = original
+  throw new Error(`Unexpected download: ${url}`)
 }
+const result = Promise.withResolvers<BuildResult>()
+Object.assign(globalThis, {
+  location: worker,
+  postMessage(message: BuildMessage) {
+    if ('error' in message) {
+      result.reject(new Error(message.error))
+    } else if ('outputs' in message) {
+      result.resolve(message)
+    }
+  },
+})
+await import(worker.href)
+globalThis.dispatchEvent(
+  new MessageEvent('message', {
+    data: { repository: 'example/app', directory: '', entry: '', ref: '', scripts: 'auto' },
+  }),
+)
+const [output] = (await result.promise).outputs
+assert.equal(output?.artifact.name, 'app.buildinfo.elf')
+assert.ok(output.sbom)
+assert.ok((await output.sbom.text()).includes('pkg:golang/example.org/demo@v1.0.0'))
+assert.ok(requests.length > 0)
+for (const request of requests) {
+  assert.equal(request.headers.has('User-Agent'), false, request.url)
+}
+process.stdout.write('Verified the scan-only Go artifact and module inventory.\n')

@@ -1,9 +1,10 @@
-// In-memory callback interface for Go’s syscall/js filesystem. Each tool sees only its own inputs.
+// In-memory callback interface for the Go driver’s syscall/js filesystem.
 export interface FileData {
   readonly inode: number
   entries?: Set<string>
   data: Uint8Array
   size: number
+  deflated?: boolean
 }
 
 interface Handle {
@@ -57,8 +58,7 @@ export function mount(
 ): void {
   const handles = new Map<number, Handle>()
   let descriptor = 2
-  // cmd/go discovers packages via readdir. The individual tools only open
-  // named files, so they don't need to traverse a directory tree.
+  // cmd/go discovers packages via readdir.
   function register(path: string, entry: FileData) {
     files.set(path, entry)
     if (path === '/') {
@@ -93,12 +93,33 @@ export function mount(
   }
   const fs = {
     constants: flags,
+    mountZip(
+      archive: string,
+      name: string,
+      offset: number,
+      length: number,
+      size: number,
+      deflated: boolean,
+    ) {
+      const zip = files.get(archive)
+      if (
+        !zip ||
+        files.has(name) ||
+        offset < 0 ||
+        offset + length > zip.size ||
+        (!deflated && length !== size)
+      ) {
+        return false
+      }
+      register(name, { ...file(zip.data.subarray(offset, offset + length)), size, deflated })
+      return true
+    },
     stat: byName,
     lstat: byName,
     fstat(fd: number, done: Reply) {
       stat(handles.get(fd)?.file, done)
     },
-    open(path: string, mode: number, _permissions: number, done: Reply) {
+    async open(path: string, mode: number, _permissions: number, done: Reply) {
       const name = resolve(path)
       let entry = files.get(name)
       if (entry && mode & flags.O_CREAT && mode & flags.O_EXCL) {
@@ -112,6 +133,23 @@ export function mount(
       if (!entry) {
         done({ code: 'ENOENT' })
         return
+      }
+      // Only open descriptors hold the expanded source. Closing the file
+      // releases it while the verified ZIP stays available for later reads.
+      if (entry.deflated === true) {
+        try {
+          const stream = new Blob([entry.data.slice()]).stream()
+          const bytes = new Response(stream.pipeThrough(new DecompressionStream('deflate-raw')))
+          const data = new Uint8Array(await bytes.arrayBuffer())
+          if (data.length !== entry.size) {
+            done({ code: 'EIO' })
+            return
+          }
+          entry = { ...entry, data }
+        } catch {
+          done({ code: 'EIO' })
+          return
+        }
       }
       descriptor++
       handles.set(descriptor, { file: entry, offset: mode & flags.O_APPEND ? entry.size : 0 })
@@ -164,7 +202,7 @@ export function mount(
       const start = pos ?? handle.offset
       const entry = handle.file
       if (start + length > entry.data.length) {
-        const grown = new Uint8Array(Math.max(4096, 2 * entry.data.length, start + length))
+        const grown = new Uint8Array(Math.max(2 * entry.data.length, start + length))
         grown.set(entry.data)
         entry.data = grown
       }

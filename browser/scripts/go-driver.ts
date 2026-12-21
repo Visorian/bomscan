@@ -3,11 +3,12 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 
+import { packTar } from '../pilot/tar-manifests.ts'
+import type { TarFileEntry } from '../pilot/tar-manifests.ts'
 import { originOverlay } from './go-origin.ts'
-import { vcsOverlay } from './go-vcs.ts'
 
 // A single cmd/go instance exclusively owns the in-memory filesystem and cache.
-// js/wasm has neither file locks nor subprocesses to query "compile -V=full".
+// The js/wasm port does not implement file locks.
 const locks = `package filelock
 
 type lockType int8
@@ -23,15 +24,6 @@ function buildCommand(out: string, root: string) {
   const temp = mkdtempSync('/tmp/bomscan-go-driver.')
   try {
     const base = join(root, 'src/cmd/go/internal')
-    const source = join(base, 'work/buildid.go')
-    const body = readFileSync(source, 'utf8')
-    const target = 'func (b *Builder) toolID(name string) string {'
-    if (!body.includes(target)) {
-      throw new Error('Unrecognized Go SDK toolID implementation.')
-    }
-    const patched = body
-      .replace('import (', 'import (\n"runtime"')
-      .replace(target, `${target}\nif cfg.BuildN {return name+" version "+runtime.Version()}`)
     // Let the browser supply User-Agent. Go 1.27 sets it explicitly, which
     // makes WebKit preflight a header the Go module proxy does not allow.
     const http = join(base, 'web/http.go')
@@ -42,18 +34,14 @@ function buildCommand(out: string, root: string) {
     const webFile = join(temp, 'http.go')
     writeFileSync(webFile, web)
     const lockFile = join(temp, 'filelock_other.go')
-    const buildIDFile = join(temp, 'buildid.go')
     writeFileSync(lockFile, locks)
-    writeFileSync(buildIDFile, patched)
     const overlay = join(temp, 'overlay.json')
     writeFileSync(
       overlay,
       JSON.stringify({
         Replace: {
           ...originOverlay(temp, base),
-          ...vcsOverlay(temp, base),
           [http]: webFile,
-          [source]: buildIDFile,
           [join(base, 'lockedfile/internal/filelock/filelock_other.go')]: lockFile,
         },
       }),
@@ -93,7 +81,7 @@ function buildCommand(out: string, root: string) {
 /** Package the SDK, independent of any repository a user will later choose. */
 export function prepareDriver(out: string, root: string): void {
   buildCommand(out, root)
-  const files = new Map<string, string>()
+  const files: TarFileEntry[] = []
   function collect(dir: string) {
     for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
       const path = join(dir, entry.name)
@@ -103,12 +91,11 @@ export function prepareDriver(out: string, root: string): void {
       if (entry.isDirectory()) {
         collect(path)
       } else if (entry.isFile()) {
-        files.set(`/g/${path}`, readFileSync(join(root, path)).toString('base64'))
+        files.push({ path, bytes: readFileSync(join(root, path)) })
       }
     }
   }
   collect('src')
-  collect('pkg/include')
-  files.set('/g/go.env', readFileSync(join(root, 'go.env')).toString('base64'))
-  writeFileSync(join(out, 'std.json.gz'), gzipSync(JSON.stringify(Object.fromEntries(files))))
+  files.push({ path: 'go.env', bytes: readFileSync(join(root, 'go.env')) })
+  writeFileSync(join(out, 'std.tar.gz'), gzipSync(packTar(files)))
 }
