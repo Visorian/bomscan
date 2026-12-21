@@ -8,11 +8,11 @@ import type { PackageSet } from './lock-inventory.ts'
 import type { BuildLog, Inventory } from './messages.ts'
 import { pythonPackages } from './python.ts'
 
-const decoder = new TextDecoder('utf-8', { fatal: true })
+const tomlDecoder = new TextDecoder('utf-8', { fatal: true })
 
 function readToml(path: string, bytes: Uint8Array): unknown {
   try {
-    return parseToml(decoder.decode(bytes))
+    return parseToml(tomlDecoder.decode(bytes))
   } catch (error) {
     // Parser messages include source lines. Report the position without copying project data.
     const position =
@@ -39,7 +39,7 @@ export function dependencyBuild(
   log(`Reading pinned dependencies from ${input}`, 25)
   let result: PackageSet
   if (input === 'requirements.txt' || input === 'Pipfile.lock') {
-    const text = decoder.decode(bytes)
+    const text = new TextDecoder().decode(bytes)
     let data: unknown = text
     if (input === 'Pipfile.lock') {
       try {

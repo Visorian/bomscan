@@ -118,6 +118,17 @@ groups = ["dev"]
   }
 })
 
+test('a non-UTF-8 comment in requirements.txt keeps ASCII pins readable', () => {
+  const file = 'requirements.txt'
+  const bytes = Uint8Array.of(
+    ...text.encode('# coding: latin-1\n# caf'),
+    0xe9,
+    ...text.encode('\nrequests==2.32.3\n'),
+  )
+  const result = dependencyBuild(file, new Map([[file, bytes]]), 'app', sha, () => {})
+  assert.deepEqual(Array.from(result.declarations?.keys() ?? []), ['pkg:pypi/requests@2.32.3'])
+})
+
 test('rejects invalid metadata and unpinned lists without reporting a clean scan', () => {
   assert.throws(() => build('Pipfile.lock', '{bad json'), invalidJSON)
   assert.throws(() => build('requirements.txt', 'flask>=1.0'), noPins)
