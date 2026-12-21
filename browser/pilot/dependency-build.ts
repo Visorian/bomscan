@@ -31,6 +31,7 @@ export function dependencyBuild(
   name: string,
   sha: string,
   log: BuildLog,
+  pythonVersion?: string,
 ): Inventory {
   const bytes = files.get(input)
   if (!bytes) {
@@ -49,7 +50,7 @@ export function dependencyBuild(
       }
     }
     log('Selecting pinned Python dependencies', 60)
-    result = pythonPackages(input, data)
+    result = pythonPackages(input, data, undefined, pythonVersion)
   } else {
     const lock = readToml(input, bytes)
     log(`Parsed ${input}`, 45)
@@ -73,7 +74,7 @@ export function dependencyBuild(
     result =
       input === 'Cargo.lock'
         ? cargoPackages(lock, manifests)
-        : pythonPackages(input, lock, manifests.get('pyproject.toml'))
+        : pythonPackages(input, lock, manifests.get('pyproject.toml'), pythonVersion)
   }
   log('Generating the CycloneDX dependency inventory', 76)
   const inventory = dependencyInventory(input, bytes, name, sha, result)

@@ -13,6 +13,7 @@ const repository = ref('')
 const revision = ref('')
 const directory = ref('')
 const entry = ref('')
+const pythonVersion = ref('3.14')
 const scripts = ref<NonNullable<BuildRequest['scripts']>>('auto')
 const log = ref<string[]>([])
 const logOutput = useTemplateRef<HTMLPreElement>('logOutput')
@@ -83,6 +84,7 @@ async function start(): Promise<void> {
     entry: entry.value.trim(),
     ref: revision.value.trim(),
     scripts: scripts.value,
+    pythonVersion: pythonVersion.value.trim() || '3.14',
   }
   clearDownloads()
   controller = new AbortController()
@@ -198,6 +200,24 @@ async function start(): Promise<void> {
               spellcheck="false"
               placeholder="Detect automatically"
           /></label>
+          <label
+            >CPython on Linux x86_64
+            <input
+              v-model="pythonVersion"
+              class="input"
+              :disabled="buildRunning"
+              list="python-versions"
+              placeholder="3.14"
+              autocomplete="off"
+            />
+            <datalist id="python-versions">
+              <option
+                v-for="minor in [15, 14, 13, 12, 11, 10, 9, 8]"
+                :key="minor"
+                :value="`3.${minor}`"
+              />
+            </datalist>
+          </label>
         </div>
         <p>
           Set a Go package directory or comma-separated script paths to skip project scripts and
@@ -291,7 +311,7 @@ details p {
   margin-top: 16px;
 }
 .build-options {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
 }
 label {
   display: grid;

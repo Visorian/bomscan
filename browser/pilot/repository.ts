@@ -10,6 +10,7 @@ export interface BuildRequest {
   ref: string
   directory: string
   entry: string
+  pythonVersion?: string
   scripts?: 'auto' | 'run' | 'skip'
 }
 
