@@ -1,5 +1,6 @@
 import type { FindingLocation } from '../../shared/osv-findings.ts'
 import { extractLockfile } from '../loader/repository.ts'
+import { lockInventory } from './lock-inventory.ts'
 import type { Inventory } from './messages.ts'
 
 /** Reuse the direct scanner on the same checkout. Keep declared dependencies
@@ -40,23 +41,11 @@ export function sourceInventory(
       })
     },
   )
-  const doc = {
-    bomFormat: 'CycloneDX',
-    specVersion: '1.6',
-    version: 1,
-    metadata: {
-      component: { type: 'application', name, version: sha },
-      properties: [{ name: 'bomscan:lockfile', value: path }],
-    },
-    components: [...components.values()],
-  }
   const warning = skipped ? ` Skipped ${String(skipped)} entries without supported versions.` : ''
-  return {
-    artifact: new File([bytes.slice()], path),
-    sbom: new File([JSON.stringify(doc)], `${name}.lock.cdx.json`, { type: 'application/json' }),
-    components: components.size,
+  return lockInventory(path, bytes, name, sha, {
+    components: [...components.values()],
     declarations,
     skipped,
     scope: `Declared dependencies in ${path}, including development packages. Some may be absent from the build.${warning}`,
-  }
+  })
 }
