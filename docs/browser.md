@@ -88,7 +88,7 @@ The browser can reuse immutable GitHub files and npm archives from its HTTP cach
 
 ### Python and Rust
 
-Select **Automatic** and set **Project directory** to the folder containing the lockfile. Bomscan keeps the existing Go or JavaScript build when it finds `go.mod` or `package.json`. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
+Select **Automatic** and set **Project directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
 
 | Input                 | What the SBOM covers                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

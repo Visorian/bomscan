@@ -17,6 +17,7 @@ const HASH = /^[\da-f]{40}$/u
 const SLASH = /^\.\/|\/$/gu
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
 const MIB = 1024 * 1024
+const METADATA_MIB = 16
 
 function hash(value: unknown): string {
   const id = string(value)
@@ -60,37 +61,32 @@ interface BlobEntry {
   mode: string
 }
 
-function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: BuildRequest) {
+type Checkout = BuildRequest | Pick<BuildRequest, 'repository' | 'ref' | 'directory'>
+
+function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Checkout) {
   if (boolean(tree.get('truncated'))) {
     throw new Error('GitHub returned an incomplete source tree. Choose a smaller repository.')
   }
-  const items = array(tree.get('tree'))
-  const roots = new Set<string>()
-  for (const item of items) {
+  const project = new Map<string, unknown>()
+  for (const item of array(tree.get('tree'))) {
     const entry = fields(item)
     const full = string(entry.get('path'))
-    if (
-      entry.get('type') === 'blob' &&
-      full.startsWith(prefix) &&
-      full.lastIndexOf('/') < prefix.length
-    ) {
-      roots.add(full.slice(prefix.length))
+    if (full.startsWith(prefix) && entry.get('type') !== 'tree') {
+      project.set(full.slice(prefix.length), item)
     }
   }
-  const input = dependencyInput(roots, request)
-  const limit = input ? 16 : 192
+  // Docker Library recipe checkouts have no entry point and need their whole tree.
+  const input = 'entry' in request ? dependencyInput(project, request) : undefined
+  const limit = input ? METADATA_MIB : 192
   const list: BlobEntry[] = []
   let total = 0
-  for (const item of items) {
+  function include(path: string) {
+    const item = project.get(path)
+    if (item === undefined) {
+      return
+    }
+    project.delete(path)
     const entry = fields(item)
-    const full = string(entry.get('path'))
-    if (!full.startsWith(prefix) || entry.get('type') === 'tree') {
-      continue
-    }
-    const path = full.slice(prefix.length)
-    if (input && !needsInput(input, path)) {
-      continue
-    }
     if (entry.get('type') !== 'blob') {
       throw new Error(`Submodule ${path} requires a separate checkout.`)
     }
@@ -108,10 +104,15 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Bu
       mode: string(entry.get('mode') ?? '100644'),
     })
   }
+  for (const path of project.keys()) {
+    if (!input || needsInput(input, path)) {
+      include(path)
+    }
+  }
   if (list.length === 0) {
     throw new Error('The selected project directory contains no files.')
   }
-  return { list, input }
+  return { list, input, include }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -162,7 +163,7 @@ function resolveLinks(
 
 /** Resolve one immutable Git tree. Raw blob downloads do not consume the REST request budget. */
 export async function checkout(
-  request: BuildRequest,
+  request: Checkout,
   log: BuildLog,
 ): Promise<{
   files: Map<string, Uint8Array>
@@ -190,7 +191,7 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const { list, input } = entries(
+  const { list, input, include } = entries(
     await github(`${api}/git/trees/${tree}?recursive=1`, true),
     prefix,
     request,
@@ -199,9 +200,13 @@ export async function checkout(
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
   const executables = new Set<string>()
-  const queue = list.values()
+  let next = 0
   async function fetchFiles(): Promise<void> {
-    for (const item of queue) {
+    while (next < list.length) {
+      const item = list[next++]
+      if (!item) {
+        return
+      }
       const encoded = (prefix + item.path)
         .split('/')
         .map((part) => encodeURIComponent(part))
@@ -212,8 +217,14 @@ export async function checkout(
       if (item.mode === '100755') {
         executables.add(item.path)
       }
-      const target = item.mode === '120000' ? links : files
-      target.set(item.path, bytes)
+      if (item.mode === '120000') {
+        links.set(item.path, bytes)
+        if (input) {
+          include(linkTarget(item.path, bytes))
+        }
+      } else {
+        files.set(item.path, bytes)
+      }
       const done = files.size + links.size
       if (done % Math.ceil(list.length / 50) === 0 || done === list.length) {
         log(
@@ -225,6 +236,19 @@ export async function checkout(
   }
   await Promise.all(Array.from({ length: Math.min(list.length, 12) }, fetchFiles))
   resolveLinks(files, links, executables)
+  if (input && links.size > 0) {
+    let size = 0
+    for (const [path, bytes] of files) {
+      if (needsInput(input, path)) {
+        size += bytes.byteLength
+      } else {
+        files.delete(path)
+      }
+    }
+    if (size > METADATA_MIB * MIB) {
+      throw new Error('Resolved dependency files exceed the 16 MiB limit.')
+    }
+  }
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
   return { files, executables, name, sha, time, input }
 }

@@ -1,3 +1,4 @@
+import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import type { BuildRequest } from './repository.ts'
 
 const inputs = ['Cargo.lock', 'uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt'] as const
@@ -6,13 +7,25 @@ export type DependencyInput = (typeof inputs)[number]
 /** Select before fetching source. Keep the existing default for mixed Go and
  * JavaScript projects and let the entry field disambiguate their lockfiles. */
 export function dependencyInput(
-  paths: ReadonlySet<string>,
+  paths: ReadonlySet<string> | ReadonlyMap<string, unknown>,
   request: BuildRequest,
 ): DependencyInput | undefined {
   const entry = request.entry.startsWith('./') ? request.entry.slice(2) : request.entry
   const explicit = inputs.find((path) => path === entry)
-  if (!explicit && (entry || paths.has('go.mod') || paths.has('package.json'))) {
-    return undefined
+  if (!explicit) {
+    if (
+      entry ||
+      paths.has('go.mod') ||
+      paths.has('package.json') ||
+      defaultEntries.some((path) => paths.has(path))
+    ) {
+      return undefined
+    }
+    for (const path of paths.keys()) {
+      if (WORKSPACE.test(path)) {
+        return undefined
+      }
+    }
   }
   if (explicit && !paths.has(explicit)) {
     throw new Error(`Missing ${explicit}. Check the project directory and revision.`)

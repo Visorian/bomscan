@@ -79,6 +79,12 @@ const mixedRoots = /both Rust and Python/u
 const missingEntry = /Missing uv.lock/u
 const noScripts = /Choose Automatic/u
 
+test('Python tooling metadata keeps existing JavaScript defaults and workspace builds', () => {
+  for (const script of ['index.js', 'src/main.ts', 'packages/web/package.json']) {
+    assert.equal(dependencyInput(new Set(['pyproject.toml', script]), request), undefined)
+  }
+})
+
 test('a project can select an explicit dependency input alongside existing build targets', () => {
   const paths = new Set(['Cargo.lock', 'uv.lock', 'package.json'])
   assert.equal(dependencyInput(paths, request), undefined)
@@ -97,7 +103,8 @@ test('a Cargo scan reads only the selected project metadata at the resolved comm
   const original = globalThis.fetch
   const inputs = new Map([
     ['Cargo.toml', '[package]\nname = "app"\nversion = "1.0.0"'],
-    ['Cargo.lock', 'version = 4'],
+    ['Cargo.lock', 'locks/pinned'],
+    ['locks/pinned', 'version = 4'],
   ])
   const metadata = [
     Response.json({
@@ -110,6 +117,7 @@ test('a Cargo scan reads only the selected project metadata at the resolved comm
         ...Array.from(inputs, ([path, value]) => ({
           path: `tools/${path}`,
           type: 'blob',
+          mode: path === 'Cargo.lock' ? '120000' : '100644',
           size: value.length,
           sha: createHash('sha1')
             .update(`blob ${String(value.length)}\0${value}`)
@@ -126,14 +134,15 @@ test('a Cargo scan reads only the selected project metadata at the resolved comm
       return response
     }
     const url = input instanceof Request ? input.url : String(input)
-    const value = inputs.get(url.slice(url.lastIndexOf('/') + 1))
+    const value = inputs.get(url.slice(url.indexOf('/tools/') + '/tools/'.length))
     assert.ok(value !== undefined)
     return new Response(value)
   }
   try {
     const project = await checkout(request, () => {})
     assert.equal(project.input, 'Cargo.lock')
-    assert.deepEqual([...project.files.keys()].toSorted(), [...inputs.keys()].toSorted())
+    assert.deepEqual([...project.files.keys()].toSorted(), ['Cargo.lock', 'Cargo.toml'])
+    assert.equal(new TextDecoder().decode(project.files.get('Cargo.lock')), 'version = 4')
   } finally {
     globalThis.fetch = original
   }
