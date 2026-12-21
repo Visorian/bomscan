@@ -313,3 +313,45 @@ test('isolates workspace dependencies across simultaneous and subsequent bundle 
   assert.equal(root.get('node_modules/dep')?.spec, '^3')
   assert.equal(root.get('packages/two/node_modules/dep')?.spec, '^2')
 })
+
+test('resolves workspace subpaths and package self-imports before dist files exist', () => {
+  const project = files({
+    'package.json':
+      '{"name":"tool","exports":{"./internal":{"dev":"./src/internal.ts","default":"./dist/internal.mjs"}}}',
+    'src/internal.ts': '',
+    'packages/lib/package.json':
+      '{"name":"@app/lib","exports":{".":"./dist/index.js","./rpc":"./dist/rpc.js"}}',
+    'packages/lib/src/index.ts': '',
+    'packages/lib/src/rpc.ts': '',
+    'src/index.ts': 'import "@app/lib/rpc"; import "tool/internal"',
+  })
+  const { aliases } = javascriptPlan(project, 'src/index.ts')
+  assert.ok(aliases.includes('--alias:@app/lib=./packages/lib/src'))
+  assert.ok(aliases.includes('--alias:tool/internal=./src/internal.ts'))
+})
+
+test('permits unrelated checked-in dependency fixtures outside an explicit entry', () => {
+  const project = files({
+    'packages/cli/index.ts': '',
+    'packages/other/tests/node_modules/fixture/package.json': '{}',
+  })
+  assert.deepEqual(javascriptPlan(project, 'packages/cli/index.ts').entries, [
+    'packages/cli/index.ts',
+  ])
+  assert.throws(
+    () => javascriptPlan(project, 'packages/other/tests/node_modules/fixture/index.ts'),
+    invalidPath,
+  )
+})
+
+test('resolves a workspace source when its published wrapper needs missing dist files', () => {
+  const project = files({
+    'src/index.ts': 'import "@app/shared"',
+    'packages/shared/package.json':
+      '{"name":"@app/shared","main":"index.js","module":"dist/shared.esm.js"}',
+    'packages/shared/index.js': 'module.exports = require("./dist/shared.cjs.js")',
+    'packages/shared/src/index.ts': '',
+  })
+  const { aliases } = javascriptPlan(project, 'src/index.ts')
+  assert.ok(aliases.includes('--alias:@app/shared=./packages/shared/src/index.ts'))
+})

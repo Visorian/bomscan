@@ -128,6 +128,63 @@ function manifestAt(path: string, manifests: ReadonlyMap<string, Manifest>) {
   return { manifest: manifests.get('') ?? new Map<string, unknown>(), directory: '' }
 }
 
+function exportMap(value: unknown) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? fields(value)
+    : new Map<string, unknown>()
+}
+
+const DIST_REQUIRE = /require\(\s*['"]\.\/(dist\/[^'"]+)['"]\s*\)/u
+
+function workspaceTarget(files: Files, path: string, manifest: Manifest) {
+  const dir = path.slice(0, path.lastIndexOf('/') + 1)
+  // Some workspaces commit only the CommonJS wrapper of their published entry.
+  if (path === `${dir}index.js` && files.has(`${dir}src/index.ts`)) {
+    const dist = DIST_REQUIRE.exec(new TextDecoder().decode(files.get(path)))?.[1]
+    if (dist !== undefined && !files.has(dir + dist)) {
+      return `${dir}src/index.ts`
+    }
+  }
+  // A file alias would append the imported subpath to index.ts.
+  if (
+    path.endsWith('/src/index.ts') &&
+    !files.has(`${dir}package.json`) &&
+    [...exportMap(manifest.get('exports')).keys()].some((key) => key.startsWith('./'))
+  ) {
+    return dir.slice(0, -1)
+  }
+  return path
+}
+
+function selfImports(files: Files, root: Manifest) {
+  const name = root.get('name')
+  const aliases: string[] = []
+  if (typeof name !== 'string' || !PACKAGE.test(name)) {
+    return aliases
+  }
+  for (const [key, conditions] of exportMap(root.get('exports'))) {
+    const subpath = clean(key)
+    const source = exportMap(conditions).get('dev')
+    if (
+      key.startsWith('./') &&
+      relative(subpath) &&
+      !subpath.includes('=') &&
+      !subpath.includes('*') &&
+      typeof source === 'string' &&
+      source.startsWith('./') &&
+      sourceFile(clean(source)) &&
+      files.has(clean(source))
+    ) {
+      aliases.push(`--alias:${name}/${subpath}=${source}`)
+    }
+  }
+  return aliases
+}
+
+function nestedModules(path: string, entry: string) {
+  return entry.trim() !== '' && path.includes('/node_modules/')
+}
+
 interface Plan {
   readonly entries: string[]
   readonly routes: string[]
@@ -142,6 +199,9 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
   const manifests = new Map([['', root]])
   const workspaces = new Map<string, string>()
   for (const path of files.keys()) {
+    if (nestedModules(path, entry)) {
+      continue
+    }
     if (!relative(path)) {
       throw new Error(`Invalid JavaScript source path: ${path}`)
     }
@@ -190,7 +250,13 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
     list.push(`./${file}`)
     groups.set(format, list)
   }
-  const aliases = [...workspaces].map(([name, path]) => `--alias:${name}=./${path}`)
+  const aliases = entry.trim() ? selfImports(files, root) : []
+  for (const [name, path] of workspaces) {
+    const target = entry.trim()
+      ? workspaceTarget(files, path, manifestAt(path, manifests).manifest)
+      : path
+    aliases.push(`--alias:${name}=./${target}`)
+  }
   return { entries, routes, aliases, groups, manifests, browser }
 }
 
@@ -305,7 +371,10 @@ export async function buildJS(
   }
   const src = new MemoryFs()
   for (const [path, data] of files) {
-    src.writeFile(path, sourceBytes(data, browser.get(path)))
+    // Committed fixture installs must never shadow the verified package store.
+    if (!nestedModules(path, entry)) {
+      src.writeFile(path, sourceBytes(data, browser.get(path)))
+    }
   }
   const inputs = includeLocked ? await archives(files, log) : undefined
   const binary = await download(compiler)
@@ -350,7 +419,7 @@ export async function buildJS(
     // The guest must finish extracting a package before a second importer links it.
     for (const [key, { name, directory, spec }] of pending) {
       // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
-      const pin = await resolvePackage(locks, name, spec)
+      const pin = await resolvePackage(locks, name, spec, directory.slice(0, -1))
       // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
       await install(vm, name, directory, src, pin, manifests, log)
       installed.add(key)
