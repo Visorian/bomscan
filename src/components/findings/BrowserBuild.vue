@@ -17,6 +17,7 @@ const scripts = ref<NonNullable<BuildRequest['scripts']>>('auto')
 const log = ref<string[]>([])
 const logOutput = useTemplateRef<HTMLPreElement>('logOutput')
 const status = ref('')
+const progress = ref(0)
 const error = ref('')
 const approval = shallowRef<{ url: string; respond: (allow: boolean) => void }>()
 const results = shallowRef<
@@ -59,9 +60,12 @@ async function appendLog(message: string): Promise<void> {
   }
 }
 
-function report(message: string): void {
+function report(message: string, percent?: number): void {
   void appendLog(message)
   status.value = message
+  if (percent !== undefined) {
+    progress.value = percent
+  }
 }
 
 function answer(allow: boolean): void {
@@ -84,6 +88,7 @@ async function start(): Promise<void> {
   controller = new AbortController()
   const { signal } = controller
   log.value = []
+  progress.value = 0
   error.value = ''
   status.value = 'Starting the build…'
   buildRunning.value = true
@@ -99,9 +104,10 @@ async function start(): Promise<void> {
       components,
       scope,
     }))
-    report(`Reading SBOMs for commit ${build.sha}`)
+    report(`Reading SBOMs for commit ${build.sha}`, 85)
     const { saveBuild } = await import('../../../browser/loader/direct.ts')
     const key = await saveBuild(request.repository, build, signal, report)
+    progress.value = 100
     status.value = `Saved ${importTargetName(key)} in this browser.`
     emit('saved', key)
   } catch (error_) {
@@ -223,8 +229,17 @@ async function start(): Promise<void> {
       <button type="button" class="button" @click="answer(false)">Deny</button>
       <button type="button" class="button" @click="answer(true)">Allow download</button>
     </div>
-    <div v-if="status" role="status" class="build-status">
-      <AppIcon v-if="buildRunning" name="refresh" class="spinning" />{{ status }}
+    <div v-if="status" class="build-progress">
+      <progress
+        v-if="buildRunning || progress === 100"
+        aria-label="Scan progress"
+        max="100"
+        :value="progress"
+      />
+      <div role="status" class="build-status">
+        <AppIcon v-if="buildRunning" name="refresh" class="spinning" />
+        <span :title="status">{{ status }}</span>
+      </div>
     </div>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
     <details v-if="log.length">
@@ -322,14 +337,46 @@ pre {
 .error {
   color: var(--danger);
 }
+.build-progress,
+.build-result {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  margin-bottom: 10px;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--sunken);
+  accent-color: var(--accent);
+}
+progress::-webkit-progress-bar {
+  background: var(--sunken);
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
 .build-status,
 .build-result {
   display: flex;
   gap: 4px 14px;
   align-items: center;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+}
+.build-status span {
+  display: -webkit-box;
+  min-width: 0;
+  height: 2lh;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .build-status svg {
   flex: 0 0 16px;

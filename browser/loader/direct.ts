@@ -5,7 +5,7 @@ import { fields, string } from '../../shared/json.ts'
 import { RepositoryProblem } from '../../shared/repository-problem.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import type { Settings } from '../../shared/settings-model.ts'
-import type { BuildResult } from '../pilot/messages.ts'
+import type { BuildLog, BuildResult } from '../pilot/messages.ts'
 import { directFindings, UNAVAILABLE } from './advisories.ts'
 import { directInventory, directSearch } from './direct-inventory.ts'
 import {
@@ -96,20 +96,21 @@ async function changeSettings(body: unknown, signal: AbortSignal): Promise<Setti
   return await settings()
 }
 
-type Progress = (step: string) => void
-
 async function match(
   repository: FeedRepository,
   document: unknown,
   packages: readonly LocatedPackage[],
   signal: AbortSignal,
-  progress: Progress,
+  progress: BuildLog,
 ): Promise<Snapshot> {
   if (packages.length === 0) {
     throw new Error('No supported package versions found.')
   }
   const update = (checked: number): void => {
-    progress(`Checking ${checked} of ${packages.length} package versions with OSV`)
+    progress(
+      `Checking ${checked} of ${packages.length} package versions with OSV`,
+      86 + (8 * checked) / packages.length,
+    )
   }
   update(0)
   const matches = await matchPackages(packages, signal, update)
@@ -226,7 +227,7 @@ export async function saveBuild(
   repository: string,
   build: BuildResult,
   signal: AbortSignal,
-  progress: Progress,
+  progress: BuildLog,
 ): Promise<string> {
   const [repo] = publicRepositoryNames([repository])
   if (repo === undefined) {
@@ -243,10 +244,11 @@ export async function saveBuild(
     result = failedMatch(input, error)
   }
   signal.throwIfAborted()
+  progress('Saving the scan in this browser', 99)
   return await insertBuild(result)
 }
 
-async function check(name: string, signal: AbortSignal, progress: Progress): Promise<void> {
+async function check(name: string, signal: AbortSignal, progress: BuildLog): Promise<void> {
   const saved = await snapshot(name)
   const previous = saved?.repository ?? blank(name)
   const imported = isImportStorageKey(name)

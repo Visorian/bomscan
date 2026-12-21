@@ -13,6 +13,7 @@ import {
   resolvePackage,
 } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
+import type { BuildLog } from './messages.ts'
 import { archives, installBundlePackages, setup } from './project-script.ts'
 
 export const compiler = {
@@ -280,7 +281,7 @@ async function install(
   src: MemoryFs,
   pin: PackagePin,
   manifests: Map<string, Manifest>,
-  log: (message: string) => void,
+  log: BuildLog,
 ) {
   const key = `${STORE}${name.replace('/', '+')}@${pin.version}/node_modules/${name}`
   const dir = `${SOURCE}/${key}`
@@ -307,13 +308,13 @@ async function install(
 export async function buildJS(
   files: Files,
   entry: string,
-  log: (message: string) => void,
+  log: BuildLog,
   includeLocked = false,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const { entries, routes, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
   const locks = lockedPackages(files)
   if (entries.length > 0) {
-    log(`Building ${entries.join(', ')} in the offline Linux guest`)
+    log(`Building ${entries.join(', ')} in the offline Linux guest`, 36)
   }
   const src = new MemoryFs()
   for (const [path, data] of files) {
@@ -399,7 +400,7 @@ export async function buildJS(
       ])
     }
     if (routes.length > 0) {
-      log(`Bundling ${String(routes.length)} Next.js route entries with shared chunks`)
+      log(`Bundling ${String(routes.length)} Next.js route entries with shared chunks`, 61)
       const args = [
         ...routes.map((path) => `./${path}`),
         '--platform=node',
@@ -421,7 +422,7 @@ export async function buildJS(
           throw new Error('Could not read the route dependency graph.')
         }
         const unresolved = unresolvedAliases(parse(graph.stdout))
-        log(`Bundling locked packages. Leaving ${['next', ...unresolved].join(', ')} external.`)
+        log(`Bundling locked packages. Leaving ${['next', ...unresolved].join(', ')} external.`, 68)
         external.length = 0
         external.push('--external:next', ...unresolved.map((path) => `--external:${path}`))
       }
@@ -432,6 +433,7 @@ export async function buildJS(
         `--outdir=${OUT}/routes`,
       ])
     }
+    log('Packing the JavaScript bundles', 76)
     const tar = await vm.exec('tar', ['-cf', '-', '.'], {
       cwd: OUT,
       encoding: 'buffer',

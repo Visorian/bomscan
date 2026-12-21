@@ -33,6 +33,8 @@ Browser builds require a secure context, WebAssembly and web workers. JavaScript
 3. Choose **Build and scan** and keep the tab open. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
 4. Check the coverage shown with each result. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
 
+The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
+
 Bomscan saves the generated inventories as a local import and checks package versions against OSV. Open **Findings** for advisories and **Inventory** for packages. **Refresh all** rechecks the saved snapshot against OSV. Choose **Build and scan** to build a new revision.
 
 ## Tailscale
@@ -80,7 +82,9 @@ Only enable builds for trusted repositories. Their `RUN` instructions execute wi
 
 Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
 
-**Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker and keeps verified inputs for another attempt. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
+**Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
+
+The browser can reuse immutable GitHub files and npm archives from its HTTP cache. Bomscan verifies their contents on every read. It removes the earlier duplicate download cache when you start a scan. GitLab batches use a separate cache so you can retry after a failed download. Bomscan clears it when a build finishes or you cancel. These steps leave saved inventories and Findings intact.
 
 ### Static sites on Alpine
 
@@ -98,7 +102,7 @@ If the final Node Alpine stage installs packages in a fresh workspace with `pnpm
 
 For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
 
-When the final stage copies Next.js standalone output, the guest can install a subset of the locked workspace for Linux x64. For Turbopack, it uses the matching ARM64 compiler to build the framework alone with standalone output enabled. For supported Webpack builds, it follows server imports and uses Next.js file tracing for executable assets. This also works when the final stage has no separate package install. The scan covers traced manifests and supported assets. It skips the project's Next.js configuration, rendered pages and generated application code. Dynamic imports and custom build rules can change which packages ship.
+When the final stage copies Next.js standalone output, the guest can install a subset of the locked workspace for Linux x64. Bomscan traces the installed server imports without compiling the framework. It uses Next.js file tracing for supported external imports and executable assets. It releases the trace worker before installing packages for the final stage. This also works when the final stage has no separate package install. The scan covers traced manifests and supported assets. It skips the project's Next.js configuration, rendered pages and generated application code. Dynamic imports and custom build rules can change which packages ship.
 
 If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
 

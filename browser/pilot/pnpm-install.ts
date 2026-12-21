@@ -4,6 +4,7 @@ import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
+import type { BuildLog } from './messages.ts'
 import { pnpmLockDocument } from './pnpm-lock.ts'
 
 interface Archive {
@@ -287,11 +288,11 @@ function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: 
 export async function pnpmInstall(
   lock: unknown,
   source: MemoryFs,
-  log: (message: string) => void,
+  log: BuildLog,
   bundleRoot?: string,
 ): Promise<void> {
   const { archives, links } = graph(lock, source, bundleRoot !== undefined)
-  log(`Reading ${String(archives.size)} locked pnpm packages`)
+  log(`Reading ${String(archives.size)} locked pnpm packages`, 47)
   const queue = archives.values()
   let completed = 0
   let size = 0
@@ -320,7 +321,10 @@ export async function pnpmInstall(
       await extract(bytes, archive)
       completed++
       if (completed % 50 === 0 || completed === archives.size) {
-        log(`Verified ${String(completed)} / ${String(archives.size)} packages`)
+        log(
+          `Verified ${String(completed)} / ${String(archives.size)} packages`,
+          47 + (12 * completed) / archives.size,
+        )
       }
     }
   }

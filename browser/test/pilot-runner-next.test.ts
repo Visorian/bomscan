@@ -1,9 +1,11 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 
 import { fields, parse } from '../../shared/json.ts'
-import { traceWorkspace, tracedManifests } from '../pilot/runner-next.ts'
+import { traceRegistry, traceWorkspace, tracedManifests } from '../pilot/runner-next.ts'
 
+const badDigest = /Integrity check failed/u
 const integrity = `sha512-${'A'.repeat(86)}==`
 const pkg = { resolution: { integrity } }
 const dependencies = { next: { specifier: '^16.0.0', version: '16.1.0(react@19.0.0)' } }
@@ -81,7 +83,37 @@ test('accepts only real package manifest paths below the traced store and projec
   }
 })
 
-test('keeps the guest compiler separate from the target and projects external runtime imports', () => {
+test('requires a verified retry for a failed optional trace package but skips unused pins', async () => {
+  const original = globalThis.fetch
+  const path = '/a/-/a-1.0.0.tgz'
+  const url = `https://registry.npmjs.org${path}`
+  const pin = {
+    url,
+    version: '1.0.0',
+    sha512: createHash('sha512').update('verified').digest('base64'),
+  }
+  const registry = traceRegistry(
+    [pin, { ...pin, url: 'https://registry.npmjs.org/b/-/b-1.0.0.tgz' }],
+    () => {},
+    new AbortController().signal,
+  )
+  const request = new Request(`http://npm.invalid${path}`)
+  const responses = ['changed', 'verified']
+  globalThis.fetch = async (target) => {
+    assert.equal(target, url)
+    return new Response(responses.shift())
+  }
+  try {
+    assert.equal((await registry.serve(request)).status, 503)
+    assert.throws(registry.verify, badDigest)
+    assert.equal(await (await registry.serve(request)).text(), 'verified')
+    registry.verify()
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('skips the native compiler and keeps external runtime imports for server traces', () => {
   const name = '@next/swc-linux-arm64-musl'
   const snapshot = 'next@16.1.0(react@19.0.0)'
   const input = {
@@ -98,14 +130,7 @@ test('keeps the guest compiler separate from the target and projects external ru
     '^16.0.0',
     new Map([['unrelated', { specifier: '1.0.0', version: '1.0.0' }]]),
   )
-  assert.equal(
-    projection.compiler?.url,
-    'https://registry.npmjs.org/@next/swc-linux-arm64-musl/-/swc-linux-arm64-musl-16.1.0.tgz',
-  )
-  assert.equal(
-    projection.pins.some((pin) => pin.url === projection.compiler?.url),
-    false,
-  )
+  assert.ok(!fields(fields(parse(projection.lock)).get('snapshots')).has(`${name}@16.1.0`))
   assert.deepEqual(fields(parse(projection.manifest)).get('dependencies'), {
     next: '^16.0.0',
     unrelated: '1.0.0',

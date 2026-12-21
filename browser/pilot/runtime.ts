@@ -4,12 +4,12 @@ import type { KernelHandle } from 'unkernel/web'
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { distrolessBase, staticTarget } from './distroless.ts'
 import { sha256 } from './inputs.ts'
+import type { BuildLog } from './messages.ts'
 import { dockerLibraryReport } from './nginx-report.ts'
 import { alpinePackages } from './nginx.ts'
 import { officialImage } from './official.ts'
 import type { RuntimeDownload } from './runtime-downloads.ts'
 
-type Log = (message: string) => void
 const limit = 192 * 1024 ** 2
 const mirror = 'https://mirrors.sdu.edu.cn/alpine/'
 const repository =
@@ -230,7 +230,7 @@ export function verifyAlpineSet(
   }
 }
 
-async function miniRoot(version: string, arch: 'x86_64' | 'aarch64', log: Log) {
+async function miniRoot(version: string, arch: 'x86_64' | 'aarch64', log: BuildLog) {
   const branch = version.slice(0, version.lastIndexOf('.'))
   const file = `alpine-minirootfs-${version}-${arch}.tar.gz`
   const url = `${mirror}v${branch}/releases/${arch}/${file}`
@@ -253,7 +253,7 @@ async function unpack(
   vm: KernelHandle,
   base: string,
   destination: string,
-  log: Log,
+  log: BuildLog,
   release?: string,
 ) {
   if (release !== undefined) {
@@ -281,7 +281,7 @@ async function install(
   vm: KernelHandle,
   inputs: MemoryFs,
   plan: Pick<RuntimePlan, 'base' | 'packages' | 'upgrade' | 'updateCertificates'>,
-  log: Log,
+  log: BuildLog,
   rootVersion?: string,
 ) {
   const roots = alpineRepositories(await command(vm, 'cat', ['/tmp/root/etc/apk/repositories']))
@@ -317,7 +317,7 @@ async function install(
   }
 
   const repositories = [...roots.keys()]
-  log('Reading Alpine indexes for the runtime')
+  log('Reading Alpine indexes for the runtime', 72)
   await Promise.all([
     unpack(inputs, vm, plan.base, 'tools', log, rootVersion),
     ...repositories.map(async (repo) => {
@@ -352,12 +352,18 @@ async function install(
     ...plan.packages,
   )
   const files = alpineFiles(selected, await apk('root', 'info', '-v'))
-  log(`Fetching ${String(files.size)} Alpine packages for the offline guest`)
+  log(`Fetching ${String(files.size)} Alpine packages for the offline guest`, 74)
   const queue = files.values()
+  let downloaded = 0
   async function worker() {
     for (const file of queue) {
       // oxlint-disable-next-line no-await-in-loop -- bound concurrent package downloads.
       await fetchFile(file)
+      downloaded++
+      log(
+        `Downloaded ${String(downloaded)} / ${String(files.size)} Alpine packages`,
+        74 + (3 * downloaded) / files.size,
+      )
     }
   }
   await Promise.all(Array.from({ length: Math.min(files.size, 6) }, worker))
@@ -378,7 +384,7 @@ async function install(
     if (version === undefined) {
       throw new Error('Missing Alpine ca-certificates package version.')
     }
-    log(`Updating certificate links with ca-certificates ${version}`)
+    log(`Updating certificate links with ca-certificates ${version}`, 78)
     await Promise.all([
       fetchFile('main/aarch64/APKINDEX.tar.gz'),
       fetchFile(`main/aarch64/ca-certificates-${version}.apk`),
@@ -428,10 +434,15 @@ async function runtimeArchive(inputs: MemoryFs, populate: (vm: KernelHandle) => 
       encoding: 'buffer',
       maxBuffer: limit,
     })
-    if (packed.exitCode !== 0 || packed.stdout.length === 0 || packed.stderr.length > 0) {
+    if (
+      packed.exitCode !== 0 ||
+      packed.stdout.length === 0 ||
+      packed.stderr.length > 0 ||
+      !(packed.stdout.buffer instanceof ArrayBuffer)
+    ) {
       throw new Error('Could not export the runtime filesystem.')
     }
-    return packed.stdout.slice()
+    return new Uint8Array(packed.stdout.buffer, packed.stdout.byteOffset, packed.stdout.byteLength)
   } finally {
     await vm.stop()
   }
@@ -440,7 +451,7 @@ async function runtimeArchive(inputs: MemoryFs, populate: (vm: KernelHandle) => 
 export async function assembleAlpine(
   base: string,
   packages: string[],
-  log: Log,
+  log: BuildLog,
   populate: (vm: KernelHandle, inputs: MemoryFs) => Promise<void>,
   options?: { upgrade?: boolean; inventoryOnly?: boolean },
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -506,7 +517,7 @@ cp -a /inputs/source/. ".$1/"
 export async function assembleRuntime(
   plan: RuntimePlan,
   data: Uint8Array<ArrayBuffer>,
-  log: Log,
+  log: BuildLog,
   context?: RuntimeContext,
   downloads?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
 ): Promise<Uint8Array<ArrayBuffer>> {

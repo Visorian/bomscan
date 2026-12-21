@@ -1,4 +1,5 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
+import type { BuildLog } from './messages.ts'
 
 export interface DockerLibraryManifest {
   image: string
@@ -16,7 +17,6 @@ export interface DockerLibraryReport extends DockerLibraryManifest {
   localURL: string
 }
 
-type Log = (message: string) => void
 const reference =
   /^(?:(?:index\.)?docker\.io\/)?(?:library\/)?(nginx|golang|alpine)(?::([\w][\w.-]{0,127}))?(?:@(sha256:[a-f0-9]{64}))?$/u
 const revision = /^[a-f0-9]{40}$/u
@@ -127,7 +127,7 @@ async function historical(image: string, tag: string, digest: string | undefined
   throw new Error(`No matching Docker Library report for ${image}:${tag} in recent history.`)
 }
 
-async function lookup(base: string, log: Log) {
+async function lookup(base: string, log: BuildLog) {
   const [, image, tag = 'latest', digest] = reference.exec(base) ?? []
   if (image === undefined) {
     throw new Error('Expected an official Alpine, Go or nginx image reference.')
@@ -137,13 +137,13 @@ async function lookup(base: string, log: Log) {
   let report = matchingReport(await read(remoteURL), image, tag, digest)
   let refs = ['master']
   if (!report) {
-    log(`Looking up ${base} in Docker Library history`)
+    log(`Looking up ${base} in Docker Library history`, 50)
     const result = await historical(image, tag, digest)
     refs = [result.revision, result.next]
     remoteURL = url(result.revision)
     report = result.report
   }
-  log(`Docker Library verified ${image}:${tag} linux/amd64 ${report.manifest}`)
+  log(`Docker Library verified ${image}:${tag} linux/amd64 ${report.manifest}`, 72)
   return { remote: { image, tag, ...report, remoteURL }, refs }
 }
 
@@ -151,13 +151,16 @@ async function lookup(base: string, log: Log) {
  * manifest. Package reports may lag behind a newly published manifest. */
 export async function dockerLibraryManifest(
   base: string,
-  log: Log,
+  log: BuildLog,
 ): Promise<DockerLibraryManifest> {
   return (await lookup(base, log)).remote
 }
 
 /** Only use a local package report bound to the exact platform config. */
-export async function dockerLibraryReport(base: string, log: Log): Promise<DockerLibraryReport> {
+export async function dockerLibraryReport(
+  base: string,
+  log: BuildLog,
+): Promise<DockerLibraryReport> {
   const { remote, refs } = await lookup(base, log)
   const { image, tag, id } = remote
   // Remote and local reports are updated separately. The matching local

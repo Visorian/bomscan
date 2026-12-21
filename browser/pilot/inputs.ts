@@ -20,10 +20,17 @@ export function inputKey(pin: Input): string {
   return `${pin.url}?integrity=${encodeURIComponent(expected)}`
 }
 
+// Only GitLab's batched GraphQL POSTs need an application cache. Immutable
+// GitHub and npm URLs already have the browser's evictable HTTP cache.
+export const gitlabCache = 'bomscan-build-gitlab'
+let opened: Promise<Cache | null> | undefined
+
 export async function buildCache(): Promise<Cache | null> {
-  return typeof caches === 'undefined'
-    ? null
-    : await caches.open('bomscan-build-inputs').catch(() => null)
+  if (typeof caches === 'undefined') {
+    return null
+  }
+  opened ??= caches.open(gitlabCache)
+  return await opened.catch(() => null)
 }
 
 /** Recheck both the content-addressed cache and fresh responses. */
@@ -34,8 +41,9 @@ export async function download(
 ): Promise<Uint8Array<ArrayBuffer>> {
   signal?.throwIfAborted()
   const expected = 'blob' in pin ? pin.blob : pin.sha512
-  const key = inputKey(pin)
-  const cache = await buildCache()
+  const cache =
+    'blob' in pin && new URL(pin.url).origin === 'https://gitlab.com' ? await buildCache() : null
+  const key = cache ? inputKey(pin) : ''
   const hit = await cache?.match(key)
   signal?.throwIfAborted()
   let response = hit
@@ -43,6 +51,7 @@ export async function download(
     try {
       response = await (request?.() ??
         fetch(pin.url, {
+          cache: 'force-cache',
           credentials: 'omit',
           redirect: 'error',
           referrerPolicy: 'no-referrer',
@@ -60,7 +69,7 @@ export async function download(
   }
   if (response.status === 429) {
     throw new Error(
-      `${new URL(pin.url).hostname} rate-limited the download (HTTP 429). Retry after the limit resets. Verified files stay cached.`,
+      `${new URL(pin.url).hostname} rate-limited the download (HTTP 429). Retry after the limit resets.`,
     )
   }
   if (!response.ok) {

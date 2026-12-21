@@ -3,6 +3,7 @@ import type { KernelHandle, MemoryFs } from 'unkernel/web'
 import { array, fields, parse, string } from '../../shared/json.ts'
 import { commonFiles } from './distroless-config.ts'
 import { sha256 } from './inputs.ts'
+import type { BuildLog } from './messages.ts'
 import type { RuntimePlan } from './runtime.ts'
 
 const registry = 'projects/distroless/locations/us/repositories/gcr.io'
@@ -170,7 +171,7 @@ export function debMember(
   throw new Error(`Missing Debian ${member} archive.`)
 }
 
-async function download(pkg: DebianPackage, inputs: MemoryFs, log: (message: string) => void) {
+async function download(pkg: DebianPackage, inputs: MemoryFs) {
   const url =
     pkg.name === 'ca-certificates' && archivedCA.test(pkg.version)
       ? `./licenses/debian/${pkg.sha256}.deb`
@@ -181,7 +182,6 @@ async function download(pkg: DebianPackage, inputs: MemoryFs, log: (message: str
   }
   inputs.writeFile(`${pkg.name}.control`, debMember(bytes, 'control'))
   inputs.writeFile(`${pkg.name}.data`, debMember(bytes, 'data'))
-  log(`Verified ${pkg.name} ${pkg.version} · sha256:${pkg.sha256}`)
 }
 
 // The static image uses the package payloads and copies the original dpkg
@@ -238,14 +238,14 @@ export async function distrolessBase(
   plan: RuntimePlan,
   inputs: MemoryFs,
   vm: KernelHandle,
-  log: (message: string) => void,
+  log: BuildLog,
 ): Promise<void> {
   const { image, tag } = staticTarget(plan)
-  log(`Resolving Debian packages for ${plan.base} on Linux amd64`)
+  log(`Resolving Debian packages for ${plan.base} on Linux amd64`, 68)
   const [index, platform] = await Promise.all([resolve(image, tag), resolve(image, `${tag}-amd64`)])
   const revision = sourceRevision(tag, index.tags, platform.tags)
   const root = `https://raw.githubusercontent.com/GoogleContainerTools/distroless/${revision}`
-  log(`Reading Distroless ${platform.id} at ${revision}`)
+  log(`Reading Distroless ${platform.id} at ${revision}`, 70)
   async function text(path: string) {
     return await (await read(`${root}/${path}`)).text()
   }
@@ -286,9 +286,15 @@ export async function distrolessBase(
   inputs.writeFile('group', encoder.encode(files.group))
   inputs.writeFile('os-release', encoder.encode(files.release))
   inputs.writeFile('nsswitch.conf', encoder.encode(nsswitch))
+  let verified = 0
   await Promise.all(
     declared.map(async (pkg) => {
-      await download(pkg, inputs, log)
+      await download(pkg, inputs)
+      verified++
+      log(
+        `Verified ${pkg.name} ${pkg.version} · sha256:${pkg.sha256}`,
+        71 + (6 * verified) / declared.length,
+      )
     }),
   )
   const result = await vm.exec('sh', [
@@ -306,5 +312,5 @@ export async function distrolessBase(
   if (created.exitCode !== 0) {
     throw new Error('Could not apply Distroless home directory ownership.')
   }
-  log(`Prepared Debian ${os} and ${String(declared.length)} verified packages for scanning`)
+  log(`Prepared Debian ${os} and ${String(declared.length)} verified packages for scanning`, 79)
 }
