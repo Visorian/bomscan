@@ -11,7 +11,7 @@ const CPYTHON = /^3\.\d{1,2}(?:\.\d{1,3})?$/u
 const NAME = /^[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?$/u
 const SEPARATORS = /[._-]+/gu
 // PEP 440 versions, excluding ranges, wildcards and arbitrary equality.
-const VERSION =
+export const VERSION =
   /^v?(?:\d+!)?\d+(?:\.\d+)*(?:[-_.]?(?:a|alpha|b|beta|c|rc|pre|preview)[-_.]?\d*)?(?:-\d+|[-_.]?(?:post|rev|r)[-_.]?\d*)?(?:[-_.]?dev[-_.]?\d*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?$/iu
 const REQUIREMENT = /^([\w.-]+)(?:\[[\w., -]+\])?\s*==\s*(\S+)$/u
 const CONTINUATION = /\\\r?\n/gu
@@ -21,7 +21,7 @@ const HASH = /\s--hash[= ]sha(?:256|384|512):[\da-fA-F]+(?=\s|$)/gu
 const PUBLIC_INDEX = /^(?:--index-url[= ]|-i ?)https:\/\/pypi\.org\/simple\/?$/u
 const INDEX_OPTION = /^(?:--(?:extra-index-url|index-url|find-links|no-index)\b|-[if])/u
 
-function packageName(value: unknown): string {
+export function packageName(value: unknown): string {
   return typeof value === 'string' && NAME.test(value)
     ? value.toLowerCase().replaceAll(SEPARATORS, '-')
     : ''
@@ -55,7 +55,7 @@ function pypi(url: unknown): boolean {
 }
 
 function requirements(result: PackageSet, text: string, active: Active): void {
-  result.coverage = 'Only listed == pins. Unlisted dependencies are not resolved.'
+  result.coverage = 'Exact requirements.txt pins.'
   const pins = new Set<string>()
   for (const [raw] of text.replaceAll(CONTINUATION, '').matchAll(LINES)) {
     const line = raw.trim().replace(COMMENT, '').trimEnd()
@@ -80,6 +80,10 @@ function requirements(result: PackageSet, text: string, active: Active): void {
     const pin = REQUIREMENT.exec(
       (marker === -1 ? line : line.slice(0, marker)).replaceAll(HASH, '').trimEnd(),
     )
+    if (pin?.[0].includes('[') === true) {
+      result.skipped += 1
+      result.coverage = 'Exact requirements.txt pins. Requested extras are excluded.'
+    }
     add(result, pin?.[1], pin?.[2], true, pins)
   }
 }

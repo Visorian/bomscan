@@ -184,7 +184,7 @@ async function goBuild(
 async function run(request: BuildRequest): Promise<void> {
   const { files, executables, name, sha, time, input: dependency } = await checkout(request, log)
   if (dependency) {
-    const result = dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
+    const result = await dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
     postMessage({ outputs: [result], sha })
     return
   }

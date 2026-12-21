@@ -6,6 +6,7 @@ import type { DependencyInput } from './dependency-input.ts'
 import { dependencyInventory } from './lock-inventory.ts'
 import type { PackageSet } from './lock-inventory.ts'
 import type { BuildLog, Inventory } from './messages.ts'
+import { resolveRequirements } from './pypi.ts'
 import { pythonPackages } from './python.ts'
 
 const tomlDecoder = new TextDecoder('utf-8', { fatal: true })
@@ -25,14 +26,14 @@ function readToml(path: string, bytes: Uint8Array): unknown {
   }
 }
 
-export function dependencyBuild(
+export async function dependencyBuild(
   input: DependencyInput,
   files: ReadonlyMap<string, Uint8Array>,
   name: string,
   sha: string,
   log: BuildLog,
-  pythonVersion?: string,
-): Inventory {
+  pythonVersion = '3.14',
+): Promise<Inventory> {
   const bytes = files.get(input)
   if (!bytes) {
     throw new Error(`Missing ${input}.`)
@@ -51,6 +52,9 @@ export function dependencyBuild(
     }
     log('Selecting pinned Python dependencies', 60)
     result = pythonPackages(input, data, undefined, pythonVersion)
+    if (input === 'requirements.txt') {
+      await resolveRequirements(result, pythonVersion, log)
+    }
   } else {
     const lock = readToml(input, bytes)
     log(`Parsed ${input}`, 45)
@@ -78,6 +82,6 @@ export function dependencyBuild(
   }
   log('Generating the CycloneDX dependency inventory', 76)
   const inventory = dependencyInventory(input, bytes, name, sha, result)
-  log(`Found ${String(inventory.components)} pinned packages in ${input}`, 84)
+  log(`Found ${String(inventory.components)} packages from ${input}`, 84)
   return inventory
 }

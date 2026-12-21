@@ -12,12 +12,12 @@ const text = new TextEncoder()
 const noPins = /No supported pinned packages/u
 const invalidJSON = /Check the JSON syntax/u
 
-function build(file: DependencyInput, data: string) {
-  return dependencyBuild(file, new Map([[file, text.encode(data)]]), 'app', sha, () => {})
+async function build(file: DependencyInput, data: string) {
+  return await dependencyBuild(file, new Map([[file, text.encode(data)]]), 'app', sha, () => {})
 }
 
 test('only exact public dependencies reach OSV and the SBOM retains coverage at the commit', async () => {
-  const python = build('requirements.txt', 'My_App==1.0+local\nmy.app==1.0+local\nother>=2\n')
+  const python = await build('requirements.txt', 'My_App==1.0+local\nmy.app==1.0+local\nother>=2\n')
   const cargo = new Map([
     [
       'Cargo.toml',
@@ -44,7 +44,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 `),
     ],
   ])
-  const rust = dependencyBuild('Cargo.lock', cargo, 'app', sha, () => {})
+  const rust = await dependencyBuild('Cargo.lock', cargo, 'app', sha, () => {})
   assert.ok(rust.scope.includes('Partial'))
   const queries = await Promise.all(
     [python, rust].map(async (output) => {
@@ -84,7 +84,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
   ])
 })
 
-test('reads uv and Poetry TOML with the production dependencies from each lock', () => {
+test('reads uv and Poetry TOML with the production dependencies from each lock', async () => {
   const files = new Map([
     ['pyproject.toml', text.encode("[project]\nname = 'project'")],
     [
@@ -101,8 +101,8 @@ source = { registry = "https://pypi.org/simple" }
 `),
     ],
   ])
-  const uv = dependencyBuild('uv.lock', files, 'app', sha, () => {})
-  const poetry = build(
+  const uv = await dependencyBuild('uv.lock', files, 'app', sha, () => {})
+  const poetry = await build(
     'poetry.lock',
     `[[package]]
 name = "httpx"
@@ -119,22 +119,44 @@ groups = ["dev"]
   }
 })
 
-test('a non-UTF-8 comment in requirements.txt keeps ASCII pins readable', () => {
+test('requirements keep ASCII pins under non-UTF-8 comments and include resolved dependencies', async () => {
   const file = 'requirements.txt'
   const bytes = Uint8Array.of(
     ...text.encode('# coding: latin-1\n# caf'),
     0xe9,
     ...text.encode('\nrequests==2.32.3\n'),
   )
-  const result = dependencyBuild(file, new Map([[file, bytes]]), 'app', sha, () => {})
-  assert.deepEqual(Array.from(result.declarations?.keys() ?? []), ['pkg:pypi/requests@2.32.3'])
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = async (input) => {
+      const first = (input instanceof Request ? input.url : String(input)).includes(
+        '/requests/2.32.3/',
+      )
+      return Response.json({
+        info: {
+          name: first ? 'requests' : 'urllib3',
+          version: first ? '2.32.3' : '2.6.1',
+          requires_dist: first ? ['urllib3>=1.26'] : [],
+          requires_python: '>=3.9',
+          yanked: false,
+        },
+      })
+    }
+    const result = await dependencyBuild(file, new Map([[file, bytes]]), 'app', sha, () => {})
+    assert.deepEqual(Array.from(result.declarations?.keys() ?? []), [
+      'pkg:pypi/requests@2.32.3',
+      'pkg:pypi/urllib3@2.6.1',
+    ])
+  } finally {
+    globalThis.fetch = saved
+  }
 })
 
-test('rejects invalid metadata and unpinned lists without reporting a clean scan', () => {
-  assert.throws(() => build('Pipfile.lock', '{bad json'), invalidJSON)
-  assert.throws(() => build('requirements.txt', 'flask>=1.0'), noPins)
-  assert.throws(
-    () => build('Cargo.lock', 'version = 4\nsource = "private'),
+test('rejects invalid metadata and unpinned lists without reporting a clean scan', async () => {
+  await assert.rejects(build('Pipfile.lock', '{bad json'), invalidJSON)
+  await assert.rejects(build('requirements.txt', 'flask>=1.0'), noPins)
+  await assert.rejects(
+    build('Cargo.lock', 'version = 4\nsource = "private'),
     (error: unknown) =>
       error instanceof Error &&
       error.message.includes('Cargo.lock at line 2') &&

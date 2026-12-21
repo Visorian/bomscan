@@ -153,7 +153,8 @@ test('requirements accept exact pins with extras, markers, comments and continue
     { name: 'my-lib', version: '1.0rc2' },
     { name: 'client', version: '1.0.dev1+local.2' },
   ])
-  assert.equal(result.skipped, 7)
+  assert.equal(result.skipped, 8)
+  assert.ok(result.coverage.includes('extras'))
   assert.throws(
     () => pythonPackages('requirements.txt', `ok==1\n--extra-index-url ${privateURL}`),
     {

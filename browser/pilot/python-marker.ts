@@ -16,7 +16,7 @@ function release(text: string): number[] | undefined {
   return parts?.every((part) => Number.isSafeInteger(part)) === true ? parts : undefined
 }
 
-function compareVersion(left: string, operator: string, right: string): boolean | undefined {
+export function compareVersion(left: string, operator: string, right: string): boolean | undefined {
   const wildcard = right.endsWith('.*')
   const a = release(left)
   const b = release(wildcard ? right.slice(0, -2) : right)

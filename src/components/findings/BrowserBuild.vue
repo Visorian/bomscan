@@ -258,9 +258,10 @@ async function start(): Promise<void> {
           runtime assembly. Paths are relative to the project directory.
         </p>
         <p>
-          Python and Rust scans read pinned dependencies. For a mixed project, enter
+          For a mixed Python or Rust project, enter
           <code>uv.lock</code>, <code>poetry.lock</code>, <code>Pipfile.lock</code>,
-          <code>requirements.txt</code> or <code>Cargo.lock</code> as the entry point.
+          <code>requirements.txt</code> or <code>Cargo.lock</code> as the entry point. For
+          requirements.txt, Bomscan asks PyPI for dependency metadata. Unpinned versions may change.
         </p>
         <p>
           Go scans resolve dependencies without compiling an executable. The first scan downloads
@@ -270,8 +271,8 @@ async function start(): Promise<void> {
         </p>
       </details>
       <p v-if="!localRust && scripts === 'auto'">
-        Automatic prioritizes the runtime SBOM when available. Python and Rust scans cover pinned
-        dependencies. Check the coverage below each result.
+        Automatic prioritizes the runtime SBOM when available. Python scans use Linux x86_64.
+        Cargo.lock gives partial coverage. Check the scope below each result.
       </p>
       <p v-else-if="!localRust && scripts === 'run'">
         Project scripts run in an isolated Linux guest. Builds can take over an hour. Keep this tab
