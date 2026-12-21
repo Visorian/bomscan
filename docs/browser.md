@@ -6,11 +6,11 @@ Open the [hosted browser app](https://visorian.github.io/bomscan/) on a desktop 
 
 Open **Scan mode** in **Findings** or **Settings**. The dashboard shows the active mode on all three pages.
 
-| Mode                                          | What you can scan                                                          | How it connects                                                                     |
-| --------------------------------------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| [Direct](#direct-scans) (default)             | Public GitHub lockfiles, SBOM files and local image archives               | The tab contacts GitHub and OSV directly.                                           |
-| [Direct browser build](#direct-browser-build) | Public Go, JavaScript and TypeScript projects on GitHub                    | The tab downloads source and dependencies. Project scripts run in an offline guest. |
-| [Tailscale](#tailscale)                       | Dockerfiles, registry images, private repositories and published artifacts | The Linux engine sends internet traffic through an approved Tailscale exit node.    |
+| Mode                                          | What you can scan                                                          | How it connects                                                                  |
+| --------------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Direct](#direct-scans) (default)             | Public GitHub lockfiles, SBOM files and local image archives               | The tab contacts GitHub and OSV directly.                                        |
+| [Direct browser build](#direct-browser-build) | Public Go, JavaScript, TypeScript, Python and Rust projects on GitHub      | The tab downloads project files. Python and Rust scans read pinned dependencies. |
+| [Tailscale](#tailscale)                       | Dockerfiles, registry images, private repositories and published artifacts | The Linux engine sends internet traffic through an approved Tailscale exit node. |
 
 The two direct modes share your saved scans. Both work without a tailnet or a local helper.
 
@@ -78,13 +78,29 @@ Only enable builds for trusted repositories. Their `RUN` instructions execute wi
 
 ## Browser build coverage
 
-[Direct browser build](#direct-browser-build) resolves the selected revision or default branch to one commit. The browser verifies each source file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. The selected directory can contain up to 10,000 files and 192 MiB. Git submodules and truncated trees stop the build.
+[Direct browser build](#direct-browser-build) resolves the selected revision or default branch to one commit. The browser verifies each file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. A truncated Git tree stops the scan. Go and JavaScript builds read up to 10,000 files and 192 MiB from the selected directory and stop at Git submodules.
 
-Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
+For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. Set an entry point to skip scripts and runtime assembly.
 
 **Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
 
 The browser can reuse immutable GitHub files and npm archives from its HTTP cache. Bomscan verifies their contents on every read. It removes the earlier duplicate download cache when you start a scan. GitLab batches use a separate cache so you can retry after a failed download. Bomscan clears it when a build finishes or you cancel. These steps leave saved inventories and Findings intact.
+
+### Python and Rust
+
+Select **Automatic** and set **Project directory** to the folder containing the lockfile. Bomscan keeps the existing Go or JavaScript build when it finds `go.mod` or `package.json`. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
+
+| Input                 | What the SBOM covers                                                                                                                                                                                         |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `uv.lock`             | Dependencies reachable from the local project or virtual workspace members. Bomscan excludes development groups and extras.                                                                                  |
+| `poetry.lock`         | Non-optional main packages. Older locks without group labels can include development packages.                                                                                                               |
+| `Pipfile.lock`        | Pinned packages in the default section.                                                                                                                                                                      |
+| `requirements.txt`    | Listed `==` pins. Bomscan skips ranges, includes and direct URLs. It does not resolve unlisted dependencies.                                                                                                 |
+| `Cargo.lock` v3 or v4 | Locked crates across features and targets. Bomscan uses local `Cargo.toml` files to omit identifiable dev-only and build-only dependencies. Transitive build dependencies and ambiguous branches can remain. |
+
+Bomscan fetches up to 16 MiB of dependency files. It reads TOML with Bun in the offline guest, which requires WebAssembly JSPI. Pipenv and requirements files run directly in the worker. Neither path installs packages, compiles code or runs project scripts.
+
+The SBOM lists public PyPI or crates.io package versions. Python environment markers stay unevaluated. Check the coverage and skipped entries below the result. These scans cannot confirm installed files or base image packages. Find the saved report under **Inventory → Lockfiles only** and OSV matches in **Findings**.
 
 ### Static sites on Alpine
 

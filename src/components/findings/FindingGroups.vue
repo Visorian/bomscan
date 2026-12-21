@@ -63,8 +63,12 @@ function where(group: FindingGroup): string {
   if (group.tier === 'image') {
     return `ships in ${group.services.join(', ')}${peer ? ', peer dependency' : ''}`
   }
-  const type = dependencyLabel({ peer, scope: group.tier })
   const [first] = group.lockfiles
+  // Unknown scopes share the runtime sort tier, but don't establish runtime use.
+  const type =
+    first && group.lockfiles.every((place) => place.scope === null) && !peer
+      ? 'declared dependency'
+      : dependencyLabel({ peer, scope: group.tier })
   if (first === undefined) {
     return type
   }
