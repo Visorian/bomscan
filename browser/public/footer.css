@@ -1,0 +1,76 @@
+body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+
+.site-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0 0.75em;
+  margin-top: auto;
+  padding: 18px 12px;
+  border-top: 1px solid var(--line, var(--edge));
+  color: var(--muted, var(--subtle));
+  font: 13px/1.5 var(--font-mono, var(--mono));
+}
+
+.site-footer span,
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+}
+
+.site-footer a {
+  min-height: 28px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-strong, var(--edge));
+}
+
+.site-footer a:hover {
+  color: var(--text, var(--ink));
+  text-decoration-color: currentColor;
+}
+
+.site-footer .maker::before {
+  content: '';
+  width: 21px;
+  height: 13px;
+  background: url('./visorian-negative.svg') center / contain no-repeat;
+}
+
+/* The landing page stays dark. The dashboard follows the system theme. */
+@media (prefers-color-scheme: light) {
+  #app + .site-footer .maker::before {
+    background-image: url('./visorian-positive.svg');
+  }
+}
+
+@media (max-width: 520px) {
+  .site-footer {
+    font-size: 12px;
+    gap: 0 0.5em;
+  }
+
+  /* Keep the links clear of the dashboard's floating menu. */
+  #app main {
+    padding-bottom: 32px;
+  }
+  #app + .site-footer {
+    padding-bottom: calc(80px + var(--home-indicator));
+  }
+}
+
+@media (max-width: 360px) {
+  .site-footer {
+    flex-direction: column;
+  }
+  .site-footer [aria-hidden] {
+    display: none;
+  }
+}

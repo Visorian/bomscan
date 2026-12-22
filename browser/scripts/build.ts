@@ -13,6 +13,7 @@ import { gzipSync } from 'node:zlib'
 
 import { engineVersion } from '../../tools/engine-version.ts'
 import { bundleSite } from './bundle.ts'
+import { withFooter } from './footer.ts'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 const repository = join(browser, '..')
@@ -318,7 +319,31 @@ await Promise.all(
 )
 await bundleSite(out, JSON.stringify(info))
 const pages = join(cache, 'dashboard')
-await copyFile(join(pages, 'index.html'), join(out, 'demo.html'))
+// The hosted UI can change between engine releases. Stamp only the two Pages documents.
+const description = spawnSync(
+  'git',
+  [
+    'describe',
+    '--tags',
+    '--first-parent',
+    '--match',
+    'v[0-9]*.[0-9]*.[0-9]*',
+    '--always',
+    '--long',
+    '--abbrev=40',
+  ],
+  {
+    cwd: repository,
+    encoding: 'utf8',
+    env: { ...process.env, GIT_CEILING_DIRECTORIES: dirname(repository) },
+  },
+)
+const revision = description.status === 0 ? description.stdout.trim() : ''
+await place(
+  'index.html',
+  withFooter(await readFile(join(browser, 'loader', 'landing.html'), 'utf8'), revision),
+)
+await place('demo.html', withFooter(await readFile(join(pages, 'index.html'), 'utf8'), revision))
 await cp(join(pages, 'assets'), join(out, 'assets'), { recursive: true })
 // Keep previously shared scan links on the single dashboard.
 await place(
@@ -326,7 +351,6 @@ await place(
   '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="0;url=./demo.html#findings"><a href="./demo.html#findings">Open Findings</a>',
 )
 await cp(join(browser, 'public'), out, { recursive: true })
-await copyFile(join(browser, 'loader', 'landing.html'), join(out, 'index.html'))
 await copyFile(join(browser, 'loader', 'landing.css'), join(out, 'landing.css'))
 await buildArchiveScanner()
 const fonts = join(repository, 'src', 'assets', 'fonts')
