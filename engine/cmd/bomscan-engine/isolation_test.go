@@ -24,12 +24,17 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// TestMain lets the test binary prepare a restricted worker and remove files
-// owned by other IDs, both of which need a process of their own.
+// TestMain lets the test binary run the engine, prepare a restricted worker and
+// remove files owned by other IDs, all of which need a process of their own.
 func TestMain(m *testing.M) {
 	if len(os.Args) > 2 {
 		var err error
 		switch os.Args[1] {
+		case "__engine":
+			os.Args = os.Args[1:]
+			main()
+		case "__worker", "__mapped", "__run":
+			main()
 		case "__restrict":
 			err = restrict(os.Args[2], os.Args[3:])
 		case "__remove":

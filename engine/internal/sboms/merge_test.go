@@ -100,7 +100,7 @@ func TestMergeSortsServicesAndCollapsesIdenticalRecords(t *testing.T) {
 	reordered := fmt.Sprintf(`{"verification":%s,"sbom":%s,"platform":%s,"generator":%s,"source":%s,"digest":%s,"reference":%s,"service":"b"}`,
 		`{"transparencyLog":"verified", "signature":"verified"}`, fields["sbom"], fields["platform"],
 		fields["generator"], fields["source"], fields["digest"], fields["reference"])
-	coverage := `{"complete":false,"gaps":["one"]}`
+	coverage := `{"complete":false,"gaps":[{"classifier":"postgres","code":"unsupported-classifier"}]}`
 	bundle, raw := mergeAnyOrder(t,
 		document(build1, late, record("c", map[string]string{"generator": `{"name":"tool","version":"2"}`}), record("b", nil)),
 		document(build1, early, reordered),

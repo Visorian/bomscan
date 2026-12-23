@@ -19,6 +19,7 @@ import (
 	"syscall"
 
 	"github.com/Visorian/bomscan/engine/internal/build"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
 	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
@@ -36,6 +37,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "--json-errors" {
+		if err := os.Setenv(jsonErrorsEnv, "1"); err != nil {
+			exit(ctx, err, false)
+		}
+		args = args[1:]
+	}
 	var worker *build.BaseSelections
 	if len(args) > 0 && args[0] == "__shim" {
 		if err := shim.Exec(args[1:]); err != nil {
@@ -53,38 +60,26 @@ func main() {
 	}
 	if len(args) > 0 && args[0] == "__worker" {
 		if err := kernel.InitWorker(); err != nil {
-			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
-			os.Exit(1)
+			exit(ctx, err, true)
 		}
 	}
 	if len(args) > 0 && args[0] == "__mapped" {
 		if err := kernel.InitMapped(); err != nil {
-			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
-			os.Exit(1)
+			exit(ctx, err, true)
 		}
 		worker = new(build.BaseSelections)
 		if err := json.NewDecoder(os.Stdin).Decode(&worker.Digests); err != nil {
-			fmt.Fprintln(os.Stderr, "bomscan-engine: read prechecked bases:", err)
-			os.Exit(1)
+			exit(ctx, fmt.Errorf("read prechecked bases: %w", err), true)
 		}
 		args = args[1:]
 	}
 	if worker == nil {
 		if err := kernel.WatchParent(); err != nil {
-			fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
-			os.Exit(1)
+			exit(ctx, err, false)
 		}
 	}
 	if err := run(ctx, args, worker, os.Stdout, os.Stderr); err != nil {
-		fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
-		if errors.Is(ctx.Err(), context.Canceled) {
-			os.Exit(130)
-		}
-		var usage *usageError
-		if errors.As(err, &usage) {
-			os.Exit(2)
-		}
-		os.Exit(1)
+		exit(ctx, err, worker != nil)
 	}
 }
 
@@ -116,6 +111,7 @@ type receipt struct {
 		SHA256 string `json:"sha256"`
 		Cached bool   `json:"cached"`
 	} `json:"sbom"`
+	Coverage coverage.Report `json:"coverage"`
 }
 
 // isolation holds the options that decide what a worker must permit.
@@ -154,7 +150,11 @@ func enterWorker(ctx context.Context, idMap kernel.IDMap, args []string, bases *
 	if err != nil {
 		return err
 	}
-	return kernel.Enter(ctx, idMap, args, bytes.NewReader(data), stdout, stderr)
+	err = kernel.Enter(ctx, idMap, args, bytes.NewReader(data), stdout, stderr)
+	if status, ok := err.(*exec.ExitError); ok && status.ExitCode() == workerReported {
+		return errWorkerReported
+	}
+	return err
 }
 
 func run(ctx context.Context, args []string, worker *build.BaseSelections, stdout, stderr io.Writer) error {
@@ -166,6 +166,8 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE]")
 		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE]")
 		fmt.Fprintln(stdout, "Build catalogs with the native layer-incremental cataloger by default (--cataloger auto fails closed to Syft on unsupported ecosystems; --cataloger syft forces external Syft). Fetch also retains image/ (OCI) unless --no-export-image is set.")
+		fmt.Fprintln(stdout, "With --allow-partial, an image that no cataloger covers gives the native inventory and its gaps instead of an error.")
+		fmt.Fprintln(stdout, "Put --json-errors before the command to get a failure as one JSON object on the last line of stderr.")
 		return nil
 	}
 	if args[0] == "version" {
@@ -191,7 +193,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	flags.SetOutput(stderr)
 	var output, cache, platform, syft, catalogerMode, image, dockerfile, target string
 	var depCacheGoProxyScope, depCacheGoProxyUpstream string
-	var verify, strict, noShims, noExportImage bool
+	var verify, strict, noShims, noExportImage, allowPartial bool
 	var isolated isolation
 	stageConcurrency := build.DefaultStageConcurrency
 	baseCache, err := os.UserCacheDir()
@@ -203,6 +205,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	flags.StringVar(&platform, "platform", "linux/"+runtime.GOARCH, "image platform")
 	flags.StringVar(&syft, "syft", "syft", "Syft executable (used for --cataloger=syft or auto fallback)")
 	flags.StringVar(&catalogerMode, "cataloger", "auto", "cataloger backend: auto (default: native with fail-closed Syft fallback), native, or syft")
+	flags.BoolVar(&allowPartial, "allow-partial", false, allowPartialUsage)
 	values := make(buildArgs)
 	if args[0] == "fetch" {
 		flags.StringVar(&image, "image", "", "registry image reference")
@@ -224,7 +227,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	} else if err != nil {
 		return &usageError{err.Error()}
 	}
-	mode, err := parseCatalogerMode(catalogerMode)
+	mode, err := parseCatalogerMode(catalogerMode, allowPartial)
 	if err != nil {
 		return err
 	}
@@ -290,6 +293,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if bases == nil {
 		bases = new(build.BaseSelections)
 	}
+	var report coverage.Report
 	// buildOptions configures this build to stage its artifacts in artifacts.
 	buildOptions := func(contextPath, dockerfile, engineSHA, artifacts string) build.Options {
 		sbom := filepath.Join(artifacts, "sbom.cdx.json")
@@ -312,8 +316,9 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			IDMap:            isolated.idMap,
 			RunNetwork:       isolated.network,
 			GoProxyCache:     goProxyCfg,
-			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
-				return tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
+			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
+				digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
+				return digest, hit, err
 			},
 		}
 	}
@@ -335,7 +340,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 							if preErr == nil && hit && prepared != nil {
 								defer os.RemoveAll(preStaging)
 								defer prepared.Close()
-								return finalizeAndPublishBuild(ctx, preStaging, output, *p, prepared, prepared.ReusedDigest, true, stdout)
+								return finalizeAndPublishBuild(ctx, preStaging, output, *p, prepared, prepared.ReusedDigest, true, report, stdout)
 							}
 							_ = os.RemoveAll(preStaging)
 						}
@@ -361,10 +366,11 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			return err
 		}
 		scan := imageScanner{cache: cache, engineSHA: engineSHA, syft: syft, mode: mode, platform: *p, stderr: stderr}
-		digest, _, cached, err := scan.fetch(ctx, image, staging, !noExportImage)
+		digest, _, cached, report, err := scan.fetch(ctx, image, staging, !noExportImage)
 		if err != nil {
 			return err
 		}
+		r.Coverage = report
 		r.ImageDigest = digest.String()
 		r.SBOM.Cached = cached
 		if r.SBOM.Cached {
@@ -387,28 +393,18 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			return err
 		}
 		defer prepared.Close()
-		var digest string
-		var cached bool
-		if prepared.ReusedDigest != "" {
-			digest = prepared.ReusedDigest
-			cached = true
-		} else {
-			var usedCataloger, extraSHA string
-			if nativeCatalog {
-				digest, cached, usedCataloger, extraSHA, err = fingerprintAndCatalogNative(ctx, prepared, cache, engineSHA, syft, staging, sbom, mode, stderr)
-			} else {
-				usedCataloger = "syft"
-				digest, cached, err = fingerprintAndCatalog(ctx, prepared.Root, cache, syft, staging, sbom, prepared.SnapshotMissed, stderr, prepared.RecordPhase)
-			}
+		result := catalogResult{digest: prepared.ReusedDigest, cached: true, coverage: report}
+		if prepared.ReusedDigest == "" {
+			result, err = catalogBuild(ctx, prepared, cache, engineSHA, syft, staging, sbom, mode, stderr)
 			if err != nil {
 				return err
 			}
 			if err := prepared.Close(); err != nil {
 				return err
 			}
-			writeStackDigest(cache, prepared.StackKey, digest, extraSHA, usedCataloger)
+			writeStackDigest(cache, prepared.StackKey, result.digest, result.extraSHA, result.cataloger)
 		}
-		return finalizeAndPublishBuild(ctx, staging, output, *p, prepared, digest, cached, stdout)
+		return finalizeAndPublishBuild(ctx, staging, output, *p, prepared, result.digest, result.cached, result.coverage, stdout)
 	}
 	data, err := completeReceipt(staging, &r)
 	if err != nil {
@@ -462,8 +458,8 @@ func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelec
 	return nil
 }
 
-func finalizeAndPublishBuild(ctx context.Context, staging, output string, platform v1.Platform, prepared *build.Prepared, digest string, cached bool, stdout io.Writer) error {
-	_, data, err := writeBuildReceipt(staging, platform, prepared.Result, digest, cached)
+func finalizeAndPublishBuild(ctx context.Context, staging, output string, platform v1.Platform, prepared *build.Prepared, digest string, cached bool, report coverage.Report, stdout io.Writer) error {
+	_, data, err := writeBuildReceipt(staging, platform, prepared.Result, digest, cached, report)
 	if err != nil {
 		return err
 	}
@@ -479,8 +475,8 @@ func finalizeAndPublishBuild(ctx context.Context, staging, output string, platfo
 
 // writeBuildReceipt writes the receipt of a build whose rootfs has the given
 // filesystem digest.
-func writeBuildReceipt(staging string, platform v1.Platform, result build.Result, digest string, cached bool) (receipt, []byte, error) {
-	r := receipt{FilesystemDigest: digest, Platform: platform, Build: &result}
+func writeBuildReceipt(staging string, platform v1.Platform, result build.Result, digest string, cached bool, report coverage.Report) (receipt, []byte, error) {
+	r := receipt{FilesystemDigest: digest, Platform: platform, Build: &result, Coverage: report}
 	r.SBOM.Cached = cached
 	data, err := completeReceipt(staging, &r)
 	return r, data, err

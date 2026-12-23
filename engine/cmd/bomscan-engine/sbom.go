@@ -21,6 +21,8 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
 	"github.com/Visorian/bomscan/engine/internal/catalog"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/oci"
 	"github.com/Visorian/bomscan/engine/internal/sboms"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -78,6 +80,7 @@ type sbomReceiptItem struct {
 	Generator    *sboms.Generator    `json:"generator,omitempty"`
 	Platform     *sboms.Platform     `json:"platform,omitempty"`
 	Verification *sboms.Verification `json:"verification,omitempty"`
+	Coverage     *coverage.Report    `json:"coverage,omitempty"`
 }
 
 var serviceTokenSanitizer = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -120,7 +123,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 		return err
 	}
 	var output, cache, platform, syft, catalogerMode, manifestPath, sbomRepo string
-	var scanMissing bool
+	var scanMissing, allowPartial bool
 	var images, sbomRefs, publicKeyPaths stringList
 
 	flags.StringVar(&output, "output", "", "new artifact output directory")
@@ -128,6 +131,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 	flags.StringVar(&platform, "platform", "linux/amd64", "image platform")
 	flags.StringVar(&syft, "syft", "syft", "Syft executable (used when --cataloger=syft or auto fallback triggers)")
 	flags.StringVar(&catalogerMode, "cataloger", "auto", "cataloger backend for --scan-missing: auto (default), native, or syft")
+	flags.BoolVar(&allowPartial, "allow-partial", false, allowPartialUsage)
 	flags.StringVar(&manifestPath, "manifest", "", "JSON manifest file or '-' for stdin")
 	flags.StringVar(&sbomRepo, "sbom-repo", "", "digest-tagged OCI SBOM repository fallback (<repo>:sha256-<hex>)")
 	flags.BoolVar(&scanMissing, "scan-missing", false, "catalog images when no OCI SBOM exists and no public keys are set")
@@ -140,7 +144,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 	} else if err != nil {
 		return &usageError{err.Error()}
 	}
-	mode, err := parseCatalogerMode(catalogerMode)
+	mode, err := parseCatalogerMode(catalogerMode, allowPartial)
 	if err != nil {
 		return err
 	}
@@ -163,7 +167,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 			return fmt.Errorf("read manifest %s: %w", manifestPath, err)
 		}
 		if int64(len(raw)) > oci.MaxSBOMBytes {
-			return fmt.Errorf("manifest exceeds %d-byte limit", oci.MaxSBOMBytes)
+			return limitError("manifest", oci.MaxSBOMBytes)
 		}
 		var m sbomManifest
 		if err := json.Unmarshal(raw, &m); err != nil {
@@ -290,7 +294,10 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 			resolved, primary, err := oci.ResolveImageSBOM(gctx, item.Service, item.Image, resolveOpts)
 			if err != nil {
 				if errors.Is(err, oci.ErrSBOMNotFound) && len(keys) > 0 {
-					return fmt.Errorf("verification key supplied, refusing unsigned or missing SBOM for %s: %w", item.Image, err)
+					return &errcode.Failure{
+						Code: errcode.MissingSignature,
+						Err:  fmt.Errorf("verification key supplied, refusing unsigned or missing SBOM for %s: %w", item.Image, err),
+					}
 				}
 				if !errors.Is(err, oci.ErrSBOMNotFound) || !scanMissing {
 					return err
@@ -301,7 +308,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 					if err != nil {
 						return err
 					}
-				} else if mode == catalogModeAuto {
+				} else if mode != catalogModeNative {
 					if looked, lErr := lookupSyft(); lErr == nil {
 						syftPath = looked
 					}
@@ -377,6 +384,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 				Generator:    entry.Generator,
 				Platform:     entry.Platform,
 				Verification: entry.Verification,
+				Coverage:     entry.Coverage,
 				SBOM:         entry.SBOM,
 			})
 			receiptItems = append(receiptItems, sbomReceiptItem{
@@ -392,6 +400,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 				Generator:      entry.Generator,
 				Platform:       entry.Platform,
 				Verification:   entry.Verification,
+				Coverage:       entry.Coverage,
 			})
 		}
 	}
@@ -436,6 +445,10 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 	return nil
 }
 
+func limitError(what string, limit int64) error {
+	return &errcode.Failure{Code: errcode.LimitExceeded, Err: fmt.Errorf("%s exceeds %d-byte limit", what, limit)}
+}
+
 func readBoundedFile(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -443,14 +456,14 @@ func readBoundedFile(path string, limit int64) ([]byte, error) {
 	}
 	defer f.Close()
 	if info, err := f.Stat(); err == nil && info.Size() > limit {
-		return nil, fmt.Errorf("file exceeds %d-byte limit", limit)
+		return nil, limitError("file", limit)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("file exceeds %d-byte limit", limit)
+		return nil, limitError("file", limit)
 	}
 	return data, nil
 }
@@ -462,17 +475,17 @@ type imageScanner struct {
 	stderr                 io.Writer
 }
 
-func cachedUnsupported(marker string) *catalog.UnsupportedEcosystemError {
+func cachedUnsupported(marker string) error {
 	var unsupported catalog.UnsupportedEcosystemError
 	if raw, err := os.ReadFile(marker); err == nil && json.Unmarshal(raw, &unsupported) == nil && len(unsupported.Reasons) > 0 {
-		return &unsupported
+		return catalog.Unsupported(unsupported.Reasons)
 	}
 	return nil
 }
 
 // fetch resolves the platform image once. Only an explicit export needs all
 // blobs up front. Otherwise a cached catalog or layer needs no layer download.
-func (s imageScanner) fetch(ctx context.Context, ref, staging string, export bool) (digest v1.Hash, source string, cached bool, err error) {
+func (s imageScanner) fetch(ctx context.Context, ref, staging string, export bool) (digest v1.Hash, source string, cached bool, report coverage.Report, err error) {
 	store := oci.Store{Root: filepath.Join(s.cache, "oci")}
 	resolve := store.ResolveRemote
 	if export {
@@ -480,11 +493,11 @@ func (s imageScanner) fetch(ctx context.Context, ref, staging string, export boo
 	}
 	img, err := resolve(ctx, ref, s.platform)
 	if err != nil {
-		return digest, "", false, err
+		return digest, "", false, report, err
 	}
 	digest, err = img.Digest()
 	if err != nil {
-		return digest, "", false, err
+		return digest, "", false, report, err
 	}
 	sbom := filepath.Join(staging, "sbom.cdx.json")
 	sourceName := "image@" + digest.String()
@@ -494,29 +507,28 @@ func (s imageScanner) fetch(ctx context.Context, ref, staging string, export boo
 	if export {
 		layoutDir = filepath.Join(staging, "image")
 		if _, err := oci.WriteLayout(ctx, layoutDir, img); err != nil {
-			return digest, "", false, err
+			return digest, "", false, report, err
 		}
 		// Pull has already verified every layer. Linking the export changes
 		// ctime, so probing the store again would rehash the entire image.
 		layerStore = nil
 	}
-	if s.mode.usesNative() {
-		auto := s.mode == catalogModeAuto
+	native := func(auto bool) (bool, coverage.Report, error) {
 		key, err := nativeFetchCatalogKey(ctx, s.cache, sourceName, auto)
 		if err != nil {
-			return digest, "", false, err
+			return false, coverage.Report{}, err
 		}
-		cached, err = cachedCatalog(ctx, catalogs, key, sbom, func() error {
+		return cachedCatalog(ctx, catalogs, key, sbom, func() (coverage.Report, error) {
 			// A fallback is deterministic for this engine and image digest.
 			// Remember it so an evicted layer doesn't force another native
 			// scan before we can check the separately keyed Syft catalog.
 			marker := filepath.Join(catalogs, key+".unsupported")
 			if auto {
-				if unsupported := cachedUnsupported(marker); unsupported != nil {
-					return unsupported
+				if err := cachedUnsupported(marker); err != nil {
+					return coverage.Report{}, err
 				}
 			}
-			err := catalog.CatalogOCIImage(ctx, s.cache, layerStore, img, sbom, catalog.ComposeOptions{
+			report, err := catalog.CatalogOCIImage(ctx, s.cache, layerStore, img, sbom, catalog.ComposeOptions{
 				SourceName:        sourceName,
 				ToolVersion:       version,
 				CacheVersion:      s.engineSHA,
@@ -528,37 +540,54 @@ func (s imageScanner) fetch(ctx context.Context, ref, staging string, export boo
 					_ = cachefs.WriteFile(marker, raw, 0600)
 				}
 			}
-			return err
+			return report, err
 		})
+	}
+	partial := func(cause error) (v1.Hash, string, bool, coverage.Report, error) {
+		fmt.Fprintf(s.stderr, "returning a partial inventory: %v\n", cause)
+		cached, report, err := native(false)
+		return digest, "engine", cached, report, err
+	}
+	if s.mode.usesNative() {
+		cached, report, err = native(s.mode != catalogModeNative)
 		var unsupported *catalog.UnsupportedEcosystemError
-		if !auto || s.syft == "" || !errors.As(err, &unsupported) {
-			return digest, "engine", cached, err
+		if !errors.As(err, &unsupported) {
+			return digest, "engine", cached, report, err
+		}
+		if s.syft == "" {
+			if s.mode == catalogModePartial {
+				return partial(err)
+			}
+			return digest, "engine", cached, report, err
 		}
 		fmt.Fprintf(s.stderr, "native cataloger falling back to syft: %v\n", err)
 	}
 
 	key, err := fetchCatalogKey(ctx, s.cache, s.syft, sourceName)
 	if err != nil {
-		return digest, "", false, err
+		return digest, "", false, report, err
 	}
-	cached, err = cachedCatalog(ctx, catalogs, key, sbom, func() error {
+	cached, report, err = cachedCatalog(ctx, catalogs, key, sbom, func() (coverage.Report, error) {
 		if !export {
 			dir, err := store.CacheLayout(ctx, img, s.platform)
 			if err != nil {
-				return err
+				return syftCoverage, err
 			}
 			layoutDir = dir
 		}
 		if err := runSyft(ctx, s.syft, staging, "oci-dir:"+layoutDir, sourceName, sbom, true, s.stderr); err != nil {
-			return err
+			return syftCoverage, err
 		}
 		evidence, err := catalog.ImageBundleDocument(ctx, s.cache, layerStore, img, s.engineSHA)
 		if err != nil {
-			return err
+			return syftCoverage, err
 		}
-		return bundle.MergeImage(ctx, evidence, sbom)
+		return syftCoverage, bundle.MergeImage(ctx, evidence, sbom)
 	})
-	return digest, "syft", cached, err
+	if err != nil && s.mode == catalogModePartial && ctx.Err() == nil {
+		return partial(err)
+	}
+	return digest, "syft", cached, report, err
 }
 
 func (s imageScanner) missing(ctx context.Context, idx int, service, imageRef string, primaryDigest v1.Hash) (oci.ResolvedSBOM, error) {
@@ -566,32 +595,36 @@ func (s imageScanner) missing(ctx context.Context, idx int, service, imageRef st
 	// A hit can go directly into the bundle without a temporary SBOM file.
 	if primaryDigest.Hex != "" {
 		sourceName := "image@" + primaryDigest.String()
-		probe := func(key string, err error) []byte {
+		probe := func(key string, err error) ([]byte, coverage.Report) {
 			if err != nil {
-				return nil
+				return nil, coverage.Report{}
 			}
 			return readVerifiedCatalog(filepath.Join(s.cache, "sboms", key))
 		}
 		source := "engine"
 		var data []byte
+		var report coverage.Report
 		useSyft := s.mode == catalogModeSyft
 		if s.mode.usesNative() {
-			auto := s.mode == catalogModeAuto
+			auto := s.mode != catalogModeNative
 			key, err := nativeFetchCatalogKey(ctx, s.cache, sourceName, auto)
-			data = probe(key, err)
+			data, report = probe(key, err)
 			// An explicit Syft scan can populate its cache even for supported images.
-			if data == nil && auto && err == nil && s.syft != "" {
-				useSyft = cachedUnsupported(filepath.Join(s.cache, "sboms", key+".unsupported")) != nil
+			if data == nil && auto && err == nil && cachedUnsupported(filepath.Join(s.cache, "sboms", key+".unsupported")) != nil {
+				useSyft = s.syft != ""
+				if !useSyft && s.mode == catalogModePartial {
+					data, report = probe(nativeFetchCatalogKey(ctx, s.cache, sourceName, false))
+				}
 			}
 		}
 		if useSyft && s.syft != "" {
 			source = "syft"
-			data = probe(fetchCatalogKey(ctx, s.cache, s.syft, sourceName))
+			data, report = probe(fetchCatalogKey(ctx, s.cache, s.syft, sourceName))
 		}
 		if data != nil {
 			return oci.ResolvedSBOM{
 				Service: service, Reference: imageRef, Digest: primaryDigest.String(),
-				Source: source, SBOM: data, Cached: true,
+				Source: source, SBOM: data, Cached: true, Coverage: &report,
 			}, ctx.Err()
 		}
 	}
@@ -601,7 +634,7 @@ func (s imageScanner) missing(ctx context.Context, idx int, service, imageRef st
 		return oci.ResolvedSBOM{}, err
 	}
 	defer os.RemoveAll(itemStage)
-	digest, source, cached, err := s.fetch(ctx, imageRef, itemStage, false)
+	digest, source, cached, report, err := s.fetch(ctx, imageRef, itemStage, false)
 	if err != nil {
 		return oci.ResolvedSBOM{}, err
 	}
@@ -616,6 +649,7 @@ func (s imageScanner) missing(ctx context.Context, idx int, service, imageRef st
 		Source:    source,
 		SBOM:      data,
 		Cached:    cached,
+		Coverage:  &report,
 	}, nil
 }
 

@@ -133,7 +133,7 @@ func TestCatalogOCILayerShadowingDependenciesAndCaching(t *testing.T) {
 	}
 	cacheRoot := t.TempDir()
 	out1 := filepath.Join(t.TempDir(), "sbom1.cdx.json")
-	if err := CatalogOCIImage(context.Background(), cacheRoot, nil, img, out1, ComposeOptions{
+	if _, err := CatalogOCIImage(context.Background(), cacheRoot, nil, img, out1, ComposeOptions{
 		SourceName: "image@sha256:test",
 	}); err != nil {
 		t.Fatal(err)
@@ -197,7 +197,7 @@ func TestCatalogOCILayerShadowingDependenciesAndCaching(t *testing.T) {
 		t.Fatal(err)
 	}
 	out2 := filepath.Join(t.TempDir(), "sbom2.cdx.json")
-	if err := CatalogOCIImage(context.Background(), cacheRoot, nil, img2, out2, ComposeOptions{
+	if _, err := CatalogOCIImage(context.Background(), cacheRoot, nil, img2, out2, ComposeOptions{
 		SourceName: "image@sha256:test2",
 	}); err != nil {
 		t.Fatal(err)
@@ -224,7 +224,7 @@ func TestConcurrentCatalogsReadSharedLayerOnce(t *testing.T) {
 		}
 		scans.Go(func() {
 			output := filepath.Join(dir, service+".json")
-			if err := CatalogOCIImage(t.Context(), dir, nil, img, output, ComposeOptions{SourceName: service}); err != nil {
+			if _, err := CatalogOCIImage(t.Context(), dir, nil, img, output, ComposeOptions{SourceName: service}); err != nil {
 				t.Error(err)
 			}
 			if raw, err := os.ReadFile(output); err != nil || !bytes.Contains(raw, []byte("pkg:npm/shared@1.0.0")) {
@@ -262,7 +262,7 @@ func TestDpkgLocationsFollowTheFinalFilesystem(t *testing.T) {
 		t.Fatal(err)
 	}
 	top := &LayerSummary{Whiteouts: []string{"/var/lib/dpkg/info/demo.list"}}
-	data, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
+	data, _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +299,7 @@ func TestLinkedPackageSurvivesRemovalOfOriginal(t *testing.T) {
 		t.Fatal(err)
 	}
 	top := &LayerSummary{Whiteouts: []string{"/" + original}}
-	data, err := Compose([]*LayerSummary{top, base}, ComposeOptions{FailOnUnsupported: true})
+	data, _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{FailOnUnsupported: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestDotnetUsesOnlyRuntimeDependenciesOfBundledProjects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	data, err := Compose([]*LayerSummary{summary}, ComposeOptions{})
+	data, _, err := Compose([]*LayerSummary{summary}, ComposeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestDistrolessLibraryProviderMustSurviveWhiteouts(t *testing.T) {
 		if removed != "" {
 			top.Whiteouts = []string{removed}
 		}
-		data, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
+		data, _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -469,7 +469,7 @@ func TestComposeShadowingReplacedDirAndNonClassifiableFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := Compose([]*LayerSummary{sumUpper, sumLower}, ComposeOptions{SourceName: "test"})
+	raw, _, err := Compose([]*LayerSummary{sumUpper, sumLower}, ComposeOptions{SourceName: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -507,7 +507,7 @@ func TestComposeFailClosedOnUnsupportedEcosystems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Compose([]*LayerSummary{sum}, ComposeOptions{
+	_, _, err = Compose([]*LayerSummary{sum}, ComposeOptions{
 		SourceName:        "ubi",
 		FailOnUnsupported: true,
 	})
@@ -517,7 +517,7 @@ func TestComposeFailClosedOnUnsupportedEcosystems(t *testing.T) {
 	}
 	// If upper layer removes the RPM db via whiteout, Compose succeeds.
 	upper := &LayerSummary{Whiteouts: []string{"/var/lib/rpm/rpmdb.sqlite"}}
-	if _, err := Compose([]*LayerSummary{upper, sum}, ComposeOptions{
+	if _, _, err := Compose([]*LayerSummary{upper, sum}, ComposeOptions{
 		SourceName:        "ubi-cleaned",
 		FailOnUnsupported: true,
 	}); err != nil {
@@ -546,7 +546,7 @@ func TestComposeFailClosedOnUnsupportedEcosystems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Compose([]*LayerSummary{mixedSum}, ComposeOptions{SourceName: "mixed", FailOnUnsupported: true})
+	_, _, err = Compose([]*LayerSummary{mixedSum}, ComposeOptions{SourceName: "mixed", FailOnUnsupported: true})
 	var unsupMixed *UnsupportedEcosystemError
 	if !errors.As(err, &unsupMixed) || len(unsupMixed.Reasons) < 6 {
 		t.Fatalf("expected >=6 unsupported markers for mixed ecosystems, got %v", err)
@@ -647,12 +647,12 @@ func TestPackagedInitScriptDoesNotRequireSyft(t *testing.T) {
 				t.Fatal(err)
 			}
 			opts := ComposeOptions{FailOnUnsupported: true}
-			if _, err := Compose([]*LayerSummary{layer}, opts); err != nil {
+			if _, _, err := Compose([]*LayerSummary{layer}, opts); err != nil {
 				t.Fatal(err)
 			}
 			removed := &LayerSummary{Whiteouts: []string{"/" + tt.file}}
 			var unsupported *UnsupportedEcosystemError
-			if _, err := Compose([]*LayerSummary{removed, layer}, opts); !errors.As(err, &unsupported) {
+			if _, _, err := Compose([]*LayerSummary{removed, layer}, opts); !errors.As(err, &unsupported) {
 				t.Fatalf("expected unowned nginx to require Syft, got %v", err)
 			}
 		})

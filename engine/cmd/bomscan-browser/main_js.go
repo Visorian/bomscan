@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"syscall/js"
 
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/imagearchive"
 	"github.com/Visorian/bomscan/engine/internal/sboms"
 )
@@ -32,7 +33,7 @@ func (f browserFile) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func scan() (result []byte, platform *sboms.Platform, err error) {
+func scan() (result *imagearchive.Inventory, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			err = fmt.Errorf("cannot read the image archive: %v", e)
@@ -49,14 +50,18 @@ func scan() (result []byte, platform *sboms.Platform, err error) {
 
 func main() {
 	debug.SetMemoryLimit(192 << 20)
-	output, platform, err := scan()
+	result, err := scan()
 	if err != nil {
-		js.Global().Call("scanResult", "", "null", err.Error())
+		js.Global().Call("scanResult", "", "{}", err.Error())
 		return
 	}
-	encoded, err := json.Marshal(platform)
+	// The fields of the image's bundle record that the scan established.
+	record, err := json.Marshal(struct {
+		Platform *sboms.Platform `json:"platform,omitempty"`
+		Coverage coverage.Report `json:"coverage"`
+	}{result.Platform, result.Coverage})
 	if err != nil {
 		panic(err)
 	}
-	js.Global().Call("scanResult", string(output), string(encoded), "")
+	js.Global().Call("scanResult", string(result.SBOM), string(record), "")
 }

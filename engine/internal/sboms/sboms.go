@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
@@ -28,14 +29,15 @@ type Bundle struct {
 }
 
 type Image struct {
-	Service      string          `json:"service"`
-	Reference    string          `json:"reference"`
-	Digest       string          `json:"digest,omitempty"`
-	Source       string          `json:"source,omitempty"`
-	Generator    *Generator      `json:"generator,omitempty"`
-	Platform     *Platform       `json:"platform,omitempty"`
-	Verification *Verification   `json:"verification,omitempty"`
-	SBOM         json.RawMessage `json:"sbom"`
+	Service      string           `json:"service"`
+	Reference    string           `json:"reference"`
+	Digest       string           `json:"digest,omitempty"`
+	Source       string           `json:"source,omitempty"`
+	Generator    *Generator       `json:"generator,omitempty"`
+	Platform     *Platform        `json:"platform,omitempty"`
+	Verification *Verification    `json:"verification,omitempty"`
+	Coverage     *coverage.Report `json:"coverage,omitempty"`
+	SBOM         json.RawMessage  `json:"sbom"`
 }
 
 type Generator struct {
@@ -127,6 +129,9 @@ func (image Image) checkMetadata() error {
 				return fmt.Errorf("unknown verification result %q", check)
 			}
 		}
+	}
+	if image.Coverage != nil {
+		return image.Coverage.Check()
 	}
 	return nil
 }

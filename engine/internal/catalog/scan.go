@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 )
 
 const (
@@ -185,11 +186,11 @@ func detectUnsupportedMarker(rel string, mode fs.FileMode) (UnsupportedMarker, b
 		case "java", "php", "php-fpm", "ruby", "redis-server", "httpd", "apache2",
 			"nginx", "haproxy", "postgres", "mysqld", "mariadbd", "memcached",
 			"envoy", "traefik", "caddy", "consul", "vault", "nomad", "etcd", "perl":
-			return UnsupportedMarker{Path: leading, Reason: "binary-classifier:" + lowerBase, RequiresUnowned: true}, true
+			return UnsupportedMarker{Path: leading, Reason: coverage.Classifier + lowerBase, RequiresUnowned: true}, true
 		}
 		if strings.HasPrefix(lowerBase, "python") && !strings.HasSuffix(lowerBase, "-config") && ext == "" &&
 			(strings.HasPrefix(clean, "usr/local/bin/") || strings.HasPrefix(clean, "opt/")) {
-			return UnsupportedMarker{Path: leading, Reason: "binary-classifier:python", RequiresUnowned: true}, true
+			return UnsupportedMarker{Path: leading, Reason: coverage.Classifier + "python", RequiresUnowned: true}, true
 		}
 	}
 	return UnsupportedMarker{}, false

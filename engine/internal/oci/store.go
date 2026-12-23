@@ -143,7 +143,7 @@ func (s Store) open(ctx context.Context, reference string, platform v1.Platform,
 	if err != nil {
 		return nil, nil, fmt.Errorf("pull %s: %w", reference, err)
 	}
-	img, err := root.Image()
+	img, err := platformImage(root, platform)
 	if err != nil {
 		return nil, nil, fmt.Errorf("pull %s: %w", reference, err)
 	}
@@ -184,6 +184,28 @@ func (s Store) open(ctx context.Context, reference string, platform v1.Platform,
 		}
 		return selectedBase(ctx, selection, storeImage{Image: local, blobsDir: filepath.Join(s.Root, "blobs")})
 	}, nil
+}
+
+// platformImage returns the image that root itself is or selects for platform.
+func platformImage(root *remote.Descriptor, platform v1.Platform) (v1.Image, error) {
+	img, err := root.Image()
+	if err == nil || !root.MediaType.IsIndex() {
+		return img, err
+	}
+	idx, idxErr := root.ImageIndex()
+	if idxErr != nil {
+		return nil, err
+	}
+	manifest, idxErr := idx.IndexManifest()
+	if idxErr != nil {
+		return nil, err
+	}
+	for _, child := range manifest.Manifests {
+		if child.Platform == nil || child.Platform.Satisfies(platform) {
+			return nil, err
+		}
+	}
+	return nil, platformMismatch(err, nil, platform)
 }
 
 // streamedImage stores its layers while they are read.
@@ -337,7 +359,11 @@ func (s Store) ResolveRemote(ctx context.Context, reference string, platform v1.
 			}
 		}
 	}
-	img, err := remote.Image(ref, sharedPlatformRemoteOptions(ctx, platform)...)
+	root, err := remote.Get(ref, sharedPlatformRemoteOptions(ctx, platform)...)
+	if err != nil {
+		return nil, fmt.Errorf("pull %s: %w", reference, err)
+	}
+	img, err := platformImage(root, platform)
 	if err != nil {
 		return nil, fmt.Errorf("pull %s: %w", reference, err)
 	}

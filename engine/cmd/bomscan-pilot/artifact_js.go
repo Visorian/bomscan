@@ -90,7 +90,7 @@ func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error)
 		return nil, err
 	}
 	layer.Bundles = nil
-	return catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
+	data, _, err := catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
 		SourceName:          fmt.Sprintf("filesystem@sha256:%x", digest.Sum(nil)),
 		SourceType:          "file",
 		ToolVersion:         version,
@@ -100,6 +100,7 @@ func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error)
 		// even when no native packages were copied from another stage.
 		ExtraDocuments: [][]byte{nil, doc},
 	})
+	return data, err
 }
 
 // WalkDir visits each directory's children before the next sibling.

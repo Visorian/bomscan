@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/catalog"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/sboms"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/klauspost/compress/zstd"
@@ -228,48 +229,55 @@ func scanLayer(ctx context.Context, file *io.SectionReader, digest, diffID v1.Ha
 	return summary, nil
 }
 
+// Inventory is the result of a scan. The platform is the one the image config
+// names, or nil if it names none.
+type Inventory struct {
+	SBOM     []byte
+	Platform *sboms.Platform
+	Coverage coverage.Report
+}
+
 // Scan reads the layers in manifest order and composes them top to bottom,
 // just as the native image cataloger does. No partial SBOM is returned.
-// The platform is the one the image config names, or nil if it names none.
-func Scan(ctx context.Context, src io.ReaderAt, size int64, name, version string, progress func(int, int)) ([]byte, *sboms.Platform, error) {
+func Scan(ctx context.Context, src io.ReaderAt, size int64, name, version string, progress func(int, int)) (*Inventory, error) {
 	f, err := index(src, size)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	config, layers, err := f.manifest()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	var cfg v1.ConfigFile
 	if err := f.metadata(config, &cfg); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if cfg.OS != "linux" || cfg.RootFS.Type != "layers" || len(layers) == 0 || len(layers) != len(cfg.RootFS.DiffIDs) {
-		return nil, nil, errors.New("expected a Linux image with matching configuration and 1–256 layers")
+		return nil, errors.New("expected a Linux image with matching configuration and 1–256 layers")
 	}
 	remaining := int64(maxExpanded)
 	all := make([]*catalog.LayerSummary, len(layers))
 	for i, b := range layers {
 		if err := ctx.Err(); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		if progress != nil {
 			progress(i+1, len(layers))
 		}
 		summary, err := scanLayer(ctx, f[b.name], b.digest, cfg.RootFS.DiffIDs[i], &remaining)
 		if err != nil {
-			return nil, nil, fmt.Errorf("layer %d: %w", i+1, err)
+			return nil, fmt.Errorf("layer %d: %w", i+1, err)
 		}
 		all[len(all)-1-i] = summary
 	}
-	document, err := catalog.Compose(all, catalog.ComposeOptions{
+	document, report, err := catalog.Compose(all, catalog.ComposeOptions{
 		SourceName:        name,
 		SourceType:        "container",
 		ToolVersion:       version,
 		FailOnUnsupported: true,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return document, sboms.PlatformOf(cfg.Platform()), nil
+	return &Inventory{SBOM: document, Platform: sboms.PlatformOf(cfg.Platform()), Coverage: report}, nil
 }

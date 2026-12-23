@@ -21,6 +21,7 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/oci"
 	"github.com/Visorian/bomscan/engine/internal/rootfs"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -483,36 +484,36 @@ func ScanOverlayLayers(ctx context.Context, cacheRoot, cacheVersion string, laye
 // CatalogOverlayLayers catalogs an overlayfs layer stack (top-to-bottom),
 // caching each immutable layer's summary under <cacheRoot>/layer-catalogs/v1/
 // so unchanged base and intermediate layers are never re-scanned.
-func CatalogOverlayLayers(ctx context.Context, cacheRoot string, layers []string, layerKeys []string, outputPath string, opts ComposeOptions) error {
+func CatalogOverlayLayers(ctx context.Context, cacheRoot string, layers []string, layerKeys []string, outputPath string, opts ComposeOptions) (coverage.Report, error) {
 	summaries, err := ScanOverlayLayers(ctx, cacheRoot, opts.CacheVersion, layers, layerKeys)
 	if err != nil {
-		return err
+		return coverage.Report{}, err
 	}
-	data, err := Compose(summaries, opts)
+	data, report, err := Compose(summaries, opts)
 	if err != nil {
-		return err
+		return report, err
 	}
-	return os.WriteFile(outputPath, data, 0o644)
+	return report, os.WriteFile(outputPath, data, 0o644)
 }
 
 // CatalogOCIImage reads compressed layers without unpacking a root filesystem.
 // It verifies uncached blobs through store.EnsureLayer when a store is supplied.
-func CatalogOCIImage(ctx context.Context, cacheRoot string, store *oci.Store, img v1.Image, outputPath string, opts ComposeOptions) error {
+func CatalogOCIImage(ctx context.Context, cacheRoot string, store *oci.Store, img v1.Image, outputPath string, opts ComposeOptions) (coverage.Report, error) {
 	summaries, err := scanImageLayers(ctx, cacheRoot, store, img, opts.CacheVersion)
 	if err != nil {
-		return err
+		return coverage.Report{}, err
 	}
 	if opts.SourceType == "" {
 		opts.SourceType = "container"
 	}
-	data, err := Compose(summaries, opts)
+	data, report, err := Compose(summaries, opts)
 	if err != nil {
-		return err
+		return report, err
 	}
 	if err := os.MkdirAll(filepath.Dir(outputPath), 0o755); err != nil {
-		return err
+		return report, err
 	}
-	return os.WriteFile(outputPath, data, 0o644)
+	return report, os.WriteFile(outputPath, data, 0o644)
 }
 
 // ImageBundleDocument supplements a registry Syft scan. Auto fallback reuses

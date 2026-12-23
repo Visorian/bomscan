@@ -53,7 +53,7 @@ func TestImageBundleVisibility(t *testing.T) {
 		{"shadowed directory", map[string]string{"app": "unrelated"}, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			data, err := Compose([]*LayerSummary{layer(tc.upper), maps, base}, ComposeOptions{SourceType: "container"})
+			data, _, err := Compose([]*LayerSummary{layer(tc.upper), maps, base}, ComposeOptions{SourceType: "container"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -112,7 +112,7 @@ func TestBundleReplacedByDirectory(t *testing.T) {
 		tar.Header{Name: "app/", Typeflag: tar.TypeDir},
 		tar.Header{Name: "app/foo.js/", Typeflag: tar.TypeDir},
 	)
-	data, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
+	data, _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
