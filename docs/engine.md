@@ -16,7 +16,7 @@ For a repository whose CI publishes no image SBOM, Bomscan can compute one itsel
 - **CI stays authoritative on the local server.** A repository with a `bomscan-sboms.json` artifact is read from CI and never computed; a newly appearing CI artifact replaces a computed inventory on the next refresh.
 - **Display.** Findings labels computed images as `<service> (computed)` and notes they were rebuilt without attestation; Inventory records the commit, tags, Dockerfile, tool hashes, filesystem fingerprint, and limits.
 - **Limits and trust.**
-  - Builds execute `RUN` commands as your user with host networking. Enable computed SBOMs only for repositories you trust, or run Bomscan on an isolated host. Ambient registry credentials (such as `DOCKER_CONFIG`) reach the native engine for private base images; the GitHub token does not.
+  - The server builds with the default options, so `RUN` commands execute as your user with host networking. Enable computed SBOMs only for repositories you trust, or run Bomscan on an isolated host. Ambient registry credentials (such as `DOCKER_CONFIG`) reach the native engine for private base images; the GitHub token does not.
   - The builder follows BuildKit's Dockerfile syntax, with these limits:
     - `RUN --network`, `--security` and `--device`, `ADD` from a Git repository, required secret or SSH mounts, and cache mounts with `from` or `source` fail with the offending line. So do `.xz` files in `ADD` and base images with `ONBUILD` instructions.
     - `--chmod` takes an octal mode. When combining `--link` with `--chown`, use numeric IDs.
@@ -90,15 +90,104 @@ Match batch events by target index or ID, since targets can finish out of order.
 
 RUN receives the image's environment and user, private process/device mounts and
 declared cache mounts. Registry credentials remain outside the command's image
-environment. Build networking uses the host network. Stage inputs and bind
-mounts are read-only. Failed or cancelled instructions publish no successful
-snapshot or final artifact directory.
+environment. `RUN` uses the host network unless [`--run-network none`](#restricted-workers)
+turns it off. Bind mounts are read-only by default. What `RUN` writes to a writable
+one is discarded, so the build context and other stages stay unchanged. Failed or
+cancelled instructions publish no successful snapshot or final artifact directory.
 
 BuildKit is used for Dockerfile parsing and expansion, not its build engine or
 daemon. OCI/registry I/O uses go-containerregistry. Ignore matching uses Moby's
 pattern matcher. Namespace and filesystem operations use Linux syscalls.
 The native engine uses no emulation; the [unkernel runtime](#unkernel-runtime)
 runs the same engine inside an emulated aarch64 guest.
+
+## Restricted workers
+
+`build`, `build-batch` and `check-namespaces` take two options for workers that
+cannot run setuid programs or should not give `RUN` a network. In a batch they
+apply to every target. The unkernel runner does not accept them.
+
+`--id-map` selects how the build gets its user and group IDs. The engine never
+switches modes. If one is unavailable, it fails and names what is missing.
+
+| Mode                | IDs in the build                                                       | What the worker needs                                                                                                                     |
+| ------------------- | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `helpers` (default) | The caller as root, plus its ranges in `/etc/subuid` and `/etc/subgid` | `newuidmap` and `newgidmap` with their privileges, so `no_new_privs` must be off                                                          |
+| `direct`            | The caller as root, plus every other ID of its current user namespace  | More than one mapped ID, `setgroups` allowed, and `CAP_SETUID` and `CAP_SETGID`. If the current namespace has a UID 0, also `CAP_SETFCAP` |
+| `single`            | Only the caller, as root                                               | No capabilities. A caller with UID 0 needs `CAP_SETFCAP`                                                                                  |
+
+`direct` suits an engine that runs as root in a container with its own user
+namespace. Without one, the build's IDs are the host's. Packages often need IDs
+up to 65534, so a shorter range can fail a build.
+
+With `single`, files of other users and groups in base images and `ADD` archives unpack
+as root. The build fails if `USER`, `--chown` or the `uid` or `gid` of a cache mount
+names another ID, even where a build would otherwise ignore the owner. A user set by
+the base image fails only at a `RUN`, or at a `WORKDIR` that creates a directory. A
+program in `RUN` that switches users gets an error from the kernel and decides itself
+whether to fail. `apt-get` switches to `_apt` and fails unless it gets
+`-o APT::Sandbox::User=root`. `RUN` keeps the caller's supplementary groups, since the
+kernel does not let an unprivileged process drop them.
+
+`--run-network` is `host` by default. `none` gives each `RUN` its own network
+namespace with only a loopback interface. The engine still downloads base images
+and `ADD` sources. `none` cannot be combined with the Go module proxy cache, which
+`RUN` reaches over the host's loopback. There is no allowlist. To limit `host`, limit the worker.
+
+Every mode has these requirements:
+
+- **Kernel.** Linux 6.8 or newer, with `user.max_user_namespaces` above zero. `none`
+  also needs `user.max_net_namespaces` above zero.
+- **Seccomp.** The filter must allow `clone` with new user, mount, PID, IPC and UTS
+  namespaces, and a network namespace for `none`. It must also allow `sethostname`,
+  `mount`, `umount2`, `pivot_root`, `mount_setattr`, `fsopen`, `fsconfig`, `fsmount` and
+  `move_mount`. Podman's default filter blocks some of them for a container without
+  `CAP_SYS_ADMIN`.
+- **AppArmor.** The profile must allow user namespaces and mounts. On Ubuntu,
+  `kernel.apparmor_restrict_unprivileged_userns=1` needs a profile that grants
+  `userns` to the engine.
+- **Container.** `/proc` must have no masked paths, or the kernel refuses a new
+  `/proc` for `RUN`. The cache must not be on the container's overlay filesystem.
+  Mount a volume or a tmpfs there.
+
+This Podman command runs a check without capabilities. It needs an engine built with
+`bun run build:engine`:
+
+```nu
+(podman run --rm --user 1000 --cap-drop=all --security-opt=no-new-privileges
+  --security-opt seccomp=unconfined --security-opt unmask=ALL
+  --tmpfs /cache:mode=1777 --volume $"($env.PWD)/engine/bin/bomscan-engine:/engine:ro"
+  alpine:3.22 /engine check-namespaces --cache /cache --id-map single --run-network none)
+```
+
+`seccomp=unconfined` keeps the example short. Use a filter with the calls above in
+production.
+
+`check-namespaces` enters a worker with the chosen options. It mounts an overlay in
+`--cache`, then runs the engine there with the mounts, privileges and network of a
+`RUN`. Pass the options and the cache of the build. The check needs no image and
+no network. It cannot tell whether a Dockerfile needs an ID that the mode lacks.
+
+The build receipt records the options as `build.idMap` and `build.runNetwork`. With
+`single`, `build.remappedOwners` counts for each base image the layer entries that
+had another user or group. Its `ADD` entry counts those from archives.
+
+Modes do not share unpacked bases, snapshots or `RUN` cache mounts. Builds
+with `none` do not reuse a `RUN`, anything after it or a cache mount from builds with
+`host`. Use one cache for each range of IDs with `direct`, because the engine cannot
+see which host IDs its range stands for.
+
+### Error codes
+
+A failure with a stable code ends its message with that code in brackets, such as
+`exit status 7 [run-failed]`. The `error` event of a batch also has it as `code`.
+Other failures have no code.
+
+| Code                 | Meaning                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `worker-unavailable` | The worker lacks something the chosen options need. `check-namespaces` uses it for every failed check. |
+| `unmapped-id`        | With `single`, an instruction needs a user or group other than root.                                   |
+| `run-failed`         | A `RUN` command failed. The message has its exit status or signal.                                     |
 
 ## Inventory boundary
 
@@ -316,7 +405,7 @@ version it reports.
   directories need ext4 because the root overlay refuses an upper directory
   and 9p lacks extended attributes. The guest clears `/scratch/cache/work`
   and `/scratch/out` on each build and keeps the other engine caches on disk.
-  `check-namespaces` uses only the setup image.
+  `check-namespaces` uses only the setup image, with its overlay on `/data`.
 - **Disk limit.** Under `setup.lock`, the host creates `cache.img` when missing
   and replaces it before a build if its size differs from
   `BOMSCAN_VM_SCRATCH_GIB` (default 32) or its allocated blocks exceed

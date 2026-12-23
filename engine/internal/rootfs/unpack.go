@@ -28,6 +28,18 @@ import (
 )
 
 func Unpack(ctx context.Context, directory string, image v1.Image) error {
+	return unpack(ctx, directory, image, nil)
+}
+
+// UnpackAsRoot gives every file to root, for a namespace that maps no other ID.
+// It returns the number of layer entries that had another user or group.
+func UnpackAsRoot(ctx context.Context, directory string, image v1.Image) (int64, error) {
+	var remapped atomic.Int64
+	err := unpack(ctx, directory, image, &remapped)
+	return remapped.Load(), err
+}
+
+func unpack(ctx context.Context, directory string, image v1.Image, remapped *atomic.Int64) error {
 	if err := os.MkdirAll(directory, 0o755); err != nil {
 		return fmt.Errorf("create image root: %w", err)
 	}
@@ -36,6 +48,7 @@ func Unpack(ctx context.Context, directory string, image v1.Image) error {
 		return err
 	}
 	defer f.Close()
+	f.remapped = remapped
 	layers, err := image.Layers()
 	if err != nil {
 		return fmt.Errorf("read image layers: %w", err)
@@ -109,6 +122,15 @@ func unpackLayers(ctx context.Context, f *FS, layers []v1.Layer, empty bool) err
 	return nil
 }
 
+func (f *FS) remapOwner(h *tar.Header) {
+	// A hard link has the owner of its target, which is an entry of its own.
+	if f.remapped == nil || h.Typeflag == tar.TypeLink || h.Uid == 0 && h.Gid == 0 {
+		return
+	}
+	h.Uid, h.Gid = 0, 0
+	f.remapped.Add(1)
+}
+
 func isEmptyRoot(f *FS) (bool, error) {
 	dir, err := f.Root.Open(".")
 	if err != nil {
@@ -175,6 +197,7 @@ func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 		if opts.GID >= 0 {
 			h.Gid = opts.GID
 		}
+		f.remapOwner(h)
 		if h.Typeflag == tar.TypeLink {
 			cp := *h
 			links = append(links, &cp)
@@ -251,7 +274,7 @@ func unpackArchive(ctx context.Context, source, dest *FS, archive entry, destina
 		opts.UID, opts.GID = -1, -1
 	}
 	open := func() (io.ReadCloser, error) { return openArchive(source, archive.name, archive.check) }
-	return true, applyLayerDirect(ctx, &FS{Root: root}, open, opts, make([]byte, 256*1024))
+	return true, applyLayerDirect(ctx, &FS{Root: root, remapped: opts.Remapped}, open, opts, make([]byte, 256*1024))
 }
 
 // checkedFile fails on Close if the content is not what the build planned to read.
@@ -357,6 +380,7 @@ func stageLayer(ctx context.Context, f *FS, open func() (io.ReadCloser, error), 
 			})
 			return nil
 		}
+		f.remapOwner(h)
 		switch h.Typeflag {
 		case tar.TypeLink:
 			cp := *h

@@ -25,9 +25,12 @@ where `kernel.apparmor_restrict_unprivileged_userns=1`, either grant `userns` to
 `bomscan-engine` via an AppArmor profile (verified by `bomscan-engine check-namespaces`)
 or, on an ephemeral CI runner VM, set `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`.
 Run the native checks below on the intended runner before enabling repository builds.
+A worker without the setuid helpers can use another `--id-map` mode, described in
+[Restricted workers](engine.md#restricted-workers).
 Registry-only `fetch` does not execute Dockerfile commands or need the native build namespaces.
 
-Build commands execute repository code with host networking. Use an isolated
+Build commands execute repository code with host networking unless you pass
+`--run-network none`. Use an isolated
 worker for repository builds. Keep caches from untrusted jobs separate from
 caches used by trusted jobs.
 

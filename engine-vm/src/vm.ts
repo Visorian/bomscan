@@ -36,6 +36,8 @@ const PACKAGES = ['uidmap', 'git', 'util-linux', 'e2fsprogs', 'ca-certificates']
 const SUBORDINATE_IDS = 'user:100000:65536'
 const SETUP_KEY = `v1 ${PACKAGES.join(' ')} ${SUBORDINATE_IDS}`
 const STATE = '/var/lib/bomscan-vm'
+/** On the setup image's ext4, since the root overlay refuses the overlay the check mounts. */
+const CHECK_CACHE = '/data/bomscan-check'
 const SCRATCH_DEVICE = '/dev/wdb'
 const TOOLS = { engine: '/mnt/bomscan/tools/engine', syft: '/mnt/bomscan/tools/syft' } as const
 /** Settings the guest's engine gets from the host environment; registry credentials don't reach it. */
@@ -163,7 +165,13 @@ ${placeSyft}`,
   if (!setupChanged && checked === key) {
     return
   }
-  await guestShell(vm, 'checking user namespaces', `${GUEST.engine} check-namespaces`, 'user')
+  await guestShell(vm, 'preparing the namespace check', `install -d -o user -g user ${CHECK_CACHE}`)
+  await guestShell(
+    vm,
+    'checking user namespaces',
+    `${GUEST.engine} check-namespaces --cache ${CHECK_CACHE}`,
+    'user',
+  )
   await guestShell(vm, 'recording the check', `printf '%s\\n' ${quote(key)} > ${STATE}/checked`)
 }
 

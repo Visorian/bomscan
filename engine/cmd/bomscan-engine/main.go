@@ -20,6 +20,7 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/build"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -117,14 +118,43 @@ type receipt struct {
 	} `json:"sbom"`
 }
 
+// isolation holds the options that decide what a worker must permit.
+type isolation struct {
+	idMap   kernel.IDMap
+	network kernel.Network
+}
+
+func (i *isolation) register(flags *flag.FlagSet) {
+	flags.StringVar((*string)(&i.idMap), "id-map", string(kernel.MapHelpers), "user and group IDs in the build: helpers (newuidmap and newgidmap), direct (the caller's own range) or single (only root)")
+	flags.StringVar((*string)(&i.network), "run-network", string(kernel.NetworkHost), "network for RUN: host or none")
+}
+
+func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
+	switch i.idMap {
+	case kernel.MapHelpers, kernel.MapDirect, kernel.MapSingle:
+	default:
+		return &usageError{fmt.Sprintf("--id-map must be helpers, direct or single, not %q", i.idMap)}
+	}
+	switch i.network {
+	case kernel.NetworkHost:
+	case kernel.NetworkNone:
+		if goProxy.Enabled() {
+			return &usageError{"the Go module proxy cache needs --run-network host"}
+		}
+	default:
+		return &usageError{fmt.Sprintf("--run-network must be host or none, not %q", i.network)}
+	}
+	return nil
+}
+
 // Only the mapped worker receives this private stdin pipe. Never persist tag
 // selections or pass them down to a Dockerfile RUN.
-func enterWorker(ctx context.Context, args []string, bases *build.BaseSelections, stdout, stderr io.Writer) error {
+func enterWorker(ctx context.Context, idMap kernel.IDMap, args []string, bases *build.BaseSelections, stdout, stderr io.Writer) error {
 	data, err := json.Marshal(bases.Digests)
 	if err != nil {
 		return err
 	}
-	return kernel.Enter(ctx, args, bytes.NewReader(data), stdout, stderr)
+	return kernel.Enter(ctx, idMap, args, bytes.NewReader(data), stdout, stderr)
 }
 
 func run(ctx context.Context, args []string, worker *build.BaseSelections, stdout, stderr io.Writer) error {
@@ -132,8 +162,9 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		fmt.Fprintln(stdout, "bomscan-engine fetch --image REF --output DIRECTORY [--platform linux/amd64]")
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
 		fmt.Fprintln(stdout, "bomscan-engine merge --output FILE BUNDLE...")
-		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] CONTEXT")
-		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N]")
+		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] CONTEXT")
+		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE]")
+		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE]")
 		fmt.Fprintln(stdout, "Build catalogs with the native layer-incremental cataloger by default (--cataloger auto fails closed to Syft on unsupported ecosystems; --cataloger syft forces external Syft). Fetch also retains image/ (OCI) unless --no-export-image is set.")
 		return nil
 	}
@@ -142,10 +173,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		return nil
 	}
 	if args[0] == "check-namespaces" {
-		if worker != nil {
-			return nil
-		}
-		return enterWorker(ctx, args, &build.BaseSelections{}, io.Discard, io.Discard)
+		return checkNamespaces(ctx, args, worker, stderr)
 	}
 	if args[0] == "build-batch" {
 		return runBuildBatch(ctx, args, worker, stdout, stderr)
@@ -164,6 +192,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	var output, cache, platform, syft, catalogerMode, image, dockerfile, target string
 	var depCacheGoProxyScope, depCacheGoProxyUpstream string
 	var verify, strict, noShims, noExportImage bool
+	var isolated isolation
 	stageConcurrency := build.DefaultStageConcurrency
 	baseCache, err := os.UserCacheDir()
 	if err != nil {
@@ -187,6 +216,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		flags.BoolVar(&noShims, "no-shims", false, "disable SBOM-mode compiler shims")
 		flags.StringVar(&depCacheGoProxyScope, "dep-cache-goproxy-scope", "", "opt-in trust scope for local read-through Go module proxy caching")
 		flags.StringVar(&depCacheGoProxyUpstream, "dep-cache-goproxy-upstream", "", "upstream Go module proxy URL when --dep-cache-goproxy-scope is set")
+		isolated.register(flags)
 		flags.Var(values, "build-arg", "build argument KEY=VALUE; repeatable")
 	}
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -236,6 +266,9 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		if err != nil {
 			return &usageError{err.Error()}
 		}
+		if err := isolated.validate(goProxyCfg); err != nil {
+			return err
+		}
 	}
 	if _, err := os.Lstat(output); err == nil {
 		return fmt.Errorf("output already exists: %s", output)
@@ -276,6 +309,8 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			Strict:           strict,
 			NoShims:          noShims,
 			NativeCatalog:    nativeCatalog,
+			IDMap:            isolated.idMap,
+			RunNetwork:       isolated.network,
 			GoProxyCache:     goProxyCfg,
 			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
 				return tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
@@ -308,7 +343,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 				}
 			}
 		}
-		return enterWorker(ctx, args, bases, stdout, stderr)
+		return enterWorker(ctx, isolated.idMap, args, bases, stdout, stderr)
 	}
 	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
 		return err
@@ -387,6 +422,43 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		return err
 	}
 	fmt.Fprintln(stdout, string(data))
+	return nil
+}
+
+// checkNamespaces enters a worker with the same options as a build and runs one
+// command there as RUN would.
+func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelections, stderr io.Writer) error {
+	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	baseCache, err := os.UserCacheDir()
+	if err != nil {
+		return err
+	}
+	var cache string
+	var isolated isolation
+	flags.StringVar(&cache, "cache", filepath.Join(baseCache, "bomscan"), "build cache whose filesystem to check")
+	isolated.register(flags)
+	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
+		return nil
+	} else if err != nil {
+		return &usageError{err.Error()}
+	}
+	if flags.NArg() != 0 {
+		return &usageError{"check-namespaces accepts no positional arguments"}
+	}
+	if err := isolated.validate(depcache.GoProxyConfig{}); err != nil {
+		return err
+	}
+	if worker == nil {
+		return enterWorker(ctx, isolated.idMap, args, &build.BaseSelections{}, io.Discard, stderr)
+	}
+	cache, err = filepath.Abs(cache)
+	if err != nil {
+		return err
+	}
+	if err := build.CheckWorker(ctx, cache, isolated.idMap, isolated.network); err != nil {
+		return &errcode.Error{Code: errcode.WorkerUnavailable, Err: err}
+	}
 	return nil
 }
 

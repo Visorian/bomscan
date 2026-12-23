@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -38,6 +39,7 @@ RUN make check
 		options: Options{
 			Cache:    t.TempDir(),
 			Platform: v1.Platform{OS: "linux", Architecture: "amd64"},
+			IDMap:    kernel.MapHelpers, RunNetwork: kernel.NetworkHost,
 		},
 		recipe:        parsed,
 		warmCheckOnly: true,

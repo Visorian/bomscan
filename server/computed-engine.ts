@@ -353,11 +353,11 @@ function kernelProblem(): string | null {
 }
 
 /** What `bomscan-engine check-namespaces` answers: null when unprivileged userns works. */
-async function probeNamespaces(executablePath: string): Promise<string | null> {
+async function probeNamespaces(executablePath: string, cache: string): Promise<string | null> {
   return await new Promise<string | null>((resolve) => {
     execFile(
       executablePath,
-      ['check-namespaces'],
+      ['check-namespaces', '--cache', cache],
       { timeout: VERSION_TIMEOUT },
       (error, _out, stderr) => {
         if (error === null) {
@@ -378,6 +378,7 @@ async function probeNamespaces(executablePath: string): Promise<string | null> {
  */
 async function namespaceProblem(
   engineExecutable: string,
+  cache: string,
   hasEngine: boolean,
 ): Promise<string | null> {
   const switches = [
@@ -401,7 +402,7 @@ async function namespaceProblem(
     if (!hasEngine) {
       return 'unprivileged user namespaces (/proc/sys/kernel/apparmor_restrict_unprivileged_userns disallows them)'
     }
-    const detail = await probeNamespaces(engineExecutable)
+    const detail = await probeNamespaces(engineExecutable, cache)
     return detail === null
       ? null
       : `unprivileged user namespaces (/proc/sys/kernel/apparmor_restrict_unprivileged_userns restricts them: ${detail})`
@@ -634,7 +635,7 @@ async function missingLocalPrerequisites(engine: ComputedEngine): Promise<string
   }
   const engineFound = await executable(engine.executable)
   const [namespaces, subordinate, uidmap, gidmap, git, flock, syft] = await Promise.all([
-    namespaceProblem(engine.executable, engineFound),
+    namespaceProblem(engine.executable, engine.cache, engineFound),
     subordinateProblems(),
     onPath('newuidmap'),
     onPath('newgidmap'),
