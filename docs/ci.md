@@ -169,6 +169,9 @@ natively. If it detects an unsupported ecosystem, it needs Syft to continue.
 Set `BOMSCAN_SYFT_PATH` to an empty string to disable fallback in
 `bun run inventory`, or set `syft-fallback: false` in the image SBOM action.
 
+If parallel jobs each write a bundle, [merge them](image-sbom-action.md#merge-bundles)
+before you import or publish the result.
+
 To ingest local files, manifests, or OCI references directly into bomscan's
 local database (matching against OSV unless `--no-match` is passed):
 

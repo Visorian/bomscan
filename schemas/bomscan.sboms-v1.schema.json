@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Visorian/bomscan/main/schemas/bomscan.sboms-v1.schema.json",
+  "title": "bomscan.sboms/v1",
+  "description": "The SBOMs of one or more container images. A missing field means unknown. Readers ignore fields they do not know. Service names are unique within a bundle, which this schema cannot check.",
+  "type": "object",
+  "required": ["schema", "images"],
+  "properties": {
+    "schema": { "const": "bomscan.sboms/v1" },
+    "generator": {
+      "description": "The tool that wrote this file. It does not stand in for a missing generator of an image.",
+      "$ref": "#/$defs/generator"
+    },
+    "scannedAt": {
+      "description": "When the images were scanned.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "build": {
+      "description": "The CI run that built the images. Null or missing when unknown.",
+      "type": ["object", "null"],
+      "required": ["sha", "runId", "runUrl"],
+      "properties": {
+        "sha": { "description": "The commit the images were built from.", "type": "string" },
+        "runId": { "type": "integer" },
+        "runUrl": { "type": "string" }
+      }
+    },
+    "images": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/image" }
+    }
+  },
+  "$defs": {
+    "image": {
+      "type": "object",
+      "required": ["service", "reference", "sbom"],
+      "properties": {
+        "service": {
+          "description": "The image's name within the bundle.",
+          "type": "string",
+          "minLength": 1
+        },
+        "reference": {
+          "description": "The image reference, or a description of the input when no registry image was read.",
+          "type": "string",
+          "minLength": 1
+        },
+        "digest": {
+          "description": "The digest of the image manifest or index. The engine up to v0.8.0 wrote an empty string when a supplied bundle had none.",
+          "type": "string",
+          "pattern": "^(sha256:[0-9a-f]{64})?$"
+        },
+        "source": { "$ref": "#/$defs/source" },
+        "generator": {
+          "description": "The tool that first wrote this record. The tool that cataloged the packages is in the SBOM's own metadata.",
+          "$ref": "#/$defs/generator"
+        },
+        "platform": { "$ref": "#/$defs/platform" },
+        "verification": { "$ref": "#/$defs/verification" },
+        "sbom": {
+          "description": "The image's SBOM. The engine and the server read CycloneDX only. A direct browser import can hold an SPDX 2 document.",
+          "type": "object",
+          "anyOf": [
+            {
+              "required": ["bomFormat"],
+              "properties": { "bomFormat": { "const": "CycloneDX" } }
+            },
+            {
+              "required": ["spdxVersion"],
+              "properties": { "spdxVersion": { "type": "string", "pattern": "^SPDX-2\\." } }
+            }
+          ]
+        }
+      }
+    },
+    "source": {
+      "description": "How the record's generator got the SBOM.",
+      "anyOf": [
+        {
+          "const": "attestation",
+          "description": "From a CycloneDX attestation whose signature a given public key verified."
+        },
+        {
+          "const": "engine",
+          "description": "Cataloged by Bomscan, in bomscan-engine or in the browser."
+        },
+        { "const": "syft", "description": "Cataloged by Syft." },
+        {
+          "const": "oci",
+          "description": "From an SBOM or attestation in a registry whose signature was not checked."
+        },
+        { "const": "file", "description": "From an SBOM file the user supplied." },
+        {
+          "enum": ["Direct browser build", "bomscan Wasm"],
+          "deprecated": true,
+          "description": "Labels that direct browser scans up to v0.8.0 wrote for engine. Do not write them."
+        }
+      ]
+    },
+    "generator": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "platform": {
+      "description": "The platform the image's index or config names. A requested platform alone is not enough to set it.",
+      "type": "object",
+      "required": ["os", "architecture"],
+      "properties": {
+        "os": { "type": "string", "minLength": 1 },
+        "architecture": { "type": "string", "minLength": 1 },
+        "variant": { "type": "string", "minLength": 1 }
+      }
+    },
+    "verification": {
+      "description": "What the record's generator checked. The engine and the action stop on a failed check, so they never write failed.",
+      "type": "object",
+      "properties": {
+        "signature": {
+          "description": "Whether a trusted key signed the SBOM for this image.",
+          "$ref": "#/$defs/check"
+        },
+        "transparencyLog": {
+          "description": "Whether the signature is recorded in a transparency log.",
+          "$ref": "#/$defs/check"
+        },
+        "supplied": {
+          "description": "True when a later tool copied these results from a bundle it was given and did not repeat the checks.",
+          "type": "boolean"
+        }
+      }
+    },
+    "check": { "enum": ["verified", "failed", "not-checked"] }
+  }
+}

@@ -181,6 +181,14 @@ concurrent native scans download and catalog each missing layer once. A hit
 on the image SBOM skips layer downloads even if the cached blobs were evicted.
 Tags still resolve at the registry. Omit the flag to export the OCI layout.
 
+## SBOM bundles
+
+`bomscan-engine sbom` writes `bomscan-sboms.json` and `receipt.json`. The bundle
+follows [the artifact contract](image-sbom-action.md#artifact-contract). Each
+receipt item repeats the `generator`, `platform` and `verification` of its image.
+The receipt's own `platform` is the requested one, and `verified` says whether
+public keys were given. `bomscan-engine merge` [combines bundles](image-sbom-action.md#merge-bundles).
+
 ## Reuse
 
 OCI blobs are verified at admission. A first build unpacks base layers while they

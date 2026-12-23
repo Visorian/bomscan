@@ -58,6 +58,14 @@ with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.
 - **Browser build.** Run `bun install --cwd browser --frozen-lockfile` and `bun run --cwd browser check`. The browser package has its own formatting, lint, type checks and Bun tests for the dashboard loader, build workers and Tailscale guest. The root check excludes `browser/`. To try the full flow, [build and serve the static site](browser.md#build-and-run-the-static-site-locally).
 - **unkernel runner:** run `bun run --cwd engine-vm check` to type-check against the pinned SDK. Manual guest boot and build checks are documented in [Inventory engine](engine.md#unkernel-runtime).
 
+### SBOM bundle schema
+
+[bomscan.sboms-v1.schema.json](../schemas/bomscan.sboms-v1.schema.json) describes the bundles the action, the engine and the browser write. No test in `bun run check` validates against it. After changing a writer or the schema, validate the recorded bundles and a new one from that writer:
+
+```nu
+nix run nixpkgs#check-jsonschema -- --schemafile schemas/bomscan.sboms-v1.schema.json server/fixtures/artifacts/bomscan-sboms.json ...(glob server/fixtures/inventory/*/bomscan-sboms.json) out/bomscan-sboms.json
+```
+
 ## Recording test fixtures
 
 Most Vitest suites replay recorded public responses so `bun run check` stays fast and offline:
@@ -125,9 +133,11 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `shared/json.ts`                 | Typed JSON field reader with structured diagnostics                                 |
 | `shared/*-model.ts`              | API findings, remediation, settings, and computed-SBOM models and parsers           |
 | `shared/osv-findings.ts`         | Findings from `osv-scanner` output: grouping, severity, fixed versions, filters     |
+| `shared/sbom-source.ts`          | Source codes of `bomscan.sboms/v1` images and the browser's earlier labels          |
 | `shared/fixed-versions.ts`       | First version fixing a finding, shared by Remediation and Findings                  |
 | `shared/version-range.ts`        | SemVer ordering and package search range syntax                                     |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
+| `schemas/`                       | JSON Schema of the `bomscan.sboms/v1` bundle                                        |
 | `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |
 | `scripts/engine-pins.sh`         | Keeps the engine archives the action installs equal to the released ones            |
 | `tools/`                         | Builds `bomscan-engine` and optional pinned Syft                                    |
