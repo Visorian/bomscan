@@ -17,6 +17,8 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
+import { parse } from '../shared/json.ts'
+
 const script = fileURLToPath(new URL('release.sh', import.meta.url))
 const root = fileURLToPath(new URL('..', import.meta.url))
 const recipe = fileURLToPath(new URL('engine-archives.sh', import.meta.url))
@@ -345,6 +347,54 @@ it(
         ])
         expect(release('verify').stderr).toContain(`${name} run`)
       }
+    }
+  },
+  timeout,
+)
+
+it(
+  'waits for unfinished CI of a merged release, but stops on failed CI and at the time limit',
+  () => {
+    const running = { ...ci(), conclusion: null, status: 'in_progress' }
+    const image = { name: 'Image artifacts', path: '.github/workflows/image-artifacts.yml' }
+    // Each pause moves on to the next recorded state. Without one, CI makes no progress.
+    writeFileSync(
+      join(dir, 'sleep'),
+      `#!/usr/bin/env bash
+set -euo pipefail
+next=("$STATE"/later-*)
+[[ ! -e "\${next[0]}" ]] || mv "\${next[0]}" "$STATE/runs"
+`,
+      { mode: 0o755 },
+    )
+
+    // A later push selects the same release and checks the CI of the release commit, not its own.
+    writeFileSync(join(work, 'later.md'), '')
+    commit('docs: change main after release merge')
+    git('push', '-q', 'origin', 'main')
+    fixture('runs', [{ workflow_runs: [] }])
+    fixture('later-1', [{ workflow_runs: [running, { ...running, ...image }] }])
+    fixture('later-2', [{ workflow_runs: [ci(), { ...running, ...image }] }])
+    fixture('later-3', [{ workflow_runs: [ci(), { ...ci(), ...image }] }])
+    const wait = { CI_WAIT_SECONDS: '600', GITHUB_SHA: git('rev-parse', 'HEAD') }
+    const plan = parse(successful('verify', wait).get('plan') ?? '')
+    expect(plan).toMatchObject({ pullRequest: 47, sha: merge, tag })
+    expect(readdirSync(dir)).not.toContain('later-3')
+
+    fixture('runs', [{ workflow_runs: [running] }])
+    fixture('later-1', [{ workflow_runs: [{ ...ci(), conclusion: 'failure' }] }])
+    fixture('later-2', [{ workflow_runs: [ci()] }])
+    expect(release('verify', wait)).toMatchObject({ output: '', status: 1 })
+    rmSync(join(dir, 'later-2'))
+
+    for (const [runs, message] of [
+      [[], 'Missing CI'],
+      [[running], 'CI run'],
+    ] as const) {
+      fixture('runs', [{ workflow_runs: runs }])
+      const expired = release('verify', { ...wait, CI_WAIT_SECONDS: '1' })
+      expect(expired).toMatchObject({ output: '', status: 1 })
+      expect(expired.stderr).toContain(message)
     }
   },
   timeout,

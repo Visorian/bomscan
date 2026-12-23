@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Self-contained release orchestration script for Visorian/bomscan.
-# Run on main via workflow_dispatch. The write job rechecks the verified selection.
+# Runs on main after a push or workflow_dispatch. The write job rechecks the verified selection.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="${RELEASE_REPO_DIR:-$(cd -- "${SCRIPT_DIR}/.." && pwd)}"
@@ -69,7 +69,7 @@ fetch_live_main_and_tags() {
 }
 
 check_dispatch() {
-  [[ "${GITHUB_REF:-}" == refs/heads/main ]] || die 'Dispatch Release from main.'
+  [[ "${GITHUB_REF:-}" == refs/heads/main ]] || die 'Run Release from main.'
   [[ -z "${INPUT_VERSION:-}${INPUT_SHA:-}${REQUESTED_VERSION:-}${TARGET_SHA:-}" ]] || die 'Version and SHA overrides are not supported.'
   case "${INPUT_DRY_RUN:-true}" in
     true|false) ;;
