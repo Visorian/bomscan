@@ -99,6 +99,11 @@ load_plan() {
   [[ "$tag" == "v$version" ]] || die 'Version and tag do not match.'
 }
 
+# Releases from before the WASI module existed have no script that builds it.
+has_module() {
+  git -C "$REPO_ROOT" cat-file -e "$target_sha:scripts/engine-module.sh" 2>/dev/null
+}
+
 # Releases from before the matching package existed have no tarball of it.
 has_matching() {
   git -C "$REPO_ROOT" cat-file -e "$target_sha:packages/matching" 2>/dev/null
@@ -107,6 +112,9 @@ has_matching() {
 # The files of the selected release, in the order of its SHA256SUMS.
 release_assets() {
   printf 'bomscan-engine_%s_linux_%s.tar.gz\n' "$version" amd64 "$version" arm64
+  if has_module; then
+    printf 'bomscan-engine_%s_wasip1_wasm.tar.gz\n' "$version"
+  fi
   if has_matching; then
     printf 'visorian-bomscan-matching-%s.tgz\n' "$version"
   fi
@@ -142,15 +150,20 @@ check_pins() {
   fi
 }
 
-# Packs with the script and the locked compiler of the selected commit.
-pack_matching() {
+# Builds the assets the pins do not cover, with the scripts and the locked compiler of the selected commit.
+build_unpinned() {
   (
     local tree
     tree="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-tree.XXXXXX")"
     trap 'rm -rf -- "$tree"' EXIT
     git -C "$REPO_ROOT" archive "$target_sha" | tar -x -C "$tree"
-    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts)
-    bash "$tree/scripts/matching-package.sh" "$tree" "$version" "$1"
+    if has_module; then
+      bash "$tree/scripts/engine-module.sh" "$tree" "$version" "$1"
+    fi
+    if has_matching; then
+      (cd "$tree" && bun install --frozen-lockfile --ignore-scripts)
+      bash "$tree/scripts/matching-package.sh" "$tree" "$version" "$1"
+    fi
   )
 }
 
@@ -164,9 +177,7 @@ cmd_build() {
   bash "$SCRIPT_DIR/engine-pins.sh" archives "$target_sha" "$version" "$out_dir"
   (cd "$out_dir" && sha256sum --check SHA256SUMS)
   check_pins "$out_dir"
-  if has_matching; then
-    pack_matching "$out_dir"
-  fi
+  build_unpinned "$out_dir"
   checksums "$out_dir" > "$out_dir/SHA256SUMS"
   printf '%s\n' "$target_sha" > "$out_dir/SOURCE_SHA"
   printf '%s\n' "$RELEASE_PLAN" > "$out_dir/plan.json"

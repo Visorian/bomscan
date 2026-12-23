@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Visorian/bomscan/engine/internal/sboms"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
 
@@ -31,9 +32,9 @@ func TestPlatformMismatchMessageMatchesTheImageSBOMAction(t *testing.T) {
 		{config: v1.ConfigFile{OS: "linux", Architecture: "arm64"}, platform: "linux/arm64"},
 		{config: v1.ConfigFile{OS: "linux", Architecture: "arm", Variant: "v7"}, platform: "linux/arm/v7"},
 	} {
-		err := checkPlatform(&tc.config, requested)
+		err := sboms.CheckPlatform(&tc.config, requested)
 		if err == nil {
-			t.Fatalf("checkPlatform(%s) accepted the image", tc.platform)
+			t.Fatalf("CheckPlatform(%s) accepted the image", tc.platform)
 		}
 		stderr := "bomscan-engine: " + err.Error() + "\n"
 		detect := exec.Command("grep", "-qE", patterns[0][2])

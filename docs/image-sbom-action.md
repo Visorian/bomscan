@@ -112,7 +112,7 @@ The action uploads one unarchived file, so the artifact takes its name: `bomscan
 }
 ```
 
-The action, `bomscan-engine sbom` and the browser write this format. [bomscan.sboms-v1.schema.json](../schemas/bomscan.sboms-v1.schema.json) is its JSON Schema (draft 2020-12). Readers must ignore fields they do not know.
+The action, the browser, `bomscan-engine sbom` and [`bomscan-engine scan-archive`](engine.md#scan-an-image-archive) write this format. [bomscan.sboms-v1.schema.json](../schemas/bomscan.sboms-v1.schema.json) is its JSON Schema (draft 2020-12). Readers must ignore fields they do not know.
 
 Only `schema` and `images` are required, and in each image `service`, `reference` and `sbom`. Service names are unique within a bundle, which the schema cannot check. A missing field means unknown. For example, an image without `verification` is neither verified nor known to be unverified. `build` can also be `null`. The dashboard needs `scannedAt` in a CI artifact, and the findings report needs `build.sha` and references pinned by digest.
 

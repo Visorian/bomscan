@@ -14,6 +14,10 @@ const (
 	InvalidSignature = "invalid-signature"
 	// LimitExceeded means an input is larger than the engine reads.
 	LimitExceeded = "limit-exceeded"
+	// InvalidArchive means an image archive is damaged, unsupported or ambiguous.
+	InvalidArchive = "invalid-archive"
+	// TempUnavailable means the engine cannot write to its temporary directory.
+	TempUnavailable = "temp-unavailable"
 	// NotFound means the registry has no such image or artifact.
 	NotFound = "not-found"
 	// AccessDenied means the registry refused the credentials or their absence.

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
-	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/sboms"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
@@ -50,7 +49,7 @@ func (s Store) baseImage(ctx context.Context, digest v1.Hash, platform v1.Platfo
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPlatform(cfg, platform); err != nil {
+	if err := sboms.CheckPlatform(cfg, platform); err != nil {
 		return nil, err
 	}
 	manifest, err := img.Manifest()
@@ -66,29 +65,6 @@ func (s Store) baseImage(ctx context.Context, digest v1.Hash, platform v1.Platfo
 		}
 	}
 	return storeImage{Image: img, blobsDir: filepath.Join(s.Root, "blobs")}, nil
-}
-
-func checkPlatform(cfg *v1.ConfigFile, platform v1.Platform) error {
-	if cfg.OS != platform.OS || cfg.Architecture != platform.Architecture ||
-		(platform.Variant != "" && cfg.Variant != "" && cfg.Variant != platform.Variant) {
-		return platformMismatch(
-			fmt.Errorf("image platform %s/%s/%s does not match %s", cfg.OS, cfg.Architecture, cfg.Variant, platform.String()),
-			&v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}, platform)
-	}
-	return nil
-}
-
-// platformMismatch adds the platform an image reports, so a caller can ask for
-// that one. An index without a match reports none.
-func platformMismatch(err error, reported *v1.Platform, requested v1.Platform) error {
-	return &errcode.Failure{
-		Code: errcode.PlatformMismatch,
-		Err:  err,
-		Details: struct {
-			Platform  *sboms.Platform `json:"platform,omitempty"`
-			Requested *sboms.Platform `json:"requested,omitempty"`
-		}{sboms.PlatformOf(reported), sboms.PlatformOf(&requested)},
-	}
 }
 
 func (s Store) selectionPath(root v1.Hash, platform v1.Platform) (string, error) {

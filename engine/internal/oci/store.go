@@ -18,6 +18,7 @@ import (
 	"syscall"
 
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
+	"github.com/Visorian/bomscan/engine/internal/sboms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/layout"
@@ -205,7 +206,7 @@ func platformImage(root *remote.Descriptor, platform v1.Platform) (v1.Image, err
 			return nil, err
 		}
 	}
-	return nil, platformMismatch(err, nil, platform)
+	return nil, sboms.PlatformMismatch(err, nil, platform)
 }
 
 // streamedImage stores its layers while they are read.
@@ -268,7 +269,7 @@ func (s Store) checkConfig(ctx context.Context, img v1.Image, platform v1.Platfo
 	if err != nil {
 		return err
 	}
-	return checkPlatform(cfg, platform)
+	return sboms.CheckPlatform(cfg, platform)
 }
 
 // CacheLayout verifies and stores the selected image, returning its OCI

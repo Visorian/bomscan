@@ -173,7 +173,8 @@ beforeEach(() => {
     `#!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == -C && "$3" == build && "$*" == *"main.version=0.8.0 "* ]]
-[[ "$(cat "$2/../version.txt")" == 0.8.0 && "$GOOS" == linux && "$CGO_ENABLED" == 0 && "$GOTOOLCHAIN" == go1.27.5 ]]
+[[ "$GOOS/$GOARCH" =~ ^(linux/(amd64|arm64)|wasip1/wasm)$ ]]
+[[ "$(cat "$2/../version.txt")" == 0.8.0 && "$CGO_ENABLED" == 0 && "$GOTOOLCHAIN" == go1.27.5 ]]
 while [[ "$1" != -o ]]; do shift; done
 printf '#!/bin/sh\\n# %s\\necho 0.8.0\\n' "$GOARCH" > "$2"
 chmod +x "$2"
@@ -563,17 +564,27 @@ it(
   timeout,
 )
 
-/** Adds the matching package to the fixture's release commit, with the installed compiler. */
+/** Adds files of this repository to the release commit of the fixture. */
+function amendRelease(...paths: readonly string[]): void {
+  for (const path of paths) {
+    cpSync(join(root, path), join(work, path), { recursive: true })
+  }
+  merge = commit('chore(release): release v0.8.0')
+  git('push', '-q', 'origin', 'main')
+  fixture('pulls', [[pull()]])
+  fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
+  fixture('runs', [{ workflow_runs: [ci()] }])
+}
+
+/** Adds the matching package to the release commit, with the installed compiler. */
 function addMatchingPackage(): void {
-  for (const path of [
+  amendRelease(
     'LICENSE',
     'package.json',
     'tsconfig.json',
     'packages/matching',
     'scripts/matching-package.sh',
-  ]) {
-    cpSync(join(root, path), join(work, path), { recursive: true })
-  }
+  )
   const bun = execFileSync('bash', ['-c', 'command -v bun'], { encoding: 'utf8' }).trim()
   // The locked install would need the registry; everything else runs the real Bun.
   writeFileSync(
@@ -599,11 +610,6 @@ esac
 `,
     { mode: 0o755 },
   )
-  merge = commit('chore(release): release v0.8.0')
-  git('push', '-q', 'origin', 'main')
-  fixture('pulls', [[pull()]])
-  fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
-  fixture('runs', [{ workflow_runs: [ci()] }])
 }
 
 it(
@@ -638,6 +644,40 @@ it(
     writeFileSync(join(dir, 'requests'), '')
     successful('npm', env)
     expect(read('requests')).not.toContain('npm publish')
+  },
+  timeout,
+)
+
+it(
+  'releases the WASI module beside the pinned archives',
+  () => {
+    const engine = readFileSync(join(work, pins), 'utf8')
+    const asset = 'bomscan-engine_0.8.0_wasip1_wasm.tar.gz'
+    amendRelease('scripts/engine-module.sh')
+    const env = bundle()
+    const module = readFileSync(join(dir, 'assets', asset))
+    const checksum = createHash('sha256').update(module).digest('hex')
+    expect(read('assets/SHA256SUMS')).toBe(`${engine}${checksum}  ${asset}\n`)
+    expect(read('assets/RELEASE_NOTES.md')).toContain(`| \`${asset}\` |`)
+
+    successful('publish', env)
+    const released = join(dir, tag, 'assets', asset)
+    expect(readFileSync(released).equals(module)).toBe(true)
+    rmSync(released)
+    expect(release('publish', bundle(tag)).status).toBe(1)
+  },
+  timeout,
+)
+
+it(
+  'verifies an older release against its own assets after the module exists on main',
+  () => {
+    successful('publish', bundle())
+    cpSync(join(root, 'scripts/engine-module.sh'), join(work, 'scripts/engine-module.sh'))
+    commit('feat: add the WASI module')
+    git('push', '-q', 'origin', 'main')
+    successful('publish', bundle(tag))
+    expect(read('assets/SHA256SUMS')).toBe(readFileSync(join(work, pins), 'utf8'))
   },
   timeout,
 )

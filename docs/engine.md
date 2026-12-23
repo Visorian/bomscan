@@ -212,6 +212,8 @@ change. That also holds for the [gap codes](#coverage).
 | `missing-signature`     | A public key was given, but the image has no signed SBOM.                                                                                                                 |
 | `invalid-signature`     | The image has a signed SBOM, but none that a given key verifies for this image.                                                                                           |
 | `limit-exceeded`        | An input or result is larger than the engine's limit.                                                                                                                     |
+| `invalid-archive`       | The image archive is damaged or unsupported, or several of its images can match the platform.                                                                             |
+| `temp-unavailable`      | The engine cannot write to its temporary directory.                                                                                                                       |
 | `not-found`             | The registry has no such image or artifact.                                                                                                                               |
 | `access-denied`         | The registry rejected the credentials, or needs some.                                                                                                                     |
 | `failed`                | Any other failure, including wrong options.                                                                                                                               |
@@ -323,6 +325,7 @@ Pass `--allow-partial` to `build`, `build-batch`, `fetch` or `sbom --scan-missin
 the native inventory with its gaps when `auto` cannot cover the image. Syft still runs first
 if it is available. Without the option these commands fail with `unsupported-ecosystem`. The
 cache keeps a partial inventory apart, so a later run without the option never gets it.
+[`scan-archive`](#scan-an-image-archive) never runs Syft and accepts the option too.
 The [unkernel runner](#unkernel-runtime) accepts neither this option nor `--json-errors`.
 
 Fetch preserves the selected registry image and catalogs its squashed OCI
@@ -342,6 +345,78 @@ follows [the artifact contract](image-sbom-action.md#artifact-contract). Each
 receipt item repeats the `generator`, `platform` and `verification` of its image.
 The receipt's own `platform` is the requested one, and `verified` says whether
 public keys were given. `bomscan-engine merge` [combines bundles](image-sbom-action.md#merge-bundles).
+
+## Scan an image archive
+
+`bomscan-engine scan-archive` scans one local Docker or OCI image `.tar` file. It opens
+no network connection and starts no process. It writes a
+[`bomscan.sboms/v1`](image-sbom-action.md#artifact-contract) bundle with one image to
+stdout. A failed scan writes nothing there.
+
+```nu
+bomscan-engine scan-archive --platform linux/amd64 --service api image.tar | save bomscan-sboms.json
+```
+
+| Argument          | Meaning                                                                                  |
+| ----------------- | ---------------------------------------------------------------------------------------- |
+| `--platform`      | Required. The Linux platform to scan, such as `linux/amd64` or `linux/arm/v7`.           |
+| `--service`       | Required. The name of the image in the bundle. Give each image its own to merge bundles. |
+| `--allow-partial` | Return an inventory with its [gaps](#coverage) instead of `unsupported-ecosystem`.       |
+
+- **OCI archives.** The command selects the platform from `index.json` or from the one
+  index it points to. The image config must name the same platform. If several entries can
+  match, the scan fails, even if they name the same image. An entry without a platform can
+  match any request. The bundle has the manifest digest in `digest` and in the reference
+  `image@sha256:…`.
+- **Docker archives.** The archive must hold one image, and its config must match the
+  platform. An archive without an OCI index does not say which digest the image has in a
+  registry. The bundle then has no `digest`, and its reference is `image-config:sha256:…`
+  with the digest of the config.
+
+The digests prove that the content of the archive is intact. They do not prove where it
+came from, so the signature and the transparency log are `not-checked`.
+
+### Limits
+
+| Input                                        | Limit   |
+| -------------------------------------------- | ------- |
+| Entries in the archive                       | 4,095   |
+| Layers                                       | 256     |
+| Each index, manifest or config               | 4 MiB   |
+| All layers together, uncompressed            | 2 GiB   |
+| Memory for the decompression of a zstd layer | 128 MiB |
+| Each JavaScript source map                   | 128 MiB |
+| The bundle                                   | 64 MiB  |
+
+The scan fails with `limit-exceeded` above any of them.
+
+An executable over 16 MiB goes through a file in the temporary directory, one at a time.
+The directory is `TMPDIR`, or `/tmp` if that is not set. It needs space for the largest
+executable. If the engine cannot write there, the scan fails with `temp-unavailable`.
+
+### WASI module
+
+`bomscan-engine_X.Y.Z_wasip1_wasm.tar.gz` in a release has `bomscan-engine.wasm`, a WASI
+preview 1 module with only this command. It takes the same arguments as the engine,
+including [`--json-errors`](#error-codes), and writes the same bundle apart from
+`scannedAt`. Two mounts are enough:
+
+- the directory with the archive, which the module only reads
+- an empty writable directory as `/tmp`
+
+This Wasmtime command limits the memory to 384 MiB:
+
+```nu
+mkdir in tmp
+mv image.tar in/
+(wasmtime run -W max-memory-size=402653184 --dir in::/in --dir tmp::/tmp bomscan-engine.wasm
+  --json-errors scan-archive --platform linux/amd64 --service api /in/image.tar) | save bomscan-sboms.json
+```
+
+`--dir` always grants write access, so put nothing else in `in`. The command line of
+Wasmtime gives the module no network. An archive of 241 MB with 473 components also ran
+with 96 MiB, but images with large zstd windows or source maps need more. If the memory
+runs out, the module stops without a JSON error and can leave a file in `/tmp`.
 
 ## Reuse
 
