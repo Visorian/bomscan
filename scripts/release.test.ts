@@ -6,6 +6,7 @@ import {
   cpSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -21,7 +22,6 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const recipe = fileURLToPath(new URL('engine-archives.sh', import.meta.url))
 const pins = 'actions/image-sbom/engine.sha256'
 const CHECKSUM = /^\w+/u
-const NPM_PUBLISH = /npm publish .* --access public --provenance/u
 const PUBLICATION = /release (?:create|edit|upload)|--method/u
 const repository = 'Visorian/bomscan'
 const branch = 'release-please--branches--main'
@@ -564,96 +564,26 @@ it(
   timeout,
 )
 
-/** Adds files of this repository to the release commit of the fixture. */
-function amendRelease(...paths: readonly string[]): void {
-  for (const path of paths) {
-    cpSync(join(root, path), join(work, path), { recursive: true })
-  }
-  merge = commit('chore(release): release v0.8.0')
-  git('push', '-q', 'origin', 'main')
-  fixture('pulls', [[pull()]])
-  fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
-  fixture('runs', [{ workflow_runs: [ci()] }])
-}
-
-/** Adds the matching package to the release commit, with the installed compiler. */
-function addMatchingPackage(): void {
-  amendRelease(
-    'LICENSE',
-    'package.json',
-    'tsconfig.json',
-    'packages/matching',
-    'scripts/matching-package.sh',
-  )
-  const bun = execFileSync('bash', ['-c', 'command -v bun'], { encoding: 'utf8' }).trim()
-  // The locked install would need the registry; everything else runs the real Bun.
-  writeFileSync(
-    join(dir, 'bun'),
-    `#!/usr/bin/env bash
-set -euo pipefail
-[[ "$1" == install ]] || exec '${bun}' "$@"
-[[ "$*" == 'install --frozen-lockfile --ignore-scripts' ]]
-ln -s '${join(root, 'node_modules')}' node_modules
-`,
-    { mode: 0o755 },
-  )
-  writeFileSync(
-    join(dir, 'npm'),
-    `#!/usr/bin/env bash
-set -euo pipefail
-printf 'npm %s\\n' "$*" >> "$STATE/requests"
-case "$1" in
-  view) [[ -e "$STATE/npm.tgz" ]] ;;
-  publish) cp "$2" "$STATE/npm.tgz" ;;
-  *) exit 97 ;;
-esac
-`,
-    { mode: 0o755 },
-  )
-}
-
 it(
-  'releases the matching package with the engine and publishes exactly that tarball to npm',
-  () => {
-    addMatchingPackage()
-    const tarball = 'visorian-bomscan-matching-0.8.0.tgz'
-    const engine = readFileSync(join(work, pins), 'utf8')
-    const env = bundle()
-    const sums = read('assets/SHA256SUMS')
-    const packed = readFileSync(join(dir, 'assets', tarball))
-    expect(sums).toBe(`${engine}${createHash('sha256').update(packed).digest('hex')}  ${tarball}\n`)
-    expect(read('assets/RELEASE_NOTES.md')).toContain(`| \`${tarball}\` |`)
-    expect(release('npm', { ...env, INPUT_DRY_RUN: 'true' }).stderr).toContain('dry_run=false')
-
-    successful('publish', env)
-    const released = join(dir, tag, 'assets', tarball)
-    expect(readFileSync(released).equals(packed)).toBe(true)
-    expect(read('requests')).not.toContain('npm ')
-
-    writeFileSync(released, 'broken')
-    expect(release('npm', env).stderr).toContain('Published archive checksums disagree')
-    expect(release('publish', bundle(tag)).stderr).toContain('Published archive checksums disagree')
-    rmSync(released)
-    expect(release('npm', env).status).toBe(1)
-    expect(read('requests')).not.toContain('npm publish')
-
-    writeFileSync(released, packed)
-    successful('npm', env)
-    expect(readFileSync(join(dir, 'npm.tgz')).equals(packed)).toBe(true)
-    expect(read('requests')).toMatch(NPM_PUBLISH)
-    writeFileSync(join(dir, 'requests'), '')
-    successful('npm', env)
-    expect(read('requests')).not.toContain('npm publish')
-  },
-  timeout,
-)
-
-it(
-  'releases the WASI module beside the pinned archives',
+  'releases only the engine archives and the WASI module from a commit that can pack the matching code',
   () => {
     const engine = readFileSync(join(work, pins), 'utf8')
     const asset = 'bomscan-engine_0.8.0_wasip1_wasm.tar.gz'
-    amendRelease('scripts/engine-module.sh')
+    mkdirSync(join(work, 'scripts'))
+    cpSync(join(root, 'scripts/engine-module.sh'), join(work, 'scripts/engine-module.sh'))
+    // The pending release commit still has the matching workspace and the script that packed it.
+    mkdirSync(join(work, 'packages/matching'), { recursive: true })
+    writeFileSync(join(work, 'package.json'), '{}')
+    writeFileSync(join(work, 'packages/matching/package.json'), '{}')
+    writeFileSync(
+      join(work, 'scripts/matching-package.sh'),
+      'echo packed > "$3/visorian-bomscan-matching-$2.tgz"\n',
+    )
+    merge = commit('chore(release): release v0.8.0')
+    git('push', '-q', 'origin', 'main')
+    fixture('pulls', [[pull()]])
+    fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
+    fixture('runs', [{ workflow_runs: [ci()] }])
     const env = bundle()
     const module = readFileSync(join(dir, 'assets', asset))
     const checksum = createHash('sha256').update(module).digest('hex')
@@ -663,6 +593,12 @@ it(
     successful('publish', env)
     const released = join(dir, tag, 'assets', asset)
     expect(readFileSync(released).equals(module)).toBe(true)
+    expect(readdirSync(join(dir, tag, 'assets')).toSorted()).toStrictEqual([
+      'SHA256SUMS',
+      'bomscan-engine_0.8.0_linux_amd64.tar.gz',
+      'bomscan-engine_0.8.0_linux_arm64.tar.gz',
+      asset,
+    ])
     rmSync(released)
     expect(release('publish', bundle(tag)).status).toBe(1)
   },
