@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
-import { engineVersion } from './engine-version.ts'
+import { engineVersion, sourceVersion } from './engine-version.ts'
 
 let repoDir = ''
 
@@ -51,9 +51,10 @@ it('stamps the tag without its v at a release tag', () => {
 
 it('keeps the version across commits that change nothing under engine/', async () => {
   await commit('docs/releases.md')
-  await commit('engine-vm/src/index.ts')
+  const last = await commit('engine-vm/src/index.ts')
 
   expect(engineVersion(repoDir)).toBe('0.4.0')
+  expect(sourceVersion(repoDir, '.')).toBe(`0.4.0-2-g${last}`)
 })
 
 it('counts only commits under engine/ and names the last of them', async () => {

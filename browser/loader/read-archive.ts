@@ -1,17 +1,25 @@
 import { parse } from '../../shared/json.ts'
 
-type ArchiveMessage = { current: number; total: number } | { json: string } | { error: string }
+interface ArchiveScan {
+  readonly document: unknown
+  /** The platform the image's config names, or null. */
+  readonly platform: unknown
+}
+type ArchiveMessage =
+  | { current: number; total: number }
+  | { json: string; platform: string }
+  | { error: string }
 
 /** Give only the dedicated cataloger the selected file. Its WebAssembly loads on demand. */
 export async function readArchive(
   file: File,
   signal: AbortSignal,
   progress: (message: string) => void,
-): Promise<unknown> {
+): Promise<ArchiveScan> {
   signal.throwIfAborted()
   const worker = new Worker(new URL('archive.js', location.href))
   try {
-    const text = await new Promise<string>((resolve, reject) => {
+    return await new Promise<ArchiveScan>((resolve, reject) => {
       signal.addEventListener(
         'abort',
         () => {
@@ -28,14 +36,13 @@ export async function readArchive(
         if ('current' in data) {
           progress(`Scanning ${file.name} · Layer ${data.current} of ${data.total}`)
         } else if ('json' in data) {
-          resolve(data.json)
+          resolve({ document: parse(data.json), platform: parse(data.platform) })
         } else {
           reject(new Error(data.error))
         }
       })
       worker.postMessage(file, [])
     })
-    return parse(text)
   } finally {
     worker.terminate()
   }

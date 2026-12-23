@@ -112,11 +112,14 @@ func TestArchiveParityAndIntegrity(t *testing.T) {
 	run := func(t *testing.T, body []byte) []byte {
 		t.Helper()
 		var events [][2]int
-		data, err := Scan(t.Context(), bytes.NewReader(body), int64(len(body)), "demo", "test", func(n, total int) {
+		data, platform, err := Scan(t.Context(), bytes.NewReader(body), int64(len(body)), "demo", "test", func(n, total int) {
 			events = append(events, [2]int{n, total})
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if platform == nil || platform.OS != "linux" || platform.Architecture != "amd64" {
+			t.Fatalf("expected the config's platform, got %+v", platform)
 		}
 		if !slices.Equal(events, [][2]int{{1, 2}, {2, 2}}) {
 			t.Fatalf("progress = %v", events)
@@ -138,7 +141,7 @@ func TestArchiveParityAndIntegrity(t *testing.T) {
 
 	reject := func(t *testing.T, data []byte, want string) {
 		t.Helper()
-		got, err := Scan(t.Context(), bytes.NewReader(data), int64(len(data)), "", "", nil)
+		got, _, err := Scan(t.Context(), bytes.NewReader(data), int64(len(data)), "", "", nil)
 		if got != nil || err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected %q without a partial result, got %v", want, err)
 		}
@@ -167,13 +170,13 @@ func TestNoPartialResults(t *testing.T) {
 		"layer.tar": raw,
 	}
 	src := bytes.NewReader(tarBytes(t, docker))
-	data, err := Scan(t.Context(), src, src.Size(), "", "", nil)
+	data, _, err := Scan(t.Context(), src, src.Size(), "", "", nil)
 	if data != nil || !errors.As(err, new(*catalog.UnsupportedEcosystemError)) {
 		t.Fatalf("unsupported layer: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	data, err = Scan(ctx, src, src.Size(), "", "", nil)
+	data, _, err = Scan(ctx, src, src.Size(), "", "", nil)
 	if data != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled scan: %v", err)
 	}

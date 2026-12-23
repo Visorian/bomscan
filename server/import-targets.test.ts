@@ -390,6 +390,37 @@ it('names the image of a single-image bundle after the service it is imported wi
   expect(pair.target.images.map((entry) => entry.service)).toStrictEqual(['api', 'worker'])
 })
 
+it('imports bundles with the metadata of current writers and the labels of earlier browser scans', async () => {
+  const generator = { name: 'bomscan-engine', version: '0.9.0' }
+  const current = {
+    ...bundleImage('api'),
+    generator,
+    platform: { architecture: 'arm64', os: 'linux', variant: 'v8' },
+    source: 'attestation',
+    verification: { signature: 'verified', supplied: true, transparencyLog: 'not-checked' },
+  }
+  const images = [
+    current,
+    { ...bundleImage('app'), digest: undefined, source: 'Direct browser build' },
+    { ...bundleImage('archive'), source: 'bomscan Wasm' },
+    bundleImage('unnamed'),
+  ]
+  const { target } = await importTarget(
+    { database, engine: stubEngine() },
+    {
+      document: { build: null, generator, images, schema: 'bomscan.sboms/v1' },
+      match: false,
+      target: 'bundle-metadata',
+    },
+  )
+  expect(target.images.map((entry) => [entry.service, entry.source])).toStrictEqual([
+    ['api', 'attestation'],
+    ['app', 'engine'],
+    ['archive', 'engine'],
+    ['unnamed', 'file'],
+  ])
+})
+
 it(
   'isolates same-named imported targets from GitHub repos, survives refresh pruning, and preserves previous inventory on failure',
   async () => {
