@@ -48,9 +48,9 @@ const selection = { owners: [], repositories: [repository.toLowerCase()] }
 // The real engine builds a local repository and the scanner matches its packages.
 const E2E_TIMEOUT = 300_000
 const scannerTimeout = 30_000
-// ADD is outside the engine's Dockerfile subset; the engine names the line.
+// The engine does not support RUN --network and names the line.
 const BUILD_FAILURE =
-  /^Visorian\/bomscan: computing its image SBOMs failed: Dockerfile\.broken: Inventory engine exited with status \d+: .*ADD/u
+  /^Visorian\/bomscan: computing its image SBOMs failed: Dockerfile\.broken: Inventory engine exited with status \d+: .*RUN flag --network/u
 const TIMED_OUT =
   /computing its image SBOMs failed: Dockerfile: Inventory engine was stopped: it exceeded its 1-minute limit\.$/u
 const CANCELLED =
@@ -710,11 +710,11 @@ it.skipIf(process.env['BOMSCAN_E2E'] !== '1')(
         (await storedComponents(database, repository, 'web')).map((component) => component.purl),
       ).toContain('pkg:npm/minimatch@3.0.4')
 
-      // ADD is outside the engine's Dockerfile subset, so the second Dockerfile fails the computation.
+      // The engine does not support RUN --network, so the second Dockerfile fails the computation.
       const next = await commitFile(
         source,
         'Dockerfile.broken',
-        'FROM scratch\nADD package.json /\n',
+        'FROM scratch\nRUN --network=none true\n',
       )
       await saveDockerfiles(
         database,

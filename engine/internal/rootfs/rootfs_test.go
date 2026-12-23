@@ -178,14 +178,14 @@ func TestCopyDirectoryContentsAndIgnoreReinclusion(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer inputs.Close()
-		plan, err := inputs.Plan(ctx, []string{"src"})
+		plan, err := inputs.Plan(ctx, Sources{Paths: []string{"src"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return plan.Digest
 	}
 	before := hashInputs()
-	if err := Copy(ctx, source, dest, []string{"src"}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
+	if err := Copy(ctx, source, dest, Sources{Paths: []string{"src"}}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"app/package.json", "app/ignored/keep"} {
@@ -225,7 +225,7 @@ func TestCopyPreservesHardlinksAndRejectsTraversal(t *testing.T) {
 	if err := os.Link(filepath.Join(source, "first"), filepath.Join(source, "second")); err != nil {
 		t.Fatal(err)
 	}
-	if err := Copy(context.Background(), source, dest, []string{"*"}, "/bin/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
+	if err := Copy(context.Background(), source, dest, Sources{Paths: []string{"*"}}, "/bin/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	a, err := os.Stat(filepath.Join(dest, "bin/first"))
@@ -239,7 +239,7 @@ func TestCopyPreservesHardlinksAndRejectsTraversal(t *testing.T) {
 	if !os.SameFile(a, b) || a.Sys().(*syscall.Stat_t).Uid != uint32(os.Getuid()) {
 		t.Fatal("copy lost hardlink identity or file ownership")
 	}
-	err = Copy(context.Background(), source, dest, []string{"../outside"}, "/bad", CopyOptions{UID: -1, GID: -1}, nil)
+	err = Copy(context.Background(), source, dest, Sources{Paths: []string{"../outside"}}, "/bad", CopyOptions{UID: -1, GID: -1}, nil)
 	if err == nil || !strings.Contains(err.Error(), "traverses") {
 		t.Fatalf("traversal was not rejected: %v", err)
 	}
@@ -290,10 +290,10 @@ func TestCopyFollowsSourceSymlinks(t *testing.T) {
 		{[]string{"foo"}, "/"}, {[]string{"sub/l*"}, "/alllinks/"},
 		{[]string{"opt/link"}, "/dst"}, {[]string{"/opt/flink"}, "/dstfile"}, {[]string{"opt/escape"}, "/escaped"},
 	} {
-		if err := Copy(ctx, source, dest, c.sources, c.destination, CopyOptions{UID: -1, GID: -1}, nil); err != nil {
+		if err := Copy(ctx, source, dest, Sources{Paths: c.sources}, c.destination, CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 			t.Fatal(err)
 		}
-		plan, err := inputs.Plan(ctx, c.sources)
+		plan, err := inputs.Plan(ctx, Sources{Paths: c.sources})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +346,7 @@ func TestCopyFromLayersSharedBase(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := []string{"/deps"}
-	if err := Copy(t.Context(), top, want, sources, "/app/out", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
+	if err := Copy(t.Context(), top, want, Sources{Paths: sources}, "/app/out", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := CopyFromLayers(t.Context(), []string{top, base}, []string{base}, upper, sources, "/app/out", -1, -1, false); err != nil {
@@ -508,7 +508,7 @@ func TestCopyModePreservesLinksAndExistingDirectories(t *testing.T) {
 	}
 	mode := os.FileMode(0751) | os.ModeSetgid
 	opts := CopyOptions{UID: -1, GID: -1, Mode: &mode}
-	if err := Copy(t.Context(), src, dst, []string{"."}, "/bin/new/", opts, nil); err != nil {
+	if err := Copy(t.Context(), src, dst, Sources{Paths: []string{"."}}, "/bin/new/", opts, nil); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]os.FileMode{
@@ -535,7 +535,7 @@ func TestCopyKeepsTheSourceDirectoryModeOut(t *testing.T) {
 	}
 	copies := map[string]func(lower, upper, destination string) error{
 		"mounted": func(lower, _, destination string) error {
-			return Copy(t.Context(), source, lower, []string{"scripts"}, destination, CopyOptions{UID: -1, GID: -1}, nil)
+			return Copy(t.Context(), source, lower, Sources{Paths: []string{"scripts"}}, destination, CopyOptions{UID: -1, GID: -1}, nil)
 		},
 		"layers": func(lower, upper, destination string) error {
 			return CopyFromLayers(t.Context(), []string{source}, []string{lower}, upper, []string{"scripts"}, destination, -1, -1, false)

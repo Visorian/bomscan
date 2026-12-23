@@ -79,7 +79,7 @@ type inputStamp struct {
 type CopyPlan struct {
 	Digest   string
 	context  *ContextInputs
-	sources  []string
+	sources  Sources
 	selected []selection
 }
 
@@ -132,7 +132,7 @@ func (c *ContextInputs) newMatcher() (*patternmatcher.PatternMatcher, error) {
 	return patternmatcher.New(c.patterns)
 }
 
-func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, error) {
+func (c *ContextInputs) Plan(ctx context.Context, sources Sources) (*CopyPlan, error) {
 	matcher, err := c.newMatcher()
 	if err != nil {
 		return nil, err
@@ -145,7 +145,7 @@ func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, 
 	var inFlightKey string
 	var inFlightCh chan struct{}
 	if c.reuseDigests {
-		selectionKey := strings.Join(sources, "\x00")
+		selectionKey := sources.key()
 		members := selectionMembersHash(selected)
 		for {
 			c.mu.Lock()
@@ -162,7 +162,7 @@ func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, 
 				c.reuses.Add(1)
 				return &CopyPlan{
 					Digest: prev.digest, context: c,
-					sources: append([]string(nil), sources...), selected: selected,
+					sources: sources, selected: selected,
 				}, nil
 			}
 			if waitCh, busy := c.inFlight[selectionKey]; busy {
@@ -248,12 +248,13 @@ func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, 
 	c.selections[key] = members
 	for i := range selected {
 		for j := range selected[i].entries {
-			e := &selected[i].entries[j]
-			c.observed[e.name] = *e.check
+			if e := &selected[i].entries[j]; !e.parent {
+				c.observed[e.name] = *e.check
+			}
 		}
 	}
 	for _, s := range selected {
-		if s.info.IsDir() {
+		if s.info.IsDir() && !sources.partial() {
 			c.covered[s.root] = true
 		}
 	}
@@ -269,7 +270,7 @@ func (c *ContextInputs) Plan(ctx context.Context, sources []string) (*CopyPlan, 
 	}
 	return &CopyPlan{
 		Digest: digest, context: c,
-		sources: append([]string(nil), sources...), selected: selected,
+		sources: sources, selected: selected,
 	}, nil
 }
 
@@ -475,15 +476,18 @@ func selectionMembersHash(selected []selection) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func (c *ContextInputs) verifySelectionLocked(sources []string, selected []selection) (string, string, error) {
-	key := strings.Join(sources, "\x00")
+func (c *ContextInputs) verifySelectionLocked(sources Sources, selected []selection) (string, string, error) {
+	key := sources.key()
 	members := selectionMembersHash(selected)
 	if previous, ok := c.selections[key]; ok && previous != members {
-		return "", "", changedInput(strings.Join(sources, ", "))
+		return "", "", changedInput(strings.Join(sources.Paths, ", "))
 	}
 	present := make(map[string]bool)
 	for _, s := range selected {
 		for _, e := range s.entries {
+			if e.parent {
+				continue
+			}
 			present[e.name] = true
 			if _, exists := c.observed[e.name]; exists {
 				continue
@@ -498,6 +502,9 @@ func (c *ContextInputs) verifySelectionLocked(sources []string, selected []selec
 			}
 		}
 	}
+	if sources.partial() {
+		return key, members, nil // Other instructions may read what this one leaves out.
+	}
 	for name := range c.observed {
 		for _, s := range selected {
 			if s.info.IsDir() && (s.root == "." || strings.HasPrefix(name, s.root+"/")) && !present[name] {
@@ -506,6 +513,14 @@ func (c *ContextInputs) verifySelectionLocked(sources []string, selected []selec
 		}
 	}
 	return key, members, nil
+}
+
+// RootMode returns the mode of a single source. The context itself has none of its own.
+func (p *CopyPlan) RootMode() fs.FileMode {
+	if len(p.selected) != 1 || p.selected[0].root == "." {
+		return 0o755
+	}
+	return p.selected[0].info.Mode()
 }
 
 func (p *CopyPlan) Copy(ctx context.Context, directory, destination string, opts CopyOptions) error {

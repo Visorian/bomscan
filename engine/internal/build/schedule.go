@@ -74,6 +74,9 @@ func scheduleStages(r *recipe.Recipe, plan *recipe.StagePlan) ([]stageTask, []in
 			if !ok {
 				continue
 			}
+			if runCmd.Expand(func(value string) (string, error) { return value, nil }) != nil {
+				dynamicCache = true // Its mounts are unknown until variables are expanded.
+			}
 			for _, m := range instructions.GetMounts(runCmd) {
 				if m.From != "" {
 					firstRead = min(firstRead, i)

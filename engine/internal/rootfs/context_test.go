@@ -39,10 +39,10 @@ func TestLiveContextMatchesFilteredSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	if err := Copy(ctx, source, snapshot, []string{"."}, "/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
+	if err := Copy(ctx, source, snapshot, Sources{Paths: []string{"."}}, "/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, matcher); err != nil {
 		t.Fatal(err)
 	}
-	if err := Copy(ctx, snapshot, expected, []string{"."}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, nil); err != nil {
+	if err := Copy(ctx, snapshot, expected, Sources{Paths: []string{"."}}, "/app/", CopyOptions{UID: os.Getuid(), GID: os.Getgid()}, nil); err != nil {
 		t.Fatal(err)
 	}
 	inputs, err := OpenContext(source, matcher)
@@ -50,7 +50,7 @@ func TestLiveContextMatchesFilteredSnapshot(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inputs.Close()
-	plan, err := inputs.Plan(ctx, []string{"."})
+	plan, err := inputs.Plan(ctx, Sources{Paths: []string{"."}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestLiveContextRejectsChangedInputs(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer inputs.Close()
-			plan, err := inputs.Plan(t.Context(), []string{"*"})
+			plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{"*"}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -118,7 +118,7 @@ func TestLiveContextRejectsChangedInputs(t *testing.T) {
 				t.Fatal("COPY accepted inputs different from its key")
 			}
 			// A previous instruction can be a cache hit without calling Copy.
-			if _, err := inputs.Plan(t.Context(), []string{"*"}); err == nil {
+			if _, err := inputs.Plan(t.Context(), Sources{Paths: []string{"*"}}); err == nil {
 				t.Fatal("later COPY accepted a changed build context")
 			}
 		})
@@ -136,7 +136,7 @@ func TestLiveContextRejectsModificationDuringCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inputs.Close()
-	plan, err := inputs.Plan(t.Context(), []string{"package"})
+	plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{"package"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +192,7 @@ func TestPlanDigestNamesFollowedLinks(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer inputs.Close()
-		plan, err := inputs.Plan(t.Context(), []string{"sub/l*"})
+		plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{"sub/l*"}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -241,7 +241,7 @@ func TestLiveContextConcurrentPlanAndCopy(t *testing.T) {
 				errs[i] = err
 				return
 			}
-			plan, err := inputs.Plan(t.Context(), []string{"."})
+			plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{"."}})
 			if err != nil {
 				errs[i] = err
 				return
@@ -283,12 +283,12 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer mutable.Close()
-	pMut1, err := mutable.Plan(t.Context(), []string{"."})
+	pMut1, err := mutable.Plan(t.Context(), Sources{Paths: []string{"."}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	mutStats1 := mutable.Stats()
-	pMut2, err := mutable.Plan(t.Context(), []string{"."})
+	pMut2, err := mutable.Plan(t.Context(), Sources{Paths: []string{"."}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer private.Close()
-	p1, err := private.Plan(t.Context(), []string{"."})
+	p1, err := private.Plan(t.Context(), Sources{Paths: []string{"."}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +315,7 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 		t.Fatalf("unexpected first private stats: %+v", stats1)
 	}
 
-	p2, err := private.Plan(t.Context(), []string{"."})
+	p2, err := private.Plan(t.Context(), Sources{Paths: []string{"."}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ctxInputs.Close()
-			if _, err := ctxInputs.Plan(t.Context(), []string{"*"}); err != nil {
+			if _, err := ctxInputs.Plan(t.Context(), Sources{Paths: []string{"*"}}); err != nil {
 				t.Fatal(err)
 			}
 			switch kind {
@@ -390,7 +390,7 @@ func TestPrivateContextReusesSelectionDigestAndDetectsChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := ctxInputs.Plan(t.Context(), []string{"*"}); err == nil {
+			if _, err := ctxInputs.Plan(t.Context(), Sources{Paths: []string{"*"}}); err == nil {
 				t.Fatalf("private reuse silently accepted %s mutation", kind)
 			}
 		})
@@ -411,7 +411,7 @@ func TestPrivateCopyRejectsReplacedParent(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer inputs.Close()
-	plan, err := inputs.Plan(t.Context(), []string{"src/package.json"})
+	plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{"src/package.json"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,5 +425,43 @@ func TestPrivateCopyRejectsReplacedParent(t *testing.T) {
 	}
 	if err := plan.Copy(t.Context(), t.TempDir(), "/app/", CopyOptions{UID: -1, GID: -1}); err == nil {
 		t.Fatal("COPY followed a symlink introduced after planning")
+	}
+}
+
+func TestLiveContextChecksPartialSelections(t *testing.T) {
+	source := t.TempDir()
+	for _, name := range []string{"app.js", "app.js.map"} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(name), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inputs, err := OpenContext(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inputs.Close()
+	all := Sources{Paths: []string{"."}}
+	partial := []Sources{
+		{Paths: []string{"."}, Exclude: []string{"*.map"}},
+		{Paths: []string{"*.js"}, Parents: true},
+	}
+	digests := make(map[string]bool)
+	for _, sources := range []Sources{partial[0], all, partial[1], all, partial[0]} {
+		plan, err := inputs.Plan(t.Context(), sources)
+		if err != nil {
+			t.Fatalf("%+v: %v", sources, err)
+		}
+		digests[plan.Digest] = true
+	}
+	if len(digests) != 3 {
+		t.Errorf("3 selections have %d digests", len(digests))
+	}
+	if err := os.WriteFile(filepath.Join(source, "new.js"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	for _, sources := range partial {
+		if _, err := inputs.Plan(t.Context(), sources); err == nil {
+			t.Errorf("%+v accepted a file added during the build", sources)
+		}
 	}
 }

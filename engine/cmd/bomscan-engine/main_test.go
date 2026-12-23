@@ -294,13 +294,13 @@ func TestProductionArtifacts(t *testing.T) {
 	})
 
 	t.Run("unsupported instructions publish no output", func(t *testing.T) {
-		if err := os.WriteFile(filepath.Join(buildContext, "Dockerfile"), []byte("FROM scratch AS production\nADD runtime-package.json /app/\n"), 0644); err != nil {
+		if err := os.WriteFile(filepath.Join(buildContext, "Dockerfile"), []byte("FROM scratch AS production\nRUN --network=none true\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
 		output := filepath.Join(workspace, "unsupported")
 		command := exec.CommandContext(t.Context(), binary, arguments(output)...)
 		logs, err := command.CombinedOutput()
-		if err == nil || !strings.Contains(string(logs), "Dockerfile:2: unsupported instruction ADD") {
+		if err == nil || !strings.Contains(string(logs), "Dockerfile:2: unsupported RUN flag --network") {
 			t.Fatalf("expected located preflight rejection: %v\n%s", err, logs)
 		}
 		assertNoPublishedOutput(t, workspace, output)

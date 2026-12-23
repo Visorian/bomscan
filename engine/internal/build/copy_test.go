@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -73,5 +74,32 @@ COPY --link --from=build /tool /bin/
 	}
 	if data, err := os.ReadFile(filepath.Join(s.Layers[0], "bin/tool")); err != nil || string(data) != "tool" {
 		t.Fatalf("linked output %q, %v", data, err)
+	}
+}
+
+func TestShellFormRunsThroughTheCurrentShell(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader(`FROM scratch
+ENTRYPOINT exec serve
+SHELL ["/bin/bash", "-c"]
+CMD exec "$APP" --port 80
+CMD ["serve", "$APP"]
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{recipe: parsed}
+	s := state{Key: "base", Args: map[string]string{}}
+	lex := shell.NewLex(parsed.EscapeToken)
+	want := [][]string{nil, nil, {"/bin/bash", "-c", `exec "$APP" --port 80`}, {"serve", "$APP"}}
+	for i, command := range parsed.Stages[0].Commands {
+		if s, _, err = e.step(t.Context(), lex, s, command); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(s.Config.Cmd, want[i]) {
+			t.Errorf("after %s: Cmd = %q, want %q", command, s.Config.Cmd, want[i])
+		}
+	}
+	if want := []string{"/bin/sh", "-c", "exec serve"}; !slices.Equal(s.Config.Entrypoint, want) {
+		t.Errorf("Entrypoint = %q, want %q", s.Config.Entrypoint, want)
 	}
 }

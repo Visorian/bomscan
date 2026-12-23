@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -62,6 +63,29 @@ COPY --from=no_cache /n /n
 	}
 	if !reflect.DeepEqual(deps[4], []int{3}) {
 		t.Fatalf("after_dyn deps = %v, want [3] (after dynamic cache stage)", deps[4])
+	}
+}
+
+func TestScheduleTreatsVariableMountOptionsAsAnyCache(t *testing.T) {
+	r, err := recipe.Parse(strings.NewReader(`FROM scratch AS writer
+RUN --mount=type=cache,id=shared,target=/cache echo a
+FROM scratch
+ARG OWNER=1000
+RUN --mount=type=cache,id=shared,target=/cache,uid=$OWNER echo b
+COPY --from=writer /a /a
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.PlanGraph("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tasks, order, deps := scheduleStages(r, plan)
+	for _, id := range order {
+		if task := tasks[id]; task.stage == 1 && task.start == 0 && !slices.Contains(deps[id], 0) {
+			t.Errorf("the second stage shares a cache with the first but starts with %v", deps[id])
+		}
 	}
 }
 

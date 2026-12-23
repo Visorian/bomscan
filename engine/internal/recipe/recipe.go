@@ -4,12 +4,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
@@ -21,6 +24,7 @@ type Recipe struct {
 	Stages      []instructions.Stage
 	MetaArgs    []instructions.ArgCommand
 	EscapeToken rune
+	images      int // Trailing stages that stand for an image named by --from.
 }
 
 // OpenContextFile confines Dockerfiles and ignore files to the build context.
@@ -92,12 +96,14 @@ func validateNode(node *parser.Node) error {
 	case "from":
 		allowed = map[string]bool{"platform": true}
 	case "copy":
-		allowed = map[string]bool{"from": true, "chown": true, "link": true, "chmod": true}
+		allowed = map[string]bool{"from": true, "chown": true, "link": true, "chmod": true, "exclude": true, "parents": true}
+	case "add":
+		allowed = map[string]bool{"chown": true, "link": true, "chmod": true, "exclude": true, "checksum": true, "unpack": true}
 	case "run":
 		allowed = map[string]bool{"mount": true}
 	case "healthcheck":
 		allowed = map[string]bool{"interval": true, "timeout": true, "start-period": true, "start-interval": true, "retries": true}
-	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "maintainer", "shell", "stopsignal", "volume":
+	case "arg", "env", "workdir", "user", "expose", "cmd", "entrypoint", "label", "maintainer", "shell", "stopsignal", "volume", "onbuild":
 	default:
 		return at(node.Location(), "unsupported instruction %s", strings.ToUpper(name))
 	}
@@ -107,34 +113,34 @@ func validateNode(node *parser.Node) error {
 			return at(node.Location(), "unsupported %s flag --%s", strings.ToUpper(name), flag)
 		}
 	}
-	if len(node.Heredocs) != 0 {
-		return at(node.Location(), "heredocs are not supported")
-	}
 	return nil
 }
 
 func validateCommand(command instructions.Command, escapeToken rune) error {
 	switch command := command.(type) {
 	case *instructions.RunCommand:
-		if err := command.Expand(func(value string) (string, error) { return value, nil }); err != nil {
+		variable := false
+		if err := command.Expand(func(value string) (string, error) {
+			variable = variable || strings.Contains(value, "$")
+			return value, nil
+		}); err != nil && !variable {
 			return at(command.Location(), "parse RUN mounts: %v", err)
+		} else if err != nil {
+			return nil // An option such as uid=$UID, which the build checks once it is expanded.
 		}
 		return ValidateMounts(command)
 	case *instructions.CopyCommand:
-		if command.Chown != "" && !strings.Contains(command.Chown, "$") {
-			if err := ValidateCopyOwner(command.Chown, command.Link); err != nil {
-				return at(command.Location(), "COPY --chown: %v", err)
-			}
-		}
-		if command.Chmod != "" && !strings.Contains(command.Chmod, "$") {
-			word, _, err := shell.NewLex(escapeToken).ProcessWord(command.Chmod, nil)
-			if err != nil {
-				return at(command.Location(), "COPY --chmod: %v", err)
-			}
-			if _, err := CopyMode(word); err != nil {
+		return validateCopy(command, command.Chown, command.Chmod, command.Link, escapeToken)
+	case *instructions.AddCommand:
+		for _, source := range command.SourcePaths {
+			if _, err := RemoteSource(source); err != nil {
 				return at(command.Location(), "%v", err)
 			}
 		}
+		return validateCopy(command, command.Chown, command.Chmod, command.Link, escapeToken)
+	case *instructions.OnbuildCommand:
+		_, err := parseTrigger(command, escapeToken)
+		return err
 	case *instructions.UserCommand:
 		if !strings.Contains(command.User, "$") {
 			if err := ValidateUser(command.User); err != nil {
@@ -151,14 +157,84 @@ func validateCommand(command instructions.Command, escapeToken rune) error {
 				return at(command.Location(), "STOPSIGNAL: %v", err)
 			}
 		}
-	case *instructions.CmdCommand:
-		if command.PrependShell {
-			return at(command.Location(), "CMD requires JSON form")
+	}
+	return nil
+}
+
+func validateCopy(command instructions.Command, chown, chmod string, link bool, escapeToken rune) error {
+	if chown != "" && !strings.Contains(chown, "$") {
+		if err := ValidateCopyOwner(chown, link); err != nil {
+			return at(command.Location(), "%s --chown: %v", command.Name(), err)
 		}
-	case *instructions.EntrypointCommand:
-		if command.PrependShell {
-			return at(command.Location(), "ENTRYPOINT requires JSON form")
+	}
+	if chmod != "" && !strings.Contains(chmod, "$") {
+		word, _, err := shell.NewLex(escapeToken).ProcessWord(chmod, nil)
+		if err != nil {
+			return at(command.Location(), "%s --chmod: %v", command.Name(), err)
 		}
+		if _, err := CopyMode(word); err != nil {
+			return at(command.Location(), "%s %v", command.Name(), err)
+		}
+	}
+	return nil
+}
+
+// RemoteSource reports whether ADD downloads a source instead of reading it from
+// the build context. Its errors leave out the URL, which can hold credentials.
+func RemoteSource(source string) (bool, error) {
+	gitErr := errors.New("ADD from a Git repository is not supported")
+	if strings.HasPrefix(source, "git@") || strings.HasPrefix(source, "git://") || strings.HasPrefix(source, "ssh://") {
+		return false, gitErr
+	}
+	if !strings.HasPrefix(source, "http://") && !strings.HasPrefix(source, "https://") {
+		return false, nil
+	}
+	if u, err := url.Parse(source); err == nil && strings.HasSuffix(u.Path, ".git") {
+		return false, gitErr
+	}
+	return true, nil
+}
+
+func parseTrigger(command *instructions.OnbuildCommand, escapeToken rune) (instructions.Command, error) {
+	parsed, err := parser.Parse(strings.NewReader(command.Expression))
+	if err != nil {
+		return nil, at(command.Location(), "parse ONBUILD: %v", err)
+	}
+	if len(parsed.AST.Children) != 1 {
+		return nil, at(command.Location(), "ONBUILD requires a single instruction")
+	}
+	node := parsed.AST.Children[0]
+	node.StartLine = command.Location()[0].Start.Line
+	node.EndLine = node.StartLine
+	if err := validateNode(node); err != nil {
+		return nil, err
+	}
+	trigger, err := instructions.ParseCommand(node)
+	if err != nil {
+		return nil, at(command.Location(), "parse ONBUILD: %v", err)
+	}
+	return trigger, validateCommand(trigger, escapeToken)
+}
+
+// ExpandTriggers moves the ONBUILD instructions of a stage to the start of every
+// stage based on it. Build arguments in FROM must be expanded before.
+func (recipe *Recipe) ExpandTriggers() error {
+	for index := range recipe.Stages {
+		parent, found := recipe.BaseStage(index)
+		if !found {
+			continue
+		}
+		var triggers []instructions.Command
+		for _, command := range recipe.Stages[parent].Commands {
+			if onbuild, ok := command.(*instructions.OnbuildCommand); ok {
+				trigger, err := parseTrigger(onbuild, recipe.EscapeToken)
+				if err != nil {
+					return err
+				}
+				triggers = append(triggers, trigger)
+			}
+		}
+		recipe.Stages[index].Commands = slices.Concat(triggers, recipe.Stages[index].Commands)
 	}
 	return nil
 }
@@ -166,32 +242,19 @@ func validateCommand(command instructions.Command, escapeToken rune) error {
 // ValidateMounts is also called after build-argument expansion.
 func ValidateMounts(command *instructions.RunCommand) error {
 	for _, mount := range instructions.GetMounts(command) {
-		if mount.Env != nil {
-			return at(command.Location(), "RUN mount env is not supported")
-		}
-		if mount.Target == "" || !path.IsAbs(mount.Target) || path.Clean(mount.Target) == "/" {
-			return at(command.Location(), "RUN mount target must be an absolute path below /")
-		}
 		switch mount.Type {
+		case instructions.MountTypeSecret, instructions.MountTypeSSH:
+			if mount.Required {
+				return at(command.Location(), "required %s mounts are not supported", mount.Type)
+			}
+			continue
 		case instructions.MountTypeCache:
-			if mount.From != "" || mount.Source != "" || mount.ReadOnly {
-				return at(command.Location(), "cache mounts require a writable, unseeded cache")
+			if mount.From != "" || mount.Source != "" {
+				return at(command.Location(), "cache mounts cannot start from the files of a stage")
 			}
-			if mount.CacheSharing != "" && mount.CacheSharing != instructions.MountSharingLocked && mount.CacheSharing != instructions.MountSharingShared {
-				return at(command.Location(), "unsupported cache sharing %q", mount.CacheSharing)
-			}
-			if mount.Mode != nil || mount.UID != nil || mount.GID != nil {
-				return at(command.Location(), "cache mount mode, uid and gid are not supported")
-			}
-		case instructions.MountTypeBind:
-			if mount.From == "" || !mount.ReadOnly {
-				return at(command.Location(), "bind mounts require a stage source and read-only access")
-			}
-			if mount.CacheID != "" {
-				return at(command.Location(), "bind mount cache ids are not supported")
-			}
-		default:
-			return at(command.Location(), "unsupported RUN mount type %q", mount.Type)
+		}
+		if path.IsAbs(mount.Target) && path.Clean(mount.Target) == "/" {
+			return at(command.Location(), "RUN mount target must be below /")
 		}
 	}
 	return nil
@@ -215,7 +278,7 @@ func CopyMode(value string) (*os.FileMode, error) {
 	}
 	bits, err := strconv.ParseUint(value, 8, 12)
 	if err != nil {
-		return nil, fmt.Errorf("COPY --chmod requires an octal mode from 0 to 07777, got %q", value)
+		return nil, fmt.Errorf("--chmod requires an octal mode from 0 to 07777, got %q", value)
 	}
 	mode := os.FileMode(bits).Perm()
 	if bits&04000 != 0 {
@@ -290,19 +353,46 @@ func ValidateStopSignal(value string) error {
 
 func (recipe *Recipe) StageIndex(reference string) (int, bool) {
 	if index, err := strconv.Atoi(reference); err == nil {
-		return index, index >= 0 && index < len(recipe.Stages)
+		return index, index >= 0 && index < recipe.declared()
 	}
 	for index, stage := range recipe.Stages {
-		if stage.Name != "" && strings.EqualFold(stage.Name, reference) {
+		// Stage names ignore case, image tags do not.
+		if stage.Name != "" && (stage.Name == reference || index < recipe.declared() && strings.EqualFold(stage.Name, reference)) {
 			return index, true
 		}
 	}
 	return 0, false
 }
 
+// declared counts the stages the Dockerfile defines itself.
+func (recipe *Recipe) declared() int { return len(recipe.Stages) - recipe.images }
+
+// sourceStage finds the stage --from names. Any other name is an image, which
+// becomes a stage without commands.
+func (recipe *Recipe) sourceStage(reference string) (int, error) {
+	if index, found := recipe.StageIndex(reference); found {
+		return index, nil
+	}
+	if strings.Contains(reference, "$") {
+		return 0, fmt.Errorf("--from=%s does not support variables, define a stage with FROM instead", reference)
+	}
+	if _, err := strconv.Atoi(reference); err == nil {
+		return 0, fmt.Errorf("unknown source stage %q", reference)
+	}
+	if _, err := name.ParseReference(reference); err != nil {
+		return 0, fmt.Errorf("unknown source stage or image %q", reference)
+	}
+	recipe.Stages = append(recipe.Stages, instructions.Stage{Name: reference, BaseName: reference})
+	recipe.images++
+	return len(recipe.Stages) - 1, nil
+}
+
 // BaseStage resolves a stage's FROM name. Like BuildKit, only an earlier stage can
 // provide it, so `FROM alpine AS alpine` names the image.
 func (recipe *Recipe) BaseStage(index int) (int, bool) {
+	if index >= recipe.declared() {
+		return 0, false
+	}
 	for parent := index - 1; parent >= 0; parent-- {
 		name := recipe.Stages[parent].Name
 		if name != "" && strings.EqualFold(name, recipe.Stages[index].BaseName) {
@@ -320,15 +410,15 @@ type StagePlan struct {
 }
 
 func (recipe *Recipe) PlanGraph(target string) (*StagePlan, error) {
-	selected := len(recipe.Stages) - 1
+	selected := recipe.declared() - 1
 	if target != "" {
 		var found bool
 		selected, found = recipe.StageIndex(target)
-		if !found {
+		if !found || selected >= recipe.declared() {
 			return nil, fmt.Errorf("unknown target %q", target)
 		}
 	}
-	state := make([]uint8, len(recipe.Stages))
+	state := make(map[int]uint8, len(recipe.Stages))
 	var order []int
 	depsByStage := make(map[int][]int)
 	var visit func(int) error
@@ -364,11 +454,11 @@ func (recipe *Recipe) dependencies(index int) ([]int, error) {
 	stage := recipe.Stages[index]
 	var dependencies []int
 	add := func(reference string, location []parser.Range) error {
-		dependency, found := recipe.StageIndex(reference)
-		if !found {
-			return at(location, "unknown source stage %q; external COPY and bind sources are not supported", reference)
+		dependency, err := recipe.sourceStage(reference)
+		if err != nil {
+			return at(location, "%v", err)
 		}
-		if dependency >= index {
+		if dependency >= index && dependency < recipe.declared() {
 			return at(location, "source stage %q must precede its consumer", reference)
 		}
 		for _, existing := range dependencies {

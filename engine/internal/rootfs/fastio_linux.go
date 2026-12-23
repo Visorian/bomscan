@@ -259,18 +259,9 @@ func sameDevicePath(a, b string) bool {
 	return okA && okB && sta.Dev == stb.Dev
 }
 
-// OpenLayerTar streams the layer as tar, detecting gzip and zstd by their magic bytes.
-func OpenLayerTar(layer v1.Layer) (io.ReadCloser, error) {
-	rc, err := layer.Compressed()
-	if err != nil {
-		return layer.Uncompressed()
-	}
-	br := bufio.NewReaderSize(rc, 256*1024)
-	magic, peekErr := br.Peek(4)
-	if peekErr != nil && !errors.Is(peekErr, io.EOF) && !errors.Is(peekErr, bufio.ErrBufferFull) {
-		_ = rc.Close()
-		return layer.Uncompressed()
-	}
+// decompress returns nil if br has neither gzip nor zstd data.
+func decompress(br *bufio.Reader, rc io.Closer) (io.ReadCloser, error) {
+	magic, _ := br.Peek(4)
 	switch {
 	case len(magic) >= 2 && magic[0] == 0x1f && magic[1] == 0x8b:
 		gz, err := gzip.NewReader(br)
@@ -286,6 +277,24 @@ func OpenLayerTar(layer v1.Layer) (io.ReadCloser, error) {
 			return nil, err
 		}
 		return &zstdReadCloser{dec: dec, underlying: rc}, nil
+	}
+	return nil, nil
+}
+
+// OpenLayerTar streams the layer as tar, detecting gzip and zstd by their magic bytes.
+func OpenLayerTar(layer v1.Layer) (io.ReadCloser, error) {
+	rc, err := layer.Compressed()
+	if err != nil {
+		return layer.Uncompressed()
+	}
+	br := bufio.NewReaderSize(rc, 256*1024)
+	_, peekErr := br.Peek(4)
+	if peekErr != nil && !errors.Is(peekErr, io.EOF) && !errors.Is(peekErr, bufio.ErrBufferFull) {
+		_ = rc.Close()
+		return layer.Uncompressed()
+	}
+	if tar, err := decompress(br, rc); tar != nil || err != nil {
+		return tar, err
 	}
 	mt, _ := layer.MediaType()
 	switch mt {

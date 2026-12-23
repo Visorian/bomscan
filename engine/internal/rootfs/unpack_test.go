@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -489,4 +490,97 @@ func BenchmarkUnpackTwoPassBaseline(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func TestUnpackSkipsDevices(t *testing.T) {
+	layer := func(name string) v1.Layer {
+		return gzipTarLayer(t, new(atomic.Int64),
+			tarEntry{name: "dev/console", kind: tar.TypeChar},
+			tarEntry{name: "dev/loop0", kind: tar.TypeBlock},
+			tarEntry{name: name, data: name})
+	}
+	// The first layer is written directly, later ones are staged.
+	image, err := mutate.AppendLayers(empty.Image, layer("first"), layer("second"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := Unpack(t.Context(), root, image); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"first", "second"} {
+		if data, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(data) != name {
+			t.Errorf("%s = %q, %v", name, data, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "dev/console")); !os.IsNotExist(err) {
+		t.Errorf("device was not skipped: %v", err)
+	}
+}
+
+func TestCopyUnpacksArchives(t *testing.T) {
+	bzip2, err := base64.StdEncoding.DecodeString("QlpoOTFBWSZTWXDsF8MAACxbgMmAQABFgAAEayWeAAgYIABUUaAABpo0EkKNNB6gAE0Pkd2CC/prjLCtEDA2LidhEuiYKuREgifhAx5rpEfjUdkp+LuSKcKEg4dgvhg=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unusual bytes.Buffer
+	archive := tar.NewWriter(&unusual)
+	for _, header := range []tar.Header{
+		{Name: "/absolute", Typeflag: tar.TypeReg, Mode: 0o644, PAXRecords: map[string]string{"SCHILY.xattr.security.selinux": "system_u:object_r:etc_t:s0"}},
+		{Name: "/hardlink", Typeflag: tar.TypeLink, Linkname: "/absolute"},
+		{Name: "../above", Typeflag: tar.TypeReg, Mode: 0o644},
+		{Name: "pipe", Typeflag: tar.TypeFifo, Mode: 0o644},
+	} {
+		if err := archive.WriteHeader(&header); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	source, dest := t.TempDir(), t.TempDir()
+	for name, data := range map[string][]byte{
+		"archive": bzip2, "unusual": unusual.Bytes(), "packed": []byte("\xfd7zXZ\x00"),
+		"text": []byte("BZh is only a prefix"), "gzip": []byte("\x1f\x8b is only a prefix"), "empty": nil,
+	} {
+		if err := os.WriteFile(filepath.Join(source, name), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	opts := CopyOptions{UID: os.Getuid(), GID: os.Getgid(), Unpack: true, Chown: true}
+	if err := Copy(t.Context(), source, dest, Sources{Paths: []string{"archive", "unusual", "text", "gzip", "empty"}}, "/new/", opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"file": "content", "absolute": "", "hardlink": "", "above": "",
+		"text": "BZh is only a prefix", "gzip": "\x1f\x8b is only a prefix", "empty": "",
+	} {
+		if data, err := os.ReadFile(filepath.Join(dest, "new", name)); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v, want %q", name, data, err, want)
+		}
+	}
+	// A changed archive must not end up in the cache under the planned digest.
+	if err := unpackChecked(t, source, dest, opts, &inputStamp{digest: "planned"}); err == nil || !strings.Contains(err.Error(), "changed") {
+		t.Errorf("changed archive: %v", err)
+	}
+	// Copying the archive as it is would silently lose its files.
+	if err := Copy(t.Context(), source, dest, Sources{Paths: []string{"packed"}}, "/", opts, nil); err == nil || !strings.Contains(err.Error(), "xz") {
+		t.Errorf("xz archive: %v", err)
+	}
+}
+
+func unpackChecked(t *testing.T, source, dest string, opts CopyOptions, check *inputStamp) error {
+	t.Helper()
+	from, err := Open(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer from.Close()
+	to, err := Open(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer to.Close()
+	_, err = unpackArchive(t.Context(), from, to, entry{name: "archive", check: check}, "/changed", opts)
+	return err
 }
