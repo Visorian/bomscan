@@ -93,7 +93,10 @@ function clean(path: string) {
   return path.startsWith('./') ? path.slice(2) : path
 }
 
-function declared(value: unknown): string[] {
+const CONDITIONS = ['.', 'source', 'import', 'default', 'require']
+const NODE_CONDITIONS = ['.', 'source', 'node', 'import', 'default', 'require']
+
+function declared(value: unknown, conditions: readonly string[]): string[] {
   if (typeof value === 'string') {
     return [value]
   }
@@ -101,19 +104,32 @@ function declared(value: unknown): string[] {
     return []
   }
   if (Array.isArray(value)) {
-    return value.flatMap((item) => declared(item))
+    return value.flatMap((item) => declared(item, conditions))
   }
   const options = fields(value)
-  return ['.', 'source', 'import', 'default', 'require'].flatMap((key) =>
-    declared(options.get(key)),
-  )
+  return conditions.flatMap((key) => declared(options.get(key), conditions))
+}
+
+// A committed CommonJS entry can load generated files that are missing from Git.
+const DIST_IMPORT =
+  /^\s*(?:module\.exports|(?:const|let|var)\s[^=\n]+)\s*=\s*require\(\s*['"](?<path>\.{1,2}\/(?:\.\.\/)*dist\/[^'"]+)['"]\s*\)/gmu
+
+function missingOutput(files: Files, file: string) {
+  const text = new TextDecoder().decode(files.get(file))
+  return [...text.matchAll(DIST_IMPORT)].some(({ groups }) => {
+    const { pathname } = new URL(groups?.['path'] ?? '', `file:///${encodeURI(file)}`)
+    return !files.has(decodeURI(pathname.slice(1)))
+  })
 }
 
 const DIST_ENTRY = /^dist\/(.+)\.[cm]?js$/u
 
 function guess(files: Files, dir: string, manifest: Manifest, conventional = true) {
+  // The root entry is bundled for Node. Workspace targets also resolve imports from
+  // an explicit entry, so their selection stays independent of both root rules.
+  const root = dir === ''
   const hints = ['source', 'exports', 'module', 'main', 'browser', 'bin']
-    .flatMap((field) => declared(manifest.get(field)))
+    .flatMap((field) => declared(manifest.get(field), root ? NODE_CONDITIONS : CONDITIONS))
     .map((path) => clean(path))
   // A published dist/plugin.mjs may only exist as src/plugin.ts in Git.
   // Prefer a real exported file, then the matching source before generic names.
@@ -124,7 +140,7 @@ function guess(files: Files, dir: string, manifest: Manifest, conventional = tru
   const defaults = conventional ? defaultEntries : []
   return [...hints, ...sources, ...defaults]
     .map((file) => dir + file)
-    .find((file) => sourceFile(file) && files.has(file))
+    .find((file) => sourceFile(file) && files.has(file) && !(root && missingOutput(files, file)))
 }
 
 function manifestAt(path: string, manifests: ReadonlyMap<string, Manifest>) {
