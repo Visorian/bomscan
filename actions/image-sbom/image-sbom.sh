@@ -10,13 +10,14 @@
 # (optional), and the runner's RUNNER_TEMP, RUNNER_OS, RUNNER_ARCH, RUNNER_TOOL_CACHE (optional)
 # and GITHUB_OUTPUT. Registry credentials come from the Docker config of the caller's registry login.
 #
-# The output is {"schema": "bomscan.sboms/v1", "scannedAt", "build": {"sha", "runId", "runUrl"},
-# "images": [{"service", "reference", "digest", "source", "sbom"}]}, where source is
-# "attestation", "engine" or "syft" and sbom embeds the image's CycloneDX document.
+# The output is a bomscan.sboms/v1 bundle as schemas/bomscan.sboms-v1.schema.json describes it, with
+# "attestation", "engine" or "syft" as an image's source.
 
 set -euo pipefail
 shopt -s inherit_errexit
 
+# The release this checkout of the action is based on.
+action_version="$(<"$(dirname "${BASH_SOURCE[0]}")/../../version.txt")"
 syft_version=1.57.2
 cosign_version=3.1.6
 declare -A goarch=([X64]=amd64 [ARM64]=arm64)
@@ -239,10 +240,12 @@ unset ENGINE_TOKEN
 # Arguments: <reference> <output> <attestations-file> <verify-log>
 attested_sbom() {
   local ref="$1" out="$2" attestations="$3" verify_log="$4"
-  local key options=(--type cyclonedx)
+  # cosign also reads its flags from COSIGN_* variables, which must not weaken the recorded checks.
+  local key ignore_tlog=false options=(--type cyclonedx --check-claims=true --private-infrastructure=false)
   if [[ "${INSECURE_IGNORE_TLOG}" == true ]]; then
-    options+=(--insecure-ignore-tlog=true)
+    ignore_tlog=true
   fi
+  options+=("--insecure-ignore-tlog=${ignore_tlog}")
   for key in "${work}"/keys/*.pem; do
     cosign verify-attestation --key "${key}" "${options[@]}" "${ref}" \
       >"${attestations}" 2>"${verify_log}" || continue
@@ -257,9 +260,10 @@ attested_sbom() {
 # Writes the CycloneDX SBOM bomscan-engine generates for an image, falling back to pinned Syft
 # when the image contains ecosystems unsupported by the native cataloger. Single-manifest Linux
 # images built for another architecture are retried once with the image's reported platform.
-# Arguments: <slot> <reference> <output> <source-file> <note-file>
+# The engine rejects an image whose config names another platform, so its receipt has the image's.
+# Arguments: <slot> <reference> <output> <source-file> <note-file> <receipt-file>
 generated_sbom() {
-  local slot="$1" ref="$2" out="$3" source_file="$4" note_file="$5"
+  local slot="$1" ref="$2" out="$3" source_file="$4" note_file="$5" receipt_file="$6"
   local platform="linux/${arch}"
   local out_dir="${work}/jobs/${slot}.engine"
   local engine_err="${work}/jobs/${slot}.engine.err"
@@ -277,6 +281,7 @@ generated_sbom() {
     --output "${out_dir}" \
     --image "${ref}" >/dev/null 2>"${engine_err}"; then
     cp "${out_dir}/sbom.cdx.json" "${out}"
+    cp "${out_dir}/receipt.json" "${receipt_file}"
     printf '%s\n' engine >"${source_file}"
     rm -rf "${out_dir}" "${engine_err}"
     return 0
@@ -297,6 +302,7 @@ generated_sbom() {
         --output "${out_dir}-arch" \
         --image "${ref}" >/dev/null 2>"${engine_err}"; then
         cp "${out_dir}-arch/sbom.cdx.json" "${out}"
+        cp "${out_dir}-arch/receipt.json" "${receipt_file}"
         printf '%s\n' engine >"${source_file}"
         rm -rf "${out_dir}" "${out_dir}-arch" "${engine_err}"
         return 0
@@ -323,6 +329,7 @@ generated_sbom() {
       --output "${out_dir}-syft" \
       --image "${ref}" >/dev/null 2>"${fallback_err}"; then
       cp "${out_dir}-syft/sbom.cdx.json" "${out}"
+      cp "${out_dir}-syft/receipt.json" "${receipt_file}"
       printf '%s\n' syft >"${source_file}"
       printf '%s\n' "${reason}" >"${note_file}"
       rm -rf "${out_dir}" "${out_dir}-arch" "${out_dir}-syft" "${engine_err}" "${fallback_err}"
@@ -345,17 +352,24 @@ process_image() {
   local cdx="${work}/jobs/${slot}.cdx.json"
   local source_file="${work}/jobs/${slot}.source"
   local note_file="${work}/jobs/${slot}.note"
+  local receipt_file="${work}/jobs/${slot}.receipt.json"
   local attestations="${work}/jobs/${slot}.attestations.json"
   local verify_log="${work}/jobs/${slot}.verify.log"
   local summary_log="${work}/jobs/${slot}.out.log"
   local err_log="${work}/jobs/${slot}.err.log"
-  local source note=""
+  local source note="" signature=not-checked tlog=not-checked platform=null
   {
     if [[ "${sbom}" == attested ]]; then
       attested_sbom "${reference}" "${raw}" "${attestations}" "${verify_log}"
       source=attestation
+      # cosign fails for an attestation missing from the transparency log unless told to ignore it.
+      signature=verified
+      if [[ "${INSECURE_IGNORE_TLOG}" != true ]]; then
+        tlog=verified
+      fi
     else
-      generated_sbom "${slot}" "${reference}" "${raw}" "${source_file}" "${note_file}"
+      generated_sbom "${slot}" "${reference}" "${raw}" "${source_file}" "${note_file}" "${receipt_file}"
+      platform="$(jq -c '.platform | {os, architecture} + if .variant then {variant} else {} end' "${receipt_file}")"
       source="$(cat "${source_file}")"
       note="$(cat "${note_file}")"
     fi
@@ -368,8 +382,11 @@ process_image() {
       || fail "${reference}: the SBOM is not a CycloneDX document"
     # Zero-padded names keep the images in the order the caller listed them.
     jq -n --arg service "${service}" --arg reference "${reference}" --arg digest "${digest}" \
-      --arg source "${source}" --slurpfile sbom "${cdx}" \
-      '{service: $service, reference: $reference, digest: $digest, source: $source, sbom: $sbom[0]}' \
+      --arg source "${source}" --argjson generator "${generator}" --argjson platform "${platform}" \
+      --arg signature "${signature}" --arg tlog "${tlog}" --slurpfile sbom "${cdx}" \
+      '{service: $service, reference: $reference, digest: $digest, source: $source, generator: $generator}
+        + if $platform then {platform: $platform} else {} end
+        + {verification: {signature: $signature, transparencyLog: $tlog}, sbom: $sbom[0]}' \
       >"${work}/images/${slot}.json"
     if [[ -n "${note}" ]]; then
       echo "${service}: $(jq '[(.components // [])[] | recurse((.components // [])[])] | length' \
@@ -378,10 +395,11 @@ process_image() {
       echo "${service}: $(jq '[(.components // [])[] | recurse((.components // [])[])] | length' \
         "${cdx}") components from ${source}, ${reference}" >"${summary_log}"
     fi
-    rm -f "${raw}" "${cdx}" "${source_file}" "${note_file}" "${attestations}" "${verify_log}"
+    rm -f "${raw}" "${cdx}" "${source_file}" "${note_file}" "${receipt_file}" "${attestations}" "${verify_log}"
   } 2>"${err_log}"
 }
 
+generator="$(jq -nc --arg version "${action_version}" '{name: "bomscan-image-sbom", version: $version}')"
 jq -r '.[] | "\(.service) \(.reference) \(.digest) \(.sbom)"' "${work}/images.json" >"${work}/jobs.tsv"
 
 running=0
@@ -426,8 +444,8 @@ for log in "${work}"/jobs/*.out.log; do
 done
 
 jq -cs --arg scannedAt "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sha "${BUILD_SHA}" \
-  --argjson runId "${RUN_ID}" --arg runUrl "${RUN_URL}" \
-  '{schema: "bomscan.sboms/v1", scannedAt: $scannedAt,
+  --argjson runId "${RUN_ID}" --arg runUrl "${RUN_URL}" --argjson generator "${generator}" \
+  '{schema: "bomscan.sboms/v1", generator: $generator, scannedAt: $scannedAt,
     build: {sha: $sha, runId: $runId, runUrl: $runUrl}, images: .}' \
   "${work}"/images/*.json >"${output}"
 echo "path=${output}" >>"${GITHUB_OUTPUT}"

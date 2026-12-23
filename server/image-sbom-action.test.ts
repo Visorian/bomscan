@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { array, fields, parse, string } from '../shared/json.ts'
 import { parseArtifact, SBOMS } from './image-artifacts.ts'
@@ -92,6 +92,7 @@ interface ActionHarness {
     options?: {
       readonly concurrency?: number | string
       readonly engineToken?: string
+      readonly ignoreTlog?: boolean
       readonly normalize?: string
       readonly publicKeys?: string
       readonly syftFallback?: string
@@ -160,6 +161,7 @@ function buildFakeEngineScript(argsLog: string): string {
     '  sleep 0.3',
     'fi',
     'mkdir -p "$out_dir"',
+    String.raw`printf '{"schemaVersion":"bomscan.receipt/v1","platform":{"architecture":"%s","os":"linux"}}\n' "${sh('platform#linux/')}" > "$out_dir/receipt.json"`,
     `out="${sh('out_dir')}/sbom.cdx.json"`,
     `pkg_name="${sh('ref%%@*')}"`,
     `pkg_name="${sh('pkg_name##*/')}"`,
@@ -215,14 +217,21 @@ function buildFakeCosignScript(): string {
     'fi',
     'key_file=""',
     'ref=""',
+    // Like cosign, take a flag's default from the environment.
+    `ignore_tlog="${sh('COSIGN_INSECURE_IGNORE_TLOG:-false')}"`,
     'while (( $# > 0 )); do',
     '  case "$1" in',
     '    --key) key_file="$2"; shift 2 ;;',
     '    --type) shift 2 ;;',
-    '    verify-attestation|--insecure-ignore-tlog=*) shift ;;',
+    `    --insecure-ignore-tlog=*) ignore_tlog="${sh('1#*=')}"; shift ;;`,
+    '    verify-attestation|--check-claims=true|--private-infrastructure=false) shift ;;',
     '    *) ref="$1"; shift ;;',
     '  esac',
     'done',
+    'if [[ "$ref" == *"no-tlog"* && "$ignore_tlog" != true ]]; then',
+    '  echo "not enough verified log entries from transparency log" >&2',
+    '  exit 1',
+    'fi',
     'key_body="$(cat "$key_file")"',
     'if [[ "$ref" == *"att-one"* ]]; then',
     '  sleep 0.2',
@@ -365,8 +374,10 @@ async function createActionHarness(): Promise<ActionHarness> {
   }
   const baseUrl = `http://127.0.0.1:${String(address.port)}`
 
-  const harnessDir = join(dir, 'action')
-  await mkdir(harnessDir)
+  // GitHub downloads an action with the whole repository around it.
+  const harnessDir = join(dir, 'repository/actions/image-sbom')
+  await mkdir(harnessDir, { recursive: true })
+  await writeFile(join(dir, 'repository/version.txt'), '1.2.3\n', 'utf8')
   await copyFile(join(actionDir, 'osv-sbom.jq'), join(harnessDir, 'osv-sbom.jq'))
   await writeFile(join(harnessDir, 'engine.sha256'), `${engineDigest}  ${ENGINE_ARCHIVE}\n`, 'utf8')
   const original = await readFile(join(actionDir, 'image-sbom.sh'), 'utf8')
@@ -403,7 +414,7 @@ async function createActionHarness(): Promise<ActionHarness> {
         ...(options?.engineToken === undefined ? {} : { ENGINE_TOKEN: options.engineToken }),
         GITHUB_OUTPUT: githubOutputFile,
         IMAGES: JSON.stringify(images),
-        INSECURE_IGNORE_TLOG: 'false',
+        INSECURE_IGNORE_TLOG: String(options?.ignoreTlog ?? false),
         ...(options?.normalize === undefined ? {} : { NORMALIZE: options.normalize }),
         PUBLIC_KEYS: options?.publicKeys ?? PUBLIC_KEYS,
         RUN_ID: '42',
@@ -428,6 +439,21 @@ async function createActionHarness(): Promise<ActionHarness> {
     toolCache,
   }
 }
+
+/** The generator, platform and verification of each image. */
+function metadata(manifest: unknown): unknown[] {
+  return array(fields(manifest).get('images')).map((entry) => {
+    const image = fields(entry)
+    return {
+      generator: image.get('generator'),
+      platform: image.get('platform'),
+      verification: image.get('verification'),
+    }
+  })
+}
+
+const generator = { name: 'bomscan-image-sbom', version: '1.2.3' }
+const unchecked = { signature: 'not-checked', transparencyLog: 'not-checked' }
 
 describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
   it('uses bomscan-engine natively without downloading syft, preserves order, isolates attestations, and repairs verified tool cache', async () => {
@@ -481,6 +507,18 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
       return string(firstComp.get('name'))
     })
     expect(compNames).toStrictEqual(['slow-gen', 'attested-pkg-one', 'attested-pkg-two'])
+    expect(manifest.get('generator')).toStrictEqual(generator)
+    // cosign names no platform for an attested image, and the runner's is no evidence.
+    const attested = {
+      generator,
+      platform: undefined,
+      verification: { signature: 'verified', transparencyLog: 'verified' },
+    }
+    expect(metadata(Object.fromEntries(manifest))).toStrictEqual([
+      { generator, platform: { architecture: 'amd64', os: 'linux' }, verification: unchecked },
+      attested,
+      attested,
+    ])
     expect(first.githubOutput).toContain(`path=${first.outputPath}`)
     await expect(readFile(join(first.workDir, 'images.json'))).rejects.toThrow('ENOENT')
 
@@ -513,6 +551,27 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
     expect(fourth.code).toBe(0)
     expect(harness.engineDownloads()).toBe(2)
     expect(harness.cosignDownloads()).toBe(2)
+  })
+
+  it('records an attestation outside the transparency log only when told to ignore the log', async () => {
+    const harness = await createActionHarness()
+    const images = [{ reference: `registry.example/att-one-no-tlog@${DIGEST_A}`, service: 'app' }]
+    vi.stubEnv('COSIGN_INSECURE_IGNORE_TLOG', 'true')
+    const refused = await harness.runAction(images)
+    vi.unstubAllEnvs()
+    expect(refused.code).not.toBe(0)
+    expect(refused.stderr).toContain('transparency log')
+    await expect(readFile(refused.outputPath)).rejects.toThrow('ENOENT')
+
+    const ignored = await harness.runAction(images, { ignoreTlog: true })
+    expect(ignored.code).toBe(0)
+    expect(metadata(parse(await readFile(ignored.outputPath, 'utf8')))).toStrictEqual([
+      {
+        generator,
+        platform: undefined,
+        verification: { signature: 'verified', transparencyLog: 'not-checked' },
+      },
+    ])
   })
 
   it('rejects unsupported images without downloading Syft or publishing a partial bundle when fallback is off', async () => {
@@ -582,6 +641,12 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
       return string(firstComp.get('name'))
     })
     expect(compNames).toStrictEqual(['syft-unsupported-a', 'slow-gen', 'syft-unsupported-b'])
+    const scanned = {
+      generator,
+      platform: { architecture: 'amd64', os: 'linux' },
+      verification: unchecked,
+    }
+    expect(metadata(Object.fromEntries(manifest))).toStrictEqual([scanned, scanned, scanned])
     expect(first.stdout).toContain('image contains ecosystems unsupported by native cataloger')
 
     // Subsequent fallback run reuses cached syft without another download.
@@ -611,6 +676,7 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
     const manifest = fields(parse(await readFile(ok.outputPath, 'utf8')))
     const [entry] = array(manifest.get('images')).map((item) => fields(item))
     expect(string(entry?.get('source'))).toBe('engine')
+    expect(entry?.get('platform')).toStrictEqual({ architecture: 'arm64', os: 'linux' })
   })
 
   it('fails without publishing a partial manifest and isolates concurrent stderr logs when parallel images fail', async () => {
