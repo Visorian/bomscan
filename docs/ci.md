@@ -12,7 +12,7 @@ to retain or pass to a scanner.
 
 Use a Linux amd64 worker for native source builds. The engine can run without
 Syft. The full comparison suite below installs it to test both catalogers.
-Install the Bun version `packageManager` in `package.json` names, Node 24.23.0 or
+Install the Bun version `packageManager` in `package.json` names, Node 24.24.0 or
 newer, Go 1.27.4 or newer, and Git. `bun run tools:install` downloads the pinned
 Syft source commit, checks the recorded patch SHA-256, builds with the host's
 native Go (`GOTOOLCHAIN=local`), and verifies the resulting `syft version -o json`
