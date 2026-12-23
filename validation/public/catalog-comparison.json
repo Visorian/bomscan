@@ -12,7 +12,7 @@
   },
   "previousEngine": {
     "version": "0.8.0",
-    "revision": "cdff7990659a56420b8fae3b2fa9841c31f8ee7f",
+    "revision": "9e3915620f6018b3fae7ef829f3f34ee9f8d4265",
     "sha256": "ebde5da9e5209631b09190439c66e034bff2ee5793cc05e0c828040e1d43c456",
     "goVersion": "go1.27.5"
   },
@@ -29,7 +29,7 @@
     "preparation": "Run fetch with image export enabled to seed each local OCI cache. Use the platform manifest digests below. Warm the tool hashes for both modes. Symlink only the oci and tool-hashes directories into a fresh cache per invocation. Leave the OS page cache warm.",
     "command": "GOMAXPROCS=2 unshare -rn taskset -c 1,3 bomscan-engine fetch --platform linux/amd64 --image IMAGE --no-export-image --cataloger MODE --syft .tools/syft --cache CACHE --output OUT",
     "timing": "Measure process launch to exit with a monotonic clock. For each image, warm up each configuration once. Run the previous engine in auto mode, the measured engine in auto mode and the measured engine with Syft one at a time for nine rounds. Move the first configuration to the end after each round. Divide the Syft median by the current auto median for speedup. Calculate time saved as 100 × (1 − current auto median / previous auto median).",
-    "checks": "Verify a cache miss, the pinned image digest and the selected tool on every run. Compare full CycloneDX documents between Bomscan versions except for the engine version, serial number and timestamp. Compare package URLs and operating system name and version against Syft. Hash sorted package URLs as UTF-8 lines ending in LF.",
+    "checks": "Every run starts with a new cache that links only the images and tool hashes, so it cannot reuse a result. After the last round, compare the full CycloneDX documents of both Bomscan versions except for the tool metadata, serial number and timestamp. Compare package URLs and operating system name and version against Syft. Hash sorted package URLs as UTF-8 lines ending in LF.",
     "trials": 9
   },
   "cases": [

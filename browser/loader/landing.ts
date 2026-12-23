@@ -143,7 +143,7 @@ function browserChart(item: (typeof browser.cases)[number]): Chart {
     details: [
       `${item.tag} · ${timeRange(item.samplesSeconds)}`,
       item.coverage,
-      `${Math.round(item.downloadedBytes / 1e6)} MB downloaded`,
+      `${Math.round(item.downloadedBytes / 1e6)} MB downloaded in total`,
     ],
   }
 }
