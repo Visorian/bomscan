@@ -347,12 +347,22 @@ test('rejects unusable links behind a selected entry', async () => {
   await assert.rejects(readLinks({ 'main.ts': 'b', b: 'main.ts' }, 'main.ts'), circular)
   await assert.rejects(readLinks({ 'cmd/app/extra.go': 'missing.go' }, 'cmd/app/'), invalidLink)
   await assert.rejects(readLinks({ 'extra.go': 'missing.go' }, '.'), invalidLink)
+  await assert.rejects(readLinks({ 'extra.go': 'missing.go' }, './'), invalidLink)
 })
 
 test('rejects unusable links to files that decide what to scan', async () => {
   await assert.rejects(readLinks({ 'go.mod': 'cmd' }, 'cmd/app'), invalidLink)
+  await assert.rejects(readLinks({ 'go.sum': 'missing' }), invalidLink)
   await assert.rejects(readLinks({ Dockerfile: '../Dockerfile' }), outside)
   await assert.rejects(readLinks({ 'Cargo.lock': 'missing' }, 'Cargo.lock'), invalidLink)
+})
+
+test('rejects unusable links to the vendored module list only in Go projects', async () => {
+  const sources = { 'go.mod': 'module app', 'main.go': source, 'lib/modules.txt': '# a v1.0.0' }
+  await assert.rejects(readLinks({ 'vendor/modules.txt': 'missing' }, '', sources), invalidLink)
+  await assert.rejects(readLinks({ vendor: 'lib' }, '', sources), invalidLink)
+  const project = await readLinks({ vendor: 'lib' }, '', { 'index.js': '', 'lib/a.js': '' })
+  assert.equal(project.files.has('vendor'), false)
 })
 
 test('rejects unusable links in an image recipe checkout', async () => {

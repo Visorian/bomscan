@@ -171,6 +171,7 @@ const REQUIRED = new Set([
   'Dockerfile.dockerignore',
   'bun.lock',
   'go.mod',
+  'go.sum',
   'package-lock.json',
   'package.json',
   'pnpm-lock.yaml',
@@ -180,11 +181,19 @@ const REQUIRED = new Set([
 const GO_SOURCE = /(?<!_test)\.go$/u
 
 /** Dependency scans and image recipes need every link they read. */
-function requiredLinks(request: Checkout, input: DependencyInput | undefined) {
+function requiredLinks(request: Checkout, input: DependencyInput | undefined, go: boolean) {
   if (input || !('entry' in request)) {
     return () => true
   }
-  const selected = request.entry.split(',').map((part) => part.trim().replaceAll(SLASH, ''))
+  const selected = request.entry
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => part.replaceAll(SLASH, '') || '.')
+  if (go) {
+    // Without this file Go fetches modules instead of reading the vendored tree.
+    selected.push('vendor/modules.txt')
+  }
   return (path: string) => {
     const directory = path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || '.'
     return (
@@ -275,8 +284,9 @@ export async function checkout(
     request,
   )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
+  const go = list.some((item) => item.path === 'go.mod')
   if (!input && !probe) {
-    started?.(list.some((item) => item.path === 'go.mod'))
+    started?.(go)
   }
   let checkingWorkspace = probe
   const files = new Map<string, Uint8Array>()
@@ -331,7 +341,7 @@ export async function checkout(
     log(`Reading the full project (${String(list.length)} files)`, 7)
     await fetchBatch()
   }
-  resolveLinks(files, links, executables, requiredLinks(request, input), log)
+  resolveLinks(files, links, executables, requiredLinks(request, input, go), log)
   if (input && links.size > 0) {
     let size = 0
     for (const [path, bytes] of files) {
