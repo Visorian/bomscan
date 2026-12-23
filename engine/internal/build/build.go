@@ -62,6 +62,9 @@ const (
 	// copyChownMarker is in the key of a COPY --chown that names a user without
 	// a group. Bump it when COPY resolves that user's primary group differently.
 	copyChownMarker = "copy-chown-v2"
+	// copyMarker is in the key of every COPY and ADD. Bump it when they write other
+	// files, owners or modes for the same inputs.
+	copyMarker = "copy-v2"
 	// runMarker is in the key of every RUN. Bump it when the way a RUN executes
 	// (mounts, environment, namespaces) changes what it leaves behind.
 	runMarker = "run-v2"
@@ -1159,6 +1162,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		return s, false, nil
 	case *instructions.CopyCommand:
+		keyData += "\n" + copyMarker
 		mode, err := recipe.CopyMode(c.Chmod)
 		if err != nil {
 			return s, false, err

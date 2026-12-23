@@ -526,3 +526,49 @@ func TestCopyModePreservesLinksAndExistingDirectories(t *testing.T) {
 		t.Fatalf("copied symlink = %q, %v", target, err)
 	}
 }
+
+// COPY scripts/ /tmp/ must not take away the permissions other steps need there.
+func TestCopyKeepsTheSourceDirectoryModeOut(t *testing.T) {
+	source := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(source, "scripts", "private"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	copies := map[string]func(lower, upper, destination string) error{
+		"mounted": func(lower, _, destination string) error {
+			return Copy(t.Context(), source, lower, []string{"scripts"}, destination, CopyOptions{UID: -1, GID: -1}, nil)
+		},
+		"layers": func(lower, upper, destination string) error {
+			return CopyFromLayers(t.Context(), []string{source}, []string{lower}, upper, []string{"scripts"}, destination, -1, -1, false)
+		},
+	}
+	for name, copyTo := range copies {
+		t.Run(name, func(t *testing.T) {
+			lower, upper := t.TempDir(), t.TempDir()
+			existing := filepath.Join(lower, "tmp")
+			if err := os.Mkdir(existing, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(existing, 0o777|os.ModeSticky); err != nil {
+				t.Fatal(err)
+			}
+			for destination, want := range map[string]os.FileMode{"/tmp/": 0o777 | os.ModeSticky, "/new": 0o755} {
+				if err := copyTo(lower, upper, destination); err != nil {
+					t.Fatal(err)
+				}
+				root := lower
+				if name == "layers" {
+					root = upper
+				}
+				for directory, want := range map[string]os.FileMode{destination: want, filepath.Join(destination, "private"): 0o700} {
+					info, err := os.Stat(filepath.Join(root, directory))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := info.Mode() &^ os.ModeDir; got != want {
+						t.Errorf("%s has mode %v, want %v", directory, got, want)
+					}
+				}
+			}
+		})
+	}
+}

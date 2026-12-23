@@ -116,7 +116,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 	// tree. Apply ownership and modes only to new parents, after copying so
 	// even a restrictive --chmod leaves them traversable during the copy.
 	var parents []string
-	if opts.Mode != nil || opts.Link {
+	if opts.Mode != nil || opts.Link || opts.UID >= 0 {
 		destination = resolved
 		parent := path.Dir(resolved)
 		if directory || selected[0].info.IsDir() {
@@ -215,13 +215,13 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					dstRC.invalidatePrefix(target)
 					dstRC.invalidatePrefix(name)
 				}
-				if err := dest.Root.MkdirAll(name, 0o755); err != nil {
+				if err := dest.MkdirAllExact(name, 0o755); err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
 				// Children can reuse the directory we just created or verified.
 				dstRC.remember(cleanTarget, name)
-				if (opts.Mode != nil || opts.Link) && e.name == sel.root {
-					continue
+				if e.name == sel.root {
+					continue // Only what is in the source directory keeps its metadata.
 				}
 				directories = append(directories, struct {
 					name string
@@ -487,6 +487,9 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				return ErrFallbackCopy
 			}
 			if !found {
+				if !ignoreOwnership && uid >= 0 {
+					return ErrFallbackCopy // New parents take the requested owner.
+				}
 				break
 			}
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -662,6 +665,11 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				if err := ensureDir(target); err != nil {
 					return err
 				}
+				if relUnderSrc == "" {
+					// Only what is in the source directory keeps its metadata. An
+					// existing destination gets its own mode back below.
+					return os.Chmod(filepath.Join(upperDir, target), 0o755)
+				}
 				o, g := ownership(info)
 				if !ignoreOwnership {
 					if uid >= 0 {
@@ -671,9 +679,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 						g = gid
 					}
 				}
-				if target != "." {
-					dirs = append(dirs, mkdirOp{dstRel: target, info: info, uid: o, gid: g})
-				}
+				dirs = append(dirs, mkdirOp{dstRel: target, info: info, uid: o, gid: g})
 			case info.Mode()&os.ModeSymlink != 0:
 				linkTarget, err := os.Readlink(fullPath)
 				if err != nil {
