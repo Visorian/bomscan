@@ -231,6 +231,14 @@ func (b *BatchCache) contextFor(dir string, matcher *patternmatcher.PatternMatch
 	return inputs, false, nil
 }
 
+// baseRefKey is the canonical form of reference, or reference itself without one.
+func baseRefKey(reference string) string {
+	if canonical, ok := canonicalBaseRef(reference); ok {
+		return canonical
+	}
+	return reference
+}
+
 func canonicalBaseRef(reference string) (string, bool) {
 	if reference == "scratch" {
 		return "scratch", true

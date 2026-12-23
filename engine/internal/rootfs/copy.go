@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"syscall"
 
 	"github.com/moby/patternmatcher"
@@ -46,11 +47,12 @@ type selection struct {
 }
 
 type CopyOptions struct {
-	UID, GID int          // Negative values preserve source ownership.
-	Mode     *fs.FileMode // nil preserves source permissions, including executable bits.
-	Link     bool         // Copy to a fresh layer, independent of the lower filesystem.
-	Unpack   bool         // Extract sources that are tar archives into the destination.
-	Chown    bool         // UID and GID were requested, so unpacked files take them too.
+	UID, GID int           // Negative values preserve source ownership.
+	Mode     *fs.FileMode  // nil preserves source permissions, including executable bits.
+	Link     bool          // Copy to a fresh layer, independent of the lower filesystem.
+	Unpack   bool          // Extract sources that are tar archives into the destination.
+	Chown    bool          // UID and GID were requested, so unpacked files take them too.
+	Remapped *atomic.Int64 // If set, unpacked files of other owners go to root and are counted.
 }
 
 // Sources names the files that COPY and ADD read.

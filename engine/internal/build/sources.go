@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
@@ -89,7 +90,8 @@ func newCopySources(command instructions.Command) (*copySources, error) {
 
 // copyFiles prepares a COPY or ADD. It returns the inputs for the snapshot key and
 // how to write the files to a mounted root or, with direct, to an unmounted layer.
-func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Command, trailingCopy, allowHardlinkCopy bool) (key string, mutate, direct func(string) error, err error) {
+// In single mode, writing counts the archive entries it gives to root in remapped.
+func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Command, trailingCopy, allowHardlinkCopy bool, remapped *atomic.Int64) (key string, mutate, direct func(string) error, err error) {
 	c, err := newCopySources(command)
 	if err != nil {
 		return "", nil, nil, err
@@ -120,7 +122,8 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 		}
 		key += "\n" + planned.Digest
 	}
-	ignoreOwnership := !e.options.Strict && trailingCopy
+	// Single mode rejects other owners, so a trailing COPY has to resolve them too.
+	ignoreOwnership := !e.options.Strict && trailingCopy && e.options.IDMap != kernel.MapSingle
 	if c.Chown != "" {
 		if err := recipe.ValidateCopyOwner(c.Chown, c.Link); err != nil {
 			return "", nil, nil, err
@@ -148,6 +151,9 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 				if !strings.Contains(c.Chown, ":") && strings.Trim(c.Chown, "0123456789") == "" {
 					linkUID, err = strconv.Atoi(c.Chown)
 					linkGID = linkUID
+					if err := errors.Join(err, e.checkMapped(c.Chown, linkUID, linkGID)); err != nil {
+						return err
+					}
 				} else {
 					// Symbolic --chown when ownership matters falls back to mounted Copy.
 					return rootfs.ErrFallbackCopy
@@ -161,14 +167,18 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 			if !strings.Contains(c.Chown, ":") && strings.Trim(c.Chown, "0123456789") == "" {
 				uid, err = strconv.Atoi(c.Chown)
 				gid = uid
+				err = errors.Join(err, e.checkMapped(c.Chown, uid, gid))
 			} else {
-				uid, gid, err = kernel.UserIDs(root, c.Chown)
+				uid, gid, err = e.userIDs(root, c.Chown)
 			}
 			if err != nil {
-				return fmt.Errorf("resolve COPY --chown %q: %w", c.Chown, err)
+				return fmt.Errorf("resolve %s --chown %q: %w", command.Name(), c.Chown, err)
 			}
 		}
 		opts := rootfs.CopyOptions{UID: uid, GID: gid, Mode: mode, Link: linked, Unpack: c.unpackLocal, Chown: c.Chown != ""}
+		if e.options.IDMap == kernel.MapSingle {
+			opts.Remapped = remapped
+		}
 		if planned != nil {
 			if err := planned.Copy(ctx, root, dest, opts); err != nil {
 				return err

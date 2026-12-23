@@ -17,6 +17,7 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/build"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sync/errgroup"
 )
@@ -66,6 +67,7 @@ type batchEvent struct {
 	ID       string   `json:"id"`
 	Receipt  *receipt `json:"receipt,omitempty"`
 	Error    string   `json:"error,omitempty"`
+	Code     string   `json:"code,omitempty"`
 	TimedOut bool     `json:"timedOut,omitempty"`
 }
 
@@ -86,6 +88,7 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	var manifestPath, cache, defaultPlatform, syft, catalogerMode string
 	var defaultDepCacheScope, defaultDepCacheUpstream string
 	var defaultVerify, strict, noShims bool
+	var isolated isolation
 	defaultStageConcurrency := build.DefaultStageConcurrency
 	targetConcurrency := defaultBatchTargetConcurrency
 	baseCache, err := os.UserCacheDir()
@@ -102,6 +105,7 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	flags.BoolVar(&defaultVerify, "verify", false, "recompute evidence and filesystem fingerprint before catalog lookup for every target")
 	flags.BoolVar(&strict, "strict", false, "disable SBOM-mode slicing, shims, and no-op sync optimization")
 	flags.BoolVar(&noShims, "no-shims", false, "disable SBOM-mode compiler shims")
+	isolated.register(flags)
 	flags.StringVar(&defaultDepCacheScope, "dep-cache-goproxy-scope", "", "default opt-in trust scope for local read-through Go module proxy caching")
 	flags.StringVar(&defaultDepCacheUpstream, "dep-cache-goproxy-upstream", "", "default upstream Go module proxy URL when dep-cache scope is set")
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -167,6 +171,9 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	if err != nil {
 		return &usageError{err.Error()}
 	}
+	if err := isolated.validate(goProxyCfg); err != nil {
+		return err
+	}
 	if mode == catalogModeSyft {
 		syft, err = exec.LookPath(syft)
 		if err != nil {
@@ -179,14 +186,14 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	}
 	if worker == nil {
 		bases := new(build.BaseSelections)
-		if ok, preErr := tryBatchWarmPrecheck(ctx, bases, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr); preErr != nil {
+		if ok, preErr := tryBatchWarmPrecheck(ctx, bases, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, isolated, targetConcurrency, stdout, stderr); preErr != nil {
 			return preErr
 		} else if ok {
 			return nil
 		}
-		return enterWorker(ctx, args, bases, stdout, stderr)
+		return enterWorker(ctx, isolated.idMap, args, bases, stdout, stderr)
 	}
-	return executeBatch(ctx, worker, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, targetConcurrency, stdout, stderr)
+	return executeBatch(ctx, worker, targets, manifest.PrivateContexts, goProxyCfg, cache, syft, mode, strict, noShims, isolated, targetConcurrency, stdout, stderr)
 }
 
 // tryBatchWarmPrecheck attempts to satisfy an entire warm batch directly on the
@@ -201,6 +208,7 @@ func tryBatchWarmPrecheck(
 	cache, syft string,
 	mode catalogMode,
 	strict, noShims bool,
+	isolated isolation,
 	targetConcurrency int,
 	stdout, stderr io.Writer,
 ) (bool, error) {
@@ -266,6 +274,8 @@ func tryBatchWarmPrecheck(
 				Strict:           strict,
 				NoShims:          noShims,
 				NativeCatalog:    mode.usesNative(),
+				IDMap:            isolated.idMap,
+				RunNetwork:       isolated.network,
 				GoProxyCache:     goProxyCfg,
 				TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
 					return tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, &hit.logs, recordPhase)
@@ -421,6 +431,7 @@ func executeBatch(
 	cache, syft string,
 	mode catalogMode,
 	strict, noShims bool,
+	isolated isolation,
 	targetConcurrency int,
 	stdout, stderr io.Writer,
 ) (err error) {
@@ -460,6 +471,7 @@ func executeBatch(
 				Index:    index,
 				ID:       id,
 				Error:    failErr.Error(),
+				Code:     errcode.Of(failErr),
 				TimedOut: timedOut,
 			})
 			cancelBatch()
@@ -493,7 +505,7 @@ func executeBatch(
 				if batchCtx.Err() != nil {
 					return
 				}
-				runBatchTarget(batchCtx, bases, i, targets[i], batchCache, goProxyCfg, engineSHA, cache, syft, mode, strict, noShims, syncStderr, emit, recordFailure, catalogCh)
+				runBatchTarget(batchCtx, bases, i, targets[i], batchCache, goProxyCfg, engineSHA, cache, syft, mode, strict, noShims, isolated, syncStderr, emit, recordFailure, catalogCh)
 			}
 		})
 	}
@@ -528,6 +540,7 @@ func runBatchTarget(
 	engineSHA, cache, syft string,
 	mode catalogMode,
 	strict, noShims bool,
+	isolated isolation,
 	stderr io.Writer,
 	emit func(batchEvent),
 	recordFailure func(int, string, error, bool),
@@ -574,6 +587,8 @@ func runBatchTarget(
 		Strict:           strict,
 		NoShims:          noShims,
 		NativeCatalog:    mode.usesNative(),
+		IDMap:            isolated.idMap,
+		RunNetwork:       isolated.network,
 		GoProxyCache:     goProxyCfg,
 		TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
 			return tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, stderr, recordPhase)

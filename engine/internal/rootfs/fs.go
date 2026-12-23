@@ -7,12 +7,15 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync/atomic"
 )
 
 // FS interprets absolute image symlinks relative to Root, never the host root.
 type FS struct {
 	Root *os.Root
 	dir  string
+	// remapped, when set, makes unpacking give every entry to root and count the changes.
+	remapped *atomic.Int64
 }
 
 func Open(directory string) (*FS, error) {

@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/rootfs"
 	"golang.org/x/sys/unix"
 )
@@ -54,8 +55,8 @@ func WatchParent() error {
 	return nil
 }
 
-// Enter runs the builder as namespace root, with image UIDs mapped to subordinate IDs.
-func Enter(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+// Enter runs the builder as namespace root, with image IDs mapped as idMap says.
+func Enter(ctx context.Context, idMap IDMap, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
@@ -66,16 +67,32 @@ func Enter(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	}
 	defer r.Close()
 	defer w.Close()
-	cmd := exec.CommandContext(ctx, executable, append([]string{"__worker"}, args...)...)
-	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stdin, stdout, stderr, []*os.File{r}
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 15 * time.Second
-	cmd.SysProcAttr = &syscall.SysProcAttr{
+	attributes := &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
 		Pdeathsig:  syscall.SIGKILL,
 	}
+	entry := "__worker"
+	selfMapped := idMap == MapDirect || idMap == MapSingle
+	if selfMapped {
+		// Go writes these maps before the worker's exec, which then keeps its
+		// capabilities. Under no_new_privs a second exec could not regain them.
+		entry = "__mapped"
+		attributes.UidMappings, attributes.GidMappings, err = idMaps(idMap)
+		if err != nil {
+			return unavailable("--id-map %s: %w", idMap, err)
+		}
+		attributes.GidMappingsEnableSetgroups = idMap == MapDirect
+	}
+	cmd := exec.CommandContext(ctx, executable, append([]string{entry}, args...)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr, cmd.ExtraFiles = stdin, stdout, stderr, []*os.File{r}
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 15 * time.Second
+	cmd.SysProcAttr = attributes
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("start rootless builder: %w", err)
+		return unavailable("start rootless builder: %w (the kernel, seccomp and AppArmor must allow user namespaces)", err)
+	}
+	if selfMapped {
+		return cmd.Wait()
 	}
 	mapErr := mapIDs(ctx, cmd.Process.Pid)
 	if mapErr == nil {
@@ -83,8 +100,8 @@ func Enter(ctx context.Context, args []string, stdin io.Reader, stdout, stderr i
 	}
 	if mapErr != nil {
 		killErr := cmd.Process.Kill()
-		waitErr := cmd.Wait()
-		return errors.Join(mapErr, killErr, waitErr)
+		_ = cmd.Wait() // Reports only the kill.
+		return errors.Join(killErr, unavailable("--id-map helpers: %w", mapErr))
 	}
 	return cmd.Wait()
 }
@@ -121,7 +138,11 @@ func mapIDs(ctx context.Context, pid int) error {
 		}
 		command := exec.CommandContext(ctx, mapping.helper, strconv.Itoa(pid), "0", mapping.id, "1", "1", start, count)
 		if output, err := command.CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %w: %s", mapping.helper, err, strings.TrimSpace(string(output)))
+			err = fmt.Errorf("%s: %w: %s", mapping.helper, err, strings.TrimSpace(string(output)))
+			if set, _ := unix.PrctlRetInt(unix.PR_GET_NO_NEW_PRIVS, 0, 0, 0, 0); set == 1 {
+				err = fmt.Errorf("%w (no_new_privs keeps setuid helpers from gaining privileges)", err)
+			}
+			return err
 		}
 	}
 	return nil
@@ -171,10 +192,10 @@ func InitMapped() error {
 		return errors.New("engine process exited before the builder started")
 	}
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("make build mounts private: %w", err)
+		return unavailable("make build mounts private: %w", err)
 	}
 	if err := unix.Sethostname([]byte("bomscan")); err != nil {
-		return fmt.Errorf("set build hostname: %w", err)
+		return unavailable("set build hostname: %w", err)
 	}
 	return nil
 }
@@ -194,7 +215,16 @@ type RunSpec struct {
 	User       string
 	Mounts     []Mount
 	StrictSync bool
+	// SingleID says that only root is mapped, so supplementary groups cannot be dropped.
+	SingleID bool
+	Network  Network
 }
+
+// A RUN child reads its spec from specFD and reports a failed setup on setupFD.
+const (
+	specFD  = 3
+	setupFD = 4
+)
 
 func Run(ctx context.Context, spec RunSpec, stderr io.Writer) error {
 	executable, err := os.Executable()
@@ -207,23 +237,32 @@ func Run(ctx context.Context, spec RunSpec, stderr io.Writer) error {
 	}
 	defer r.Close()
 	defer w.Close()
+	setupR, setupW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer setupR.Close()
+	defer setupW.Close()
 	data, err := json.Marshal(spec)
 	if err != nil {
 		return err
 	}
 	// The spec is small, but use a writer goroutine so a pipe's capacity cannot deadlock Start.
 	cmd := exec.CommandContext(ctx, executable, "__run")
-	cmd.ExtraFiles, cmd.Stdout, cmd.Stderr = []*os.File{r}, stderr, stderr
+	cmd.ExtraFiles, cmd.Stdout, cmd.Stderr = []*os.File{r, setupW}, stderr, stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
 		Pdeathsig:  syscall.SIGKILL,
 	}
-	if err := Start(cmd); err != nil {
-		return err
+	if spec.Network == NetworkNone {
+		cmd.SysProcAttr.Cloneflags |= unix.CLONE_NEWNET
 	}
-	// Only the child reads this pipe. Closing our copy lets a cancelled child
-	// release a writer whose spec exceeds the pipe buffer.
-	if err := r.Close(); err != nil {
+	if err := Start(cmd); err != nil {
+		return fmt.Errorf("start RUN namespaces: %w", err)
+	}
+	// Only the child uses these ends. Closing our copies lets a cancelled child
+	// release a writer whose spec exceeds the pipe buffer, and ends the setup report.
+	if err := errors.Join(r.Close(), setupW.Close()); err != nil {
 		return errors.Join(err, cmd.Process.Kill(), cmd.Wait())
 	}
 	written := make(chan error, 1)
@@ -231,23 +270,55 @@ func Run(ctx context.Context, spec RunSpec, stderr io.Writer) error {
 		_, writeErr := w.Write(data)
 		written <- errors.Join(writeErr, w.Close())
 	}()
+	setup, setupErr := io.ReadAll(setupR)
 	waitErr := cmd.Wait()
-	return errors.Join(waitErr, <-written)
+	if waitErr != nil && ctx.Err() == nil {
+		if len(setup) > 0 {
+			waitErr = fmt.Errorf("set up RUN: %s", setup)
+		} else {
+			waitErr = &errcode.Error{Code: errcode.RunFailed, Err: waitErr}
+		}
+	}
+	return errors.Join(waitErr, setupErr, <-written)
 }
 
 // ExecRun is called only in the disposable RUN child, before replacing it with image userspace.
 func ExecRun() error {
-	f := os.NewFile(3, "run-spec")
+	// Exec closes this pipe. If nothing was written, the command itself failed.
+	unix.CloseOnExec(setupFD)
+	f := os.NewFile(specFD, "run-spec")
 	var spec RunSpec
 	err := json.NewDecoder(f).Decode(&spec)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
+	if err := setUpRun(&spec); err != nil {
+		_, writeErr := unix.Write(setupFD, []byte(err.Error()))
+		return errors.Join(err, writeErr)
+	}
+	executablePath := spec.Args[0]
+	if !strings.Contains(executablePath, "/") {
+		executablePath, err = exec.LookPath(executablePath)
+		if err != nil {
+			return err
+		}
+	}
+	return unix.Exec(executablePath, spec.Args, spec.Env)
+}
+
+// setUpRun moves this process into the image and drops its privileges. It keeps
+// the calling goroutine on its thread, which carries the sync filter into exec.
+func setUpRun(spec *RunSpec) error {
 	if len(spec.Args) == 0 {
 		return fmt.Errorf("empty RUN command")
 	}
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
+	}
+	if spec.Network == NetworkNone {
+		if err := raiseLoopback(); err != nil {
+			return fmt.Errorf("bring up loopback: %w", err)
+		}
 	}
 	fs, err := rootfs.Open(spec.Root)
 	if err != nil {
@@ -422,8 +493,10 @@ func ExecRun() error {
 			}
 		}
 	}
-	if err := unix.Setgroups([]int{}); err != nil {
-		return fmt.Errorf("drop supplementary groups: %w", err)
+	if !spec.SingleID {
+		if err := unix.Setgroups([]int{}); err != nil {
+			return fmt.Errorf("drop supplementary groups: %w", err)
+		}
 	}
 	if err := unix.Setgid(gid); err != nil {
 		return err
@@ -447,14 +520,7 @@ func ExecRun() error {
 			}
 		}
 	}
-	executablePath := spec.Args[0]
-	if !strings.Contains(executablePath, "/") {
-		executablePath, err = exec.LookPath(executablePath)
-		if err != nil {
-			return err
-		}
-	}
-	return unix.Exec(executablePath, spec.Args, spec.Env)
+	return nil
 }
 
 func UserIDs(root, value string) (int, int, error) {

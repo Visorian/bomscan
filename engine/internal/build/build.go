@@ -19,12 +19,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/oci"
 	"github.com/Visorian/bomscan/engine/internal/provenance"
@@ -98,6 +100,8 @@ type Options struct {
 	Strict           bool
 	NoShims          bool
 	NativeCatalog    bool
+	IDMap            kernel.IDMap
+	RunNetwork       kernel.Network
 	GoProxyCache     depcache.GoProxyConfig
 	TryWarmReuse     func(ctx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, ok bool, err error)
 }
@@ -108,6 +112,11 @@ type Result struct {
 	Bases            map[string]string  `json:"bases"`
 	SnapshotSHA256   string             `json:"snapshotSha256"`
 	PhaseSeconds     map[string]float64 `json:"phaseSeconds,omitempty"`
+	IDMap            kernel.IDMap       `json:"idMap"`
+	RunNetwork       kernel.Network     `json:"runNetwork"`
+	// RemappedOwners counts, for each base, the image entries that single mode
+	// gave to root instead of their own user or group. "ADD" counts those in archives.
+	RemappedOwners map[string]int64 `json:"remappedOwners,omitempty"`
 }
 
 // Prepared holds a frozen production rootfs ready for fingerprinting
@@ -224,6 +233,9 @@ type state struct {
 	Args     map[string]string
 	Key      string
 	CommitID string `json:"CommitID,omitempty"`
+	// Remapped is the part of Result.RemappedOwners from the FROM or the
+	// instruction that produced this state, without the ones below it.
+	Remapped int64 `json:",omitempty"`
 }
 
 type baseCall struct {
@@ -235,8 +247,9 @@ type baseCall struct {
 }
 
 type stageOutput struct {
-	state  state
-	missed bool
+	state    state
+	missed   bool
+	remapped int64 // By ADD.
 }
 
 type engine struct {
@@ -486,7 +499,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if ownedContext {
 		closeContext = e.context.Close
 	}
-	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64)}
+	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64), IDMap: options.IDMap, RunNetwork: options.RunNetwork}
 	recordPhase := func(phase string, elapsed float64) {
 		e.phaseMu.Lock()
 		e.result.PhaseSeconds[phase] += elapsed
@@ -520,6 +533,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 			}
 			recordPhase("FROM", time.Since(started).Seconds())
 		}
+		var remapped int64
 		copiedFromSrcs := make(map[int][]string)
 		for cmdIdx := task.start; cmdIdx < task.end; cmdIdx++ {
 			command := stage.Commands[cmdIdx]
@@ -565,10 +579,12 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 			}
 			s = next
 			missed = missed || stepMissed
+			remapped += s.Remapped
 			recordPhase(strings.ToUpper(command.Name()), time.Since(started).Seconds())
 		}
-		return stageOutput{state: s, missed: missed}, nil
+		return stageOutput{state: s, missed: missed, remapped: remapped}, nil
 	}
+	var remappedByAdd int64
 	err = runStageDAG(
 		ctx,
 		taskOrder,
@@ -578,6 +594,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 		func(taskID int, out stageOutput) {
 			e.states[tasks[taskID].stage] = out.state
 			anyMissed = anyMissed || out.missed
+			remappedByAdd += out.remapped
 		},
 		nil,
 	)
@@ -590,6 +607,15 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	e.result.Stages = make([]string, 0, len(order))
 	for _, index := range order {
 		e.result.Stages = append(e.result.Stages, stageName(r.Stages[index], index))
+	}
+	if options.IDMap == kernel.MapSingle {
+		e.result.RemappedOwners = make(map[string]int64, len(e.result.Bases))
+		for reference := range e.result.Bases {
+			e.result.RemappedOwners[reference] = e.bases[baseRefKey(reference)].state.Remapped
+		}
+		if remappedByAdd > 0 {
+			e.result.RemappedOwners["ADD"] = remappedByAdd
+		}
 	}
 	final := e.states[finalIndex]
 	e.result.SnapshotSHA256 = final.Key
@@ -797,10 +823,7 @@ func (e *engine) base(ctx context.Context, index int) (state, bool, error) {
 		}
 		return clone(original), false, nil
 	}
-	cacheKey := reference
-	if canonical, ok := canonicalBaseRef(reference); ok {
-		cacheKey = canonical
-	}
+	cacheKey := baseRefKey(reference)
 	e.baseMu.Lock()
 	if existing, ok := e.bases[cacheKey]; ok {
 		e.result.Bases[reference] = existing.digest
@@ -911,7 +934,7 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 		}
 		s.Config = *config.Config.DeepCopy()
 	}
-	s.Key = sum([]byte(baseKeyVersion + "\n" + digest + "\n" + e.options.Platform.String()))
+	s.Key = sum([]byte(baseKeyVersion + "\n" + digest + "\n" + e.options.Platform.String() + idMapKey(e.options.IDMap)))
 	directory := filepath.Join(e.options.Cache, "bases", s.Key)
 	missed := false
 	if e.warmCheckOnly {
@@ -937,12 +960,21 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 			if err := os.Mkdir(filepath.Join(tmp, "root"), 0755); err != nil {
 				return s, "", false, err
 			}
-			if img != nil {
+			var ready []byte
+			if e.options.IDMap == kernel.MapSingle {
+				var remapped int64
+				if img != nil {
+					if remapped, err = rootfs.UnpackAsRoot(ctx, filepath.Join(tmp, "root"), img); err != nil {
+						return s, "", false, err
+					}
+				}
+				ready = strconv.AppendInt(nil, remapped, 10)
+			} else if img != nil {
 				if err := rootfs.Unpack(ctx, filepath.Join(tmp, "root"), img); err != nil {
 					return s, "", false, err
 				}
 			}
-			if err := os.WriteFile(filepath.Join(tmp, "ready"), nil, 0644); err != nil {
+			if err := os.WriteFile(filepath.Join(tmp, "ready"), ready, 0644); err != nil {
 				return s, "", false, err
 			}
 			if err := os.Rename(tmp, directory); err != nil {
@@ -955,6 +987,15 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 	}
 	if _, err := commit(ctx); err != nil {
 		return s, "", false, err
+	}
+	if e.options.IDMap == kernel.MapSingle {
+		data, err := os.ReadFile(filepath.Join(directory, "ready"))
+		if err != nil {
+			return s, "", false, err
+		}
+		if s.Remapped, err = strconv.ParseInt(string(data), 10, 64); err != nil {
+			return s, "", false, fmt.Errorf("read remapped owners: %w", err)
+		}
 	}
 	s.Layers = []string{filepath.Join(directory, "root")}
 	if s.Config.WorkingDir == "" {
@@ -1048,6 +1089,7 @@ func pathsOverlap(a, b string) bool {
 
 func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
+	s.Remapped = 0
 	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
 		if _, isArg := command.(*instructions.ArgCommand); !isArg {
@@ -1082,6 +1124,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	}
 	var mutate func(string) error
 	var directUpper func(string) error
+	var remapped atomic.Int64
 	switch c := command.(type) {
 	case *instructions.ArgCommand:
 		if err := e.applyArgs(lex, s.Config.Env, s.Args, c); err != nil {
@@ -1139,7 +1182,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				if err := fs.MkdirAll(s.Config.WorkingDir, 0755); err != nil {
 					return err
 				}
-				uid, gid, err := kernel.UserIDs(root, s.Config.User)
+				uid, gid, err := e.userIDs(root, s.Config.User)
 				if err != nil {
 					return err
 				}
@@ -1154,6 +1197,20 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	case *instructions.UserCommand:
 		if err := recipe.ValidateUser(c.User); err != nil {
 			return s, false, err
+		}
+		if e.options.IDMap == kernel.MapSingle {
+			// Only the worker can mount the image to look up the user.
+			if e.warmCheckOnly {
+				return s, false, errWarmMiss
+			}
+			root, err := e.mount(s, "")
+			if err != nil {
+				return s, false, err
+			}
+			_, _, err = e.userIDs(root, c.User)
+			if err := errors.Join(err, unmount(root)); err != nil {
+				return s, false, err
+			}
 		}
 		s.Config.User = c.User
 	case *instructions.HealthCheckCommand, *instructions.MaintainerCommand, *instructions.OnbuildCommand:
@@ -1203,13 +1260,13 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	case *instructions.CopyCommand, *instructions.AddCommand:
 		var key string
 		var err error
-		key, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy)
+		key, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy, &remapped)
 		if err != nil {
 			return s, false, err
 		}
 		keyData += key
 	case *instructions.RunCommand:
-		keyData += "\n" + runMarker
+		keyData += "\n" + runMarker + networkKey(e.options.RunNetwork)
 		if !e.options.Strict && !e.options.NoShims {
 			keyData += "\n" + sbomShimMarker
 			if goStubID != "" {
@@ -1240,6 +1297,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			if m.Mode != nil || m.UID != nil || m.GID != nil {
 				// BuildKit keeps a separate cache for each owner and mode.
 				mode, uid, gid := cacheMountOwner(m)
+				if err := e.checkMapped("cache mount "+m.Target, uid, gid); err != nil {
+					return s, false, err
+				}
 				m.CacheID += fmt.Sprintf("\x00%o %d:%d", mode, uid, gid)
 			}
 			if m.Target = imagePath(s.Config.WorkingDir, m.Target); m.Target == "/" {
@@ -1381,6 +1441,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		s.CommitID = commitID
+		s.Remapped = remapped.Load()
 		data, err := json.Marshal(s)
 		if err != nil {
 			return s, false, err
@@ -1397,6 +1458,44 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 
 func (e *engine) mount(s state, upper string) (string, error) {
 	return mountLayers(e.workspace, s.Layers, upper)
+}
+
+// userIDs resolves an image user and rejects one that single mode does not map.
+func (e *engine) userIDs(root, value string) (int, int, error) {
+	uid, gid, err := kernel.UserIDs(root, value)
+	if err == nil {
+		err = e.checkMapped(value, uid, gid)
+	}
+	return uid, gid, err
+}
+
+func (e *engine) checkMapped(owner string, uid, gid int) error {
+	if e.options.IDMap != kernel.MapSingle || uid == 0 && gid == 0 {
+		return nil
+	}
+	return &errcode.Error{Code: errcode.UnmappedID, Err: fmt.Errorf("%s is UID %d and GID %d, but --id-map single maps only root", owner, uid, gid)}
+}
+
+// idMapKey separates cached files by the IDs that own them on disk. The default
+// adds nothing, which keeps the keys of existing caches.
+func idMapKey(mode kernel.IDMap) string {
+	if mode == kernel.MapDirect || mode == kernel.MapSingle {
+		return "\nid-map:" + string(mode)
+	}
+	return ""
+}
+
+// networkKey separates what RUN left behind with and without a network.
+func networkKey(network kernel.Network) string {
+	if network == kernel.NetworkNone {
+		return "\nrun-network:none"
+	}
+	return ""
+}
+
+// cacheMountID names the directory of a RUN cache mount.
+func (e *engine) cacheMountID(m *instructions.Mount) string {
+	return sum([]byte(m.CacheID + idMapKey(e.options.IDMap) + networkKey(e.options.RunNetwork)))
 }
 
 func mountLayers(workspace string, srcLayers []string, upper string) (string, error) {
@@ -1441,7 +1540,7 @@ func mountLayers(workspace string, srcLayers []string, upper string) (string, er
 			return "", err
 		}
 		if err := unix.FsconfigSetString(fd, "upperdir", upper); err != nil {
-			return "", err
+			return "", fmt.Errorf("the filesystem of %s cannot hold overlay changes, for example because it is an overlay itself: %w", upper, err)
 		}
 		if err := unix.FsconfigSetString(fd, "workdir", work); err != nil {
 			return "", err
@@ -1492,6 +1591,9 @@ func unmount(target string) error {
 }
 
 func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, goStubID string) error {
+	if _, _, err := e.userIDs(root, s.Config.User); err != nil {
+		return err
+	}
 	line, script, err := heredocCommand(command)
 	if err != nil {
 		return err
@@ -1503,6 +1605,8 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		Env:        slices.Clone(s.Config.Env),
 		Args:       s.arguments(line),
 		StrictSync: e.options.Strict,
+		SingleID:   e.options.IDMap == kernel.MapSingle,
+		Network:    e.options.RunNetwork,
 	}
 	for key, value := range s.Args {
 		spec.Env = setEnv(spec.Env, key, value, false)
@@ -1565,7 +1669,7 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 	var cacheIDs []string
 	for _, m := range instructions.GetMounts(command) {
 		if m.Type == instructions.MountTypeCache {
-			cacheIDs = append(cacheIDs, sum([]byte(m.CacheID)))
+			cacheIDs = append(cacheIDs, e.cacheMountID(m))
 		}
 	}
 	slices.Sort(cacheIDs)
@@ -1583,7 +1687,7 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		case instructions.MountTypeTmpfs:
 			mount.Size = m.SizeLimit
 		case instructions.MountTypeCache:
-			mount.Source = filepath.Join(e.options.Cache, "mounts", sum([]byte(m.CacheID)))
+			mount.Source = filepath.Join(e.options.Cache, "mounts", e.cacheMountID(m))
 			if err := createCacheMount(mount.Source, m); err != nil {
 				return err
 			}
