@@ -163,49 +163,76 @@ function linkTarget(path: string, value: Uint8Array): string {
   return parts.join('/')
 }
 
-const MARKDOWN = /\.md$/iu
-const DIRECTORY_NAME = /(?:^|\/)[^/.]+$/u
+// Without these files Bomscan would silently pick a different target or lose pins.
+const REQUIRED = new Set([
+  '.dockerignore',
+  '.go-version',
+  'Dockerfile',
+  'Dockerfile.dockerignore',
+  'bun.lock',
+  'go.mod',
+  'go.sum',
+  'package-lock.json',
+  'package.json',
+  'pnpm-lock.yaml',
+  'pnpm-workspace.yaml',
+  'yarn.lock',
+])
+const GO_SOURCE = /(?<!_test)\.go$/u
 
-function sourceDirectories(files: ReadonlyMap<string, Uint8Array>) {
-  const directories = new Set<string>()
-  for (const path of files.keys()) {
-    for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1)) {
-      directories.add(path.slice(0, end))
-    }
+/** Dependency scans and image recipes need every link they read. */
+function requiredLinks(request: Checkout, input: DependencyInput | undefined, go: boolean) {
+  if (input || !('entry' in request)) {
+    return () => true
   }
-  return directories
+  const selected = request.entry
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => part.replaceAll(SLASH, '') || '.')
+  if (go) {
+    // Without this file Go fetches modules instead of reading the vendored tree.
+    selected.push('vendor/modules.txt')
+  }
+  return (path: string) => {
+    const directory = path.slice(0, Math.max(path.lastIndexOf('/'), 0)) || '.'
+    return (
+      REQUIRED.has(path) ||
+      selected.some((entry) => entry === path || entry.startsWith(`${path}/`)) ||
+      // go list does not compile, so it cannot report a file missing from the package.
+      (GO_SOURCE.test(path) && selected.includes(directory))
+    )
+  }
 }
 
 function resolveLinks(
   files: Map<string, Uint8Array>,
   links: ReadonlyMap<string, Uint8Array>,
   executables: Set<string>,
-  entry: string,
+  required: (path: string) => boolean,
+  log: BuildLog,
 ) {
-  const selected = entry.split(',').map((part) => part.trim().replaceAll(SLASH, ''))
-  const directories = entry && links.size > 0 ? sourceDirectories(files) : undefined
   for (const path of links.keys()) {
     const chain = new Set<string>()
     let next = path
-    while (!files.has(next)) {
-      const link = links.get(next)
-      if (!link) {
-        // Explicit source builds bypass scripts. Leave unrelated directory trees
-        // and dangling documentation out of the guest, never a selected entry.
-        if (
-          directories &&
-          !selected.some((file) => file === path || file.startsWith(`${path}/`)) &&
-          (MARKDOWN.test(path) || (DIRECTORY_NAME.test(path) && directories.has(next)))
-        ) {
-          break
+    try {
+      while (!files.has(next)) {
+        const link = links.get(next)
+        if (!link) {
+          throw new Error(`Source link ${path} does not point to a regular project file.`)
         }
-        throw new Error(`Source link ${path} does not point to a regular project file.`)
+        if (chain.has(next)) {
+          throw new Error(`Source link cycle at ${next}.`)
+        }
+        chain.add(next)
+        next = linkTarget(next, link)
       }
-      if (chain.has(next)) {
-        throw new Error(`Source link cycle at ${next}.`)
+    } catch (error) {
+      if (required(path) || !(error instanceof Error)) {
+        throw error
       }
-      chain.add(next)
-      next = linkTarget(next, link)
+      log(`Skipped ${path}. ${error.message}`)
+      continue
     }
     const data = files.get(next)
     if (data) {
@@ -257,8 +284,9 @@ export async function checkout(
     request,
   )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
+  const go = list.some((item) => item.path === 'go.mod')
   if (!input && !probe) {
-    started?.(list.some((item) => item.path === 'go.mod'))
+    started?.(go)
   }
   let checkingWorkspace = probe
   const files = new Map<string, Uint8Array>()
@@ -313,7 +341,7 @@ export async function checkout(
     log(`Reading the full project (${String(list.length)} files)`, 7)
     await fetchBatch()
   }
-  resolveLinks(files, links, executables, !input && 'entry' in request ? request.entry : '')
+  resolveLinks(files, links, executables, requiredLinks(request, input, go), log)
   if (input && links.size > 0) {
     let size = 0
     for (const [path, bytes] of files) {
