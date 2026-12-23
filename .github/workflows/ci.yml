@@ -38,5 +38,17 @@ jobs:
           bun install --frozen-lockfile
           bun install --cwd engine-vm --frozen-lockfile
 
+      # The release PR must carry the pins of the engine it releases, built from the proposed merge.
+      - name: Set up Go
+        if: github.head_ref == 'release-please--branches--main'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Check the engine pins of the release PR
+        if: github.head_ref == 'release-please--branches--main'
+        run: bash scripts/engine-pins.sh check
+
       - run: bun run check
       - run: bun run --cwd engine-vm check

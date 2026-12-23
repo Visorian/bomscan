@@ -10,6 +10,10 @@ Review the root version in [the manifest](../.release-please-manifest.json), [ve
 
 [Release Please](../release-please-config.json) reads conventional commits, including changes inside merges. A breaking change (`!` or a `BREAKING CHANGE:` footer) bumps the major version even before 1.0. A feature bumps the minor version. Fixes and performance improvements bump the patch version. The old planner proposed a patch for any change. Documentation or CI changes alone no longer trigger a release.
 
+The same run then builds both Linux archives from the release PR as merged into the current `main`. If their checksums differ from [engine.sha256](../actions/image-sbom/engine.sha256), `bomscan-release[bot]` commits the new file to the PR. The action reads its engine version and checksums from that file, so the action at a release tag installs the engine of that release. Release Please drops the commit whenever it rewrites its branch, and the run adds it again. When `main` has moved, the commit also merges `main` into the PR.
+
+The run stops if the PR head moves during the build. Rerun the **Release** push run in that case. The required `Quality` check rebuilds the archives from the proposed merge and fails while the pins are missing or stale.
+
 **Merging the release PR yourself counts as approval** if you have write access or higher. If a bot will merge it, approve the final revision on GitHub first. Review again after the bot updates the PR. The publisher checks the merge or review against the exact revision and verifies that the maintainer still has write access.
 
 ## Verify and publish
@@ -17,19 +21,23 @@ Review the root version in [the manifest](../.release-please-manifest.json), [ve
 1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
 2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and both Linux archive checksums. A dry run writes no tag, release or label.
 3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
-4. After publication, update `engine_version` and both checksums in [image-sbom.sh](../actions/image-sbom/image-sbom.sh) in a separate PR. Use the published `SHA256SUMS`. The action at the release tag still uses the preceding pin.
-5. Once that PR merges, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to its full merge SHA. Update the CLI download links and verify them against the published assets.
+4. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
+5. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
 
 The selector requires exactly one merged, pending PR from `bomscan-release[bot]` in this repository. The title, manifest, version file and changelog must agree. The merge must advance the previous release on the first-parent history of `main`, and the version must increase. A later push cannot redirect the build. There are no version or SHA inputs.
 
 The latest `CI` push run on that commit must succeed. The same applies to `Engine` and `Image artifacts` when their path filters trigger them. A queued, running or failed rerun blocks publication. The build archives the selected commit, cross-compiles static Linux amd64 and arm64 binaries with `main.version` set to `X.Y.Z` and runs `bomscan-engine version` on the host architecture.
+
+[engine-archives.sh](../scripts/engine-archives.sh) builds the archives with the exact Go version in the `toolchain` line of [go.mod](../engine/go.mod) and a fixed timestamp. Each build uses the script and the `toolchain` line of the commit it builds. Use the Go distribution from go.dev to reproduce a checksum. A distribution package of the same version, such as the one in Nixpkgs, can produce other bytes.
+
+`Image artifacts` runs the action before its engine is published, on the release PR and on the merge. It builds the archives from the commit that set the pins and puts them in the runner's tool cache, where the action checks them against the pinned checksum. For a published version, the action downloads the archive.
 
 Before writing, the publisher rechecks the selection, approval, CI, notes and archive digests. It creates an annotated tag, uploads the archives and `SHA256SUMS` to a draft, downloads and verifies them, then publishes. Only then does it add `autorelease: tagged` and remove `autorelease: pending` from that PR. GitHub locks immutable releases and their assets. Publish a new version for corrections.
 
 ## Recover a release
 
 - **No tag yet** — fix the failed check and run the workflow again with `retry_tag` empty.
-- **Tag exists** — enter that exact `vX.Y.Z` as `retry_tag`. Check the dry run first, then uncheck `dry_run` to resume. A retry resolves the existing annotated tag. It cannot create or move a tag. The four original tags from `v0.5.0` through `v0.7.0` predate the manifest and are recognized by tag object ID. Later tags still require the reviewed release PR.
+- **Tag exists** — enter that exact `vX.Y.Z` as `retry_tag`. Check the dry run first, then uncheck `dry_run` to resume. A retry resolves the existing annotated tag. It cannot create or move a tag. The four original tags from `v0.5.0` through `v0.7.0` predate the manifest and are recognized by tag object ID. Later tags still require the reviewed release PR. Tags up to `v0.8.0` have no `engine.sha256`, so a retry skips the pin comparison for them.
 - **Already published** — a retry verifies the published archives against their own `SHA256SUMS` and completes any missed label update. It leaves released assets, a newer Latest release and any newer pending PR alone.
 
 To verify a download on Linux amd64, put both archives and `SHA256SUMS` in the same directory and substitute the release version.
@@ -42,7 +50,7 @@ tar -xzf bomscan-engine_0.8.0_linux_amd64.tar.gz
 
 ## Repository setup
 
-Install the `bomscan-release` GitHub App on `Visorian/bomscan`. Set the Actions variable `RELEASE_APP_CLIENT_ID` and repository secret `BOMSCAN_RELEASE_APP_PRIVATE_KEY`. The workflow passes the key as the named secret `RELEASE_APP_PRIVATE_KEY` to the shared preparation workflow. Its token is limited to this repository with contents, issues and pull requests write access. Confirm the bot login, branch and both labels above before the first merge. Preparation uses `create-release: false`.
+Install the `bomscan-release` GitHub App on `Visorian/bomscan`. Set the Actions variable `RELEASE_APP_CLIENT_ID` and repository secret `BOMSCAN_RELEASE_APP_PRIVATE_KEY`. The workflow passes the key as the named secret `RELEASE_APP_PRIVATE_KEY` to the shared preparation workflow. Its token is limited to this repository with contents, issues and pull requests write access. Confirm the bot login, branch and both labels above before the first merge. Preparation uses `create-release: false`. The job that commits the pins requests a second token with contents write access only, after it has built the archives.
 
 Publication uses the job token by default. If a `v*` tag ruleset requires an App, allow that publisher to create tags and configure its separate `RELEASE_APP_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret. The publisher requests only contents write access for that App. The job token checks reviews and runs and updates PR labels. For an additional gate, attach a protected `release` environment to the `publish` job and restrict it to `main`.
 

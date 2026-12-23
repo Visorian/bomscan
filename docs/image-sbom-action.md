@@ -38,7 +38,7 @@
 
 ### How it runs
 
-For an attested image, the action verifies the CycloneDX attestation against each key in turn with `cosign` 3.1.6 and takes the one predicate it finds; an image that no key verifies fails the job. For a generated image, it runs `bomscan-engine` 0.8.0 (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux x64 and ARM64 runners.
+For an attested image, the action verifies the CycloneDX attestation against each key in turn with `cosign` 3.1.6 and takes the one predicate it finds; an image that no key verifies fails the job. For a generated image, it runs the `bomscan-engine` version in [engine.sha256](../actions/image-sbom/engine.sha256) (`fetch --no-export-image --cataloger auto`) with a shared per-run OCI and layer catalog cache, and lazily installs official Syft 1.57.2 only when an image contains ecosystems unsupported by the native cataloger. All tools are downloaded from their releases and checked against pinned SHA-256 sums for Linux x64 and ARM64 runners.
 
 Unless `normalize` is set to `false`, each SBOM passes through `osv-sbom.jq`, which prepares it for OSV-Scanner: Debian packages take their source package name, version, and major release in the purl distro, and Go's standard library drops the `go` version prefix.
 
