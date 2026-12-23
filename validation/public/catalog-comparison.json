@@ -1,20 +1,20 @@
 {
   "schemaVersion": "bomscan.catalog-comparison/v1",
-  "date": "2026-12-20",
+  "date": "2026-12-23",
   "platform": "linux/amd64",
   "cpu": "AMD Ryzen AI 9 HX 370",
   "cpus": 2,
   "engine": {
-    "version": "0.7.0",
-    "revision": "a90d9821ec64bb4090add0468835d03a0b28e9aa",
-    "sha256": "8b8238cb28d1e9df97c2befaad1236eb130bf999379693cd26f485639d10c724",
+    "version": "0.9.0",
+    "revision": "d34ab8e98950bf227f2d3ec32611931176fcdc97",
+    "sha256": "8351b63fbb216863c04b38e9f5ca1f0f1d1dfe75e7c010b0c6032958dc5a3229",
     "goVersion": "go1.27.5"
   },
   "previousEngine": {
-    "version": "0.6.1",
-    "revision": "d13bfb7a8d8a1be1aa6b3c71522720edddaf877d",
-    "sha256": "1e3f219fcc1d696c2f3e552ee952edfe898cf0b147ae3d9b10cf15aeed1cedad",
-    "goVersion": "go1.27.4"
+    "version": "0.8.0",
+    "revision": "cdff7990659a56420b8fae3b2fa9841c31f8ee7f",
+    "sha256": "ebde5da9e5209631b09190439c66e034bff2ee5793cc05e0c828040e1d43c456",
+    "goVersion": "go1.27.5"
   },
   "syft": {
     "executableSha256": "abf0b768c14d3c8317b44bbdbe043e554800838d13a2f2f6c00a61b398a5b7dd",
@@ -38,21 +38,21 @@
       "image": "registry.k8s.io/metrics-server/metrics-server@sha256:5dd31abb8093690d9624a53277a00d2257e7e57e6766be3f9f54cf9f54cddbc1",
       "version": "v0.8.0",
       "auto": {
-        "medianMs": 67.318,
-        "samplesMs": [67.596, 70.436, 64.623, 68.316, 67.318, 65.912, 66.816, 66.832, 68.475]
+        "medianMs": 72.399,
+        "samplesMs": [75.272, 65.901, 65.394, 67.849, 73.024, 72.399, 76.863, 79.961, 68.179]
       },
       "syft": {
-        "medianMs": 908.669,
+        "medianMs": 1033.04,
         "samplesMs": [
-          914.702, 909.521, 880.868, 934.758, 909.853, 908.669, 891.357, 885.987, 893.237
+          1036.419, 1033.04, 1017.986, 998.529, 1003.603, 1020.103, 1216.299, 1115.966, 1043.256
         ]
       },
-      "speedup": 13.498,
+      "speedup": 14.269,
       "previousAuto": {
-        "medianMs": 77.794,
-        "samplesMs": [76.481, 75.448, 78.701, 77.916, 78.539, 77.794, 75.366, 77.995, 75.297]
+        "medianMs": 72.954,
+        "samplesMs": [78.123, 74.057, 70.072, 68.733, 72.954, 72.602, 78.038, 74.078, 66.512]
       },
-      "timeSavedPercent": 13.47,
+      "timeSavedPercent": 0.76,
       "packages": {
         "shared": 100,
         "autoOnly": 0,
@@ -64,21 +64,21 @@
       "name": "CoreDNS",
       "image": "docker.io/coredns/coredns@sha256:3429e3bbffb1e839470c4a3541d4d78aca84a1394c75a539d0200c58c63196ac",
       "auto": {
-        "medianMs": 73.029,
-        "samplesMs": [73.491, 72.943, 72.649, 73.762, 73.029, 72.221, 73.42, 72.745, 73.215]
+        "medianMs": 74.061,
+        "samplesMs": [74.061, 73.284, 73.68, 81.118, 70.879, 82.597, 79.357, 74.103, 73.518]
       },
       "syft": {
-        "medianMs": 877.249,
+        "medianMs": 1021.599,
         "samplesMs": [
-          868.797, 872.427, 877.249, 907.486, 897.896, 871.036, 895.694, 871.47, 902.707
+          930.168, 992.908, 1025.965, 1014.634, 1076.694, 1106.874, 1021.599, 1010.066, 1072.415
         ]
       },
-      "speedup": 12.012,
+      "speedup": 13.794,
       "previousAuto": {
-        "medianMs": 81.597,
-        "samplesMs": [83.368, 79.248, 81.597, 82.811, 80.435, 81.506, 82.07, 81.565, 86.868]
+        "medianMs": 77.961,
+        "samplesMs": [80.46, 78.755, 77.211, 80.01, 77.961, 76.483, 75.775, 84.466, 77.198]
       },
-      "timeSavedPercent": 10.5,
+      "timeSavedPercent": 5.0,
       "packages": {
         "shared": 202,
         "autoOnly": 0,
@@ -91,23 +91,23 @@
       "image": "ghcr.io/fluxcd/source-controller@sha256:e6276631595dea8a87dc2f527b95476fe9c9cdd9a765584748357b5cf0be6ed3",
       "version": "v1.7.4",
       "auto": {
-        "medianMs": 111.291,
-        "samplesMs": [
-          112.313, 109.187, 110.684, 115.785, 115.927, 109.037, 113.793, 111.291, 109.462
-        ]
+        "medianMs": 111.931,
+        "samplesMs": [111.609, 107.76, 111.931, 111.011, 115.214, 118.538, 105.89, 115.061, 130.174]
       },
       "syft": {
-        "medianMs": 698.08,
-        "samplesMs": [695.794, 698.08, 683.504, 716.996, 751.705, 687.543, 700.936, 700.59, 690.625]
-      },
-      "speedup": 6.273,
-      "previousAuto": {
-        "medianMs": 128.166,
+        "medianMs": 738.446,
         "samplesMs": [
-          133.801, 125.911, 127.81, 128.613, 135.272, 128.166, 128.159, 126.535, 128.312
+          768.812, 766.33, 736.299, 728.315, 715.485, 738.446, 714.283, 858.654, 838.287
         ]
       },
-      "timeSavedPercent": 13.17,
+      "speedup": 6.597,
+      "previousAuto": {
+        "medianMs": 112.642,
+        "samplesMs": [
+          112.642, 110.448, 106.869, 110.001, 110.695, 113.805, 112.793, 126.166, 140.332
+        ]
+      },
+      "timeSavedPercent": 0.63,
       "packages": {
         "shared": 337,
         "autoOnly": 0,

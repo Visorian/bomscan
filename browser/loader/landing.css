@@ -510,18 +510,19 @@ h3 span {
     transform: scaleX(1);
   }
 }
-#cold-detail:not([hidden]) + #charts .bar {
+#charts[data-view='cold'] .bar {
   grid-template-columns: 5.75rem 1fr 3.75rem;
 }
 .chart small {
   display: block;
   margin-top: 12px;
+  white-space: pre-line;
 }
 .chart small,
 h3 .neutral {
   color: var(--subtle);
 }
-#benchmarks #cold-results {
+#benchmarks .results {
   margin-top: 20px;
   font-size: 0.885rem;
 }
@@ -781,10 +782,13 @@ h3 .neutral {
     padding: 5px 12px;
     min-height: 35px;
   }
-  .setup .switch {
+  .switch {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     width: 100%;
+  }
+  .switch button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
   .workflow {
     flex-direction: column;

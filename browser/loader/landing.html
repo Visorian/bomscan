@@ -286,31 +286,54 @@
         <div class="heading">
           <h2 id="bench-heading">Time to SBOM</h2>
           <div class="switch" role="group" aria-label="Benchmark">
-            <button type="button" aria-pressed="true" id="catalog">Bomscan vs Syft</button>
-            <button type="button" aria-pressed="false" id="cold">Dockerfile to SBOM</button>
+            <button type="button" aria-pressed="true" id="catalog" data-view="catalog">
+              Bomscan vs Syft
+            </button>
+            <button type="button" aria-pressed="false" id="cold" data-view="cold">
+              Dockerfile to SBOM
+            </button>
+            <button type="button" aria-pressed="false" id="browser" data-view="browser">
+              Browser build
+            </button>
           </div>
         </div>
-        <p id="catalog-detail">
+        <p data-view="catalog">
           <span id="catalog-tools"></span> · Local Kubernetes images · Linux · 2 CPU cores · Median
           of <span id="trials"></span> runs
         </p>
-        <p id="cold-detail" hidden>
+        <p data-view="cold" hidden>
           Each run starts with the original Dockerfile and an empty build cache. Docker builds an
           image for Syft to scan. Bomscan scans the target filesystem directly. Both tools use the
           same prebuilt CoreDNS executable. The CoreDNS timings exclude compilation.
+        </p>
+        <p data-view="browser" hidden>
+          Each run opens this site in a new browser profile with nothing cached and builds the
+          project in the tab. The time starts with <strong>Build and scan</strong> and ends when the
+          SBOM is ready to download. See
+          <a
+            href="https://github.com/Visorian/bomscan/blob/main/docs/browser.md#browser-build-coverage"
+            >what a browser build covers</a
+          >
+          or <a href="./demo.html?build#findings">try your own project</a>.
         </p>
         <div id="charts"></div>
         <template id="chart">
           <div class="chart">
             <h3></h3>
-            <div class="bar"><span></span><i></i><b></b></div>
-            <div class="bar"><span></span><i></i><b></b></div>
           </div>
         </template>
-        <p id="cold-results" hidden>
-          <span id="cold-tools"></span> · Linux · 24 CPUs · Bars show the median of
-          <span id="cold-trials"></span> cold runs per tool and project, including downloads. Ranges
-          show the fastest and slowest runs.
+        <template id="bar">
+          <div class="bar"><span></span><i></i><b></b></div>
+        </template>
+        <p class="results" data-view="cold" hidden>
+          <span id="cold-tools"></span> · Linux · 24 CPUs · 100 Mbit/s · Bars show the median of
+          <span id="cold-trials"></span> cold runs each, including downloads. Ranges show the
+          fastest and slowest runs.
+        </p>
+        <p class="results" data-view="browser" hidden>
+          <span id="browser-tools"></span> · Linux · 24 CPUs · 100 Mbit/s · Bars show the median of
+          <span id="browser-trials"></span> cold runs per project, including downloads. Ranges show
+          the fastest and slowest runs.
         </p>
       </section>
 
