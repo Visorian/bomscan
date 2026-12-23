@@ -35,8 +35,6 @@ const computedRepo = 'visorian/bomscan'
 const unrelatedRepo = 'darkroomengineering/satus'
 const TEST_TIMEOUT = 60_000
 const PID = /^\d+$/u
-// Reading `/proc/<pid>/cmdline` of a stopped process fails either way, depending on its reaping.
-const GONE = /ENOENT|ESRCH/u
 
 let directory = ''
 let database: Database
@@ -107,13 +105,18 @@ exec ${JSON.stringify(scanner.path)} "$@"
   return { path, started }
 }
 
+/** Empty for a stopped process, which stays listed until its parent collects it. */
+async function commandLine(pid: string): Promise<string> {
+  return await readFile(`/proc/${pid}/cmdline`, 'utf8').catch(() => '')
+}
+
 /** The pid of the stand-in scanner's run, once it has replaced itself with `sleep`. */
 async function sleepingScanner(started: string): Promise<string> {
   return await vi.waitFor(
     async () => {
       const written = (await readFile(started, 'utf8')).trim()
       expect(written).toMatch(PID)
-      await expect(readFile(`/proc/${written}/cmdline`, 'utf8')).resolves.toContain('sleep')
+      await expect(commandLine(written)).resolves.toContain('sleep')
       return written
     },
     { interval: 25, timeout: 30_000 },
@@ -673,7 +676,7 @@ it(
       total: 1,
     })
     expect(Date.now() - stopping).toBeLessThan(10_000)
-    await expect(readFile(`/proc/${pid}/cmdline`, 'utf8')).rejects.toThrow(GONE)
+    await expect(commandLine(pid)).resolves.toBe('')
     expect(refresher.status().last?.problem).toStrictEqual(expect.stringContaining('abort'))
   },
   TEST_TIMEOUT,
@@ -710,7 +713,7 @@ it(
       controller.abort()
 
       await expect(running).rejects.toThrow('abort')
-      await expect(readFile(`/proc/${pid}/cmdline`, 'utf8')).rejects.toThrow(GONE)
+      await expect(commandLine(pid)).resolves.toBe('')
       await expect(repositoryFindings(database, unrelatedRepo)).resolves.toStrictEqual(before)
     } finally {
       controller.abort()
@@ -747,7 +750,7 @@ it(
       controller.abort()
 
       await expect(running).rejects.toThrow('abort')
-      await expect(readFile(`/proc/${pid}/cmdline`, 'utf8')).rejects.toThrow(GONE)
+      await expect(commandLine(pid)).resolves.toBe('')
       await expect(lockfileCoverage(database, unrelatedRepo)).resolves.toStrictEqual(before)
     } finally {
       controller.abort()

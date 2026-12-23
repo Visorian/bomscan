@@ -1,0 +1,5 @@
+*
+!apps/**
+!docs/**
+!triggered.txt
+!archive.tar.gz

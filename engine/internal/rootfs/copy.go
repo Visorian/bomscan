@@ -30,6 +30,9 @@ type entry struct {
 	name  string
 	info  fs.FileInfo
 	check *inputStamp
+	// parent marks a directory that is not selected itself but holds something that
+	// is. .dockerignore can exclude it, so other instructions may not see it.
+	parent bool
 }
 
 // selection names a COPY source as written and the root its entries were read from.
@@ -46,6 +49,32 @@ type CopyOptions struct {
 	UID, GID int          // Negative values preserve source ownership.
 	Mode     *fs.FileMode // nil preserves source permissions, including executable bits.
 	Link     bool         // Copy to a fresh layer, independent of the lower filesystem.
+	Unpack   bool         // Extract sources that are tar archives into the destination.
+	Chown    bool         // UID and GID were requested, so unpacked files take them too.
+}
+
+// Sources names the files that COPY and ADD read.
+type Sources struct {
+	Paths   []string
+	Exclude []string // Patterns below each source directory to leave out.
+	Parents bool     // Keep the directories in each path, from its "/./" on if it has one.
+}
+
+func (s Sources) partial() bool { return s.Parents || len(s.Exclude) > 0 }
+
+func (s Sources) key() string {
+	key := strings.Join(s.Paths, "\x00")
+	if s.partial() {
+		key += fmt.Sprintf("\x00%v %q", s.Parents, s.Exclude)
+	}
+	return key
+}
+
+const globCharacters = "*?[\\"
+
+// Literal quotes a path so that it only matches itself.
+func Literal(name string) string {
+	return strings.NewReplacer("*", `\*`, "?", `\?`, "[", `\[`, `\`, `\\`).Replace(name)
 }
 
 func (o CopyOptions) owner(info fs.FileInfo) (int, int) {
@@ -66,7 +95,7 @@ func (o CopyOptions) mode(info fs.FileInfo) fs.FileMode {
 	return info.Mode()
 }
 
-func Copy(ctx context.Context, sourceRoot, destRoot string, sources []string, destination string, opts CopyOptions, matcher *patternmatcher.PatternMatcher) error {
+func Copy(ctx context.Context, sourceRoot, destRoot string, sources Sources, destination string, opts CopyOptions, matcher *patternmatcher.PatternMatcher) error {
 	source, err := Open(sourceRoot)
 	if err != nil {
 		return err
@@ -99,7 +128,10 @@ type hardlinkJob struct {
 }
 
 func copySelected(ctx context.Context, source, dest *FS, selected []selection, destination string, opts CopyOptions, verifyContent bool) error {
-	directory := strings.HasSuffix(destination, "/") || len(selected) > 1
+	if len(selected) == 0 {
+		return nil
+	}
+	directory := strings.HasSuffix(destination, "/")
 	resolved, err := dest.Resolve(destination, true)
 	if err != nil {
 		return err
@@ -109,30 +141,27 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if len(selected) > 1 && !strings.HasSuffix(destination, "/") {
-		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
-	}
-	// BuildKit creates destination directories separately from the source
-	// tree. Apply ownership and modes only to new parents, after copying so
-	// even a restrictive --chmod leaves them traversable during the copy.
+	// BuildKit writes to the target of a link at the destination. It creates
+	// destination directories separately from the source tree. Apply ownership and
+	// modes only to new parents, after copying so even a restrictive --chmod leaves
+	// them traversable during the copy.
 	var parents []string
-	if opts.Mode != nil || opts.Link {
-		destination = resolved
-		parent := path.Dir(resolved)
-		if directory || selected[0].info.IsDir() {
-			parent = resolved
-		}
-		for ; parent != "."; parent = path.Dir(parent) {
-			if info, err := dest.Root.Lstat(parent); err == nil {
-				if !info.IsDir() {
-					return fmt.Errorf("COPY destination %q is not a directory", parent)
-				}
-				break
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+	unpacked := false
+	destination = resolved
+	parent := path.Dir(resolved)
+	if directory || selected[0].info.IsDir() {
+		parent = resolved
+	}
+	for ; parent != "."; parent = path.Dir(parent) {
+		if info, err := dest.Root.Lstat(parent); err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("COPY destination %q is not a directory", parent)
 			}
-			parents = append(parents, parent)
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
+		parents = append(parents, parent)
 	}
 	dstRC := newResolveCache(dest)
 	links := make(map[fileIdentity]string)
@@ -158,7 +187,34 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 		return nil
 	}
 
+	verify := func(e entry) error {
+		if e.check == nil {
+			return nil
+		}
+		info, err := source.Root.Lstat(e.name)
+		if err == nil && !e.check.sameMetadata(info) {
+			err = changedInput(e.name)
+		}
+		return err
+	}
+
 	for _, sel := range selected {
+		if opts.Unpack && sel.info.Mode().IsRegular() {
+			err := verify(sel.entries[0])
+			archive := false
+			if err == nil {
+				archive, err = unpackArchive(ctx, source, dest, sel.entries[0], destination, opts)
+			}
+			if err != nil {
+				return fmt.Errorf("unpack %q to %q: %w", sel.name, destination, err)
+			}
+			if archive {
+				unpacked = true
+				directory = true
+				dstRC.invalidatePrefix(".")
+				continue
+			}
+		}
 		base := destination
 		if !sel.info.IsDir() && directory {
 			base = path.Join(destination, path.Base(sel.name))
@@ -196,14 +252,8 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					return err
 				}
 			}
-			if e.check != nil {
-				info, err := source.Root.Lstat(e.name)
-				if err != nil {
-					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
-				}
-				if !e.check.sameMetadata(info) {
-					return fmt.Errorf("copy %q to %q: %w", e.name, target, changedInput(e.name))
-				}
+			if err := verify(e); err != nil {
+				return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 			}
 			switch {
 			case e.info.IsDir():
@@ -215,13 +265,13 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 					dstRC.invalidatePrefix(target)
 					dstRC.invalidatePrefix(name)
 				}
-				if err := dest.Root.MkdirAll(name, 0o755); err != nil {
+				if err := dest.MkdirAllExact(name, 0o755); err != nil {
 					return fmt.Errorf("copy %q to %q: %w", e.name, target, err)
 				}
 				// Children can reuse the directory we just created or verified.
 				dstRC.remember(cleanTarget, name)
-				if (opts.Mode != nil || opts.Link) && e.name == sel.root {
-					continue
+				if e.name == sel.root {
+					continue // Only what is in the source directory keeps its metadata.
 				}
 				directories = append(directories, struct {
 					name string
@@ -287,6 +337,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				return err
 			}
 		}
+		directory = directory || sel.info.IsDir()
 	}
 	for _, parent := range parents {
 		if opts.UID >= 0 || opts.GID >= 0 {
@@ -294,7 +345,7 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 				return err
 			}
 		}
-		if opts.Mode != nil {
+		if opts.Mode != nil && !unpacked {
 			if err := dest.Root.Chmod(parent, opts.Mode.Perm()); err != nil {
 				return err
 			}
@@ -439,7 +490,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 		}
 	}
 	if len(sources) > 1 && !strings.HasSuffix(destination, "/") {
-		return fmt.Errorf("multiple COPY sources require a destination ending in /: %q", destination)
+		return ErrFallbackCopy
 	}
 	dstLayerSet := make(map[string]bool, len(dstLayers))
 	for _, layer := range dstLayers {
@@ -448,7 +499,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 	shared := slices.ContainsFunc(srcLayers, func(layer string) bool { return dstLayerSet[layer] })
 
 	for _, pattern := range sources {
-		if strings.ContainsAny(pattern, "*?[\\") {
+		if strings.ContainsAny(pattern, globCharacters) {
 			return ErrFallbackCopy
 		}
 		if _, err := archivePath(strings.TrimPrefix(pattern, "/")); err != nil {
@@ -487,6 +538,9 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				return ErrFallbackCopy
 			}
 			if !found {
+				if !ignoreOwnership && uid >= 0 {
+					return ErrFallbackCopy // New parents take the requested owner.
+				}
 				break
 			}
 			if info.Mode()&os.ModeSymlink != 0 {
@@ -662,6 +716,11 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 				if err := ensureDir(target); err != nil {
 					return err
 				}
+				if relUnderSrc == "" {
+					// Only what is in the source directory keeps its metadata. An
+					// existing destination gets its own mode back below.
+					return os.Chmod(filepath.Join(upperDir, target), 0o755)
+				}
 				o, g := ownership(info)
 				if !ignoreOwnership {
 					if uid >= 0 {
@@ -671,9 +730,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 						g = gid
 					}
 				}
-				if target != "." {
-					dirs = append(dirs, mkdirOp{dstRel: target, info: info, uid: o, gid: g})
-				}
+				dirs = append(dirs, mkdirOp{dstRel: target, info: info, uid: o, gid: g})
 			case info.Mode()&os.ModeSymlink != 0:
 				linkTarget, err := os.Readlink(fullPath)
 				if err != nil {
@@ -1180,22 +1237,38 @@ func walkMergedLayers(ctx context.Context, layers []string, rootRel string, visi
 	return walkDir("", rootLayers)
 }
 
-func selectSources(ctx context.Context, f *FS, sources []string, matcher *patternmatcher.PatternMatcher) ([]selection, error) {
-	if len(sources) == 0 {
-		return nil, errors.New("COPY has no sources")
+func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternmatcher.PatternMatcher) ([]selection, error) {
+	if len(sources.Paths) == 0 {
+		return nil, errors.New("no sources to copy")
+	}
+	var exclude *patternmatcher.PatternMatcher
+	if len(sources.Exclude) > 0 {
+		var err error
+		if exclude, err = patternmatcher.New(sources.Exclude); err != nil {
+			return nil, fmt.Errorf("--exclude: %w", err)
+		}
 	}
 	var selected []selection
-	for _, pattern := range sources {
-		name := strings.TrimPrefix(pattern, "/")
-		if _, err := archivePath(name); err != nil {
+	for _, source := range sources.Paths {
+		if _, err := archivePath(strings.TrimPrefix(source, "/")); err != nil {
 			return nil, err
 		}
-		matches, err := expandGlob(f, path.Clean(name))
+		root, below := source, ""
+		if sources.Parents {
+			var pivot bool
+			if root, below, pivot = strings.Cut(source, "/./"); !pivot {
+				root, below = "", source
+			}
+			below = strings.TrimPrefix(path.Clean("/"+below), "/")
+		}
+		// Like BuildKit, only a path without wildcards has to exist.
+		optional := strings.ContainsAny(source, globCharacters)
+		matches, err := expandGlob(f, path.Clean(strings.TrimPrefix(root, "/")))
 		if err != nil {
 			return nil, err
 		}
-		if len(matches) == 0 {
-			return nil, fmt.Errorf("COPY source %q does not exist", pattern)
+		if len(matches) == 0 && !optional {
+			return nil, fmt.Errorf("source %q does not exist", source)
 		}
 		found := false
 		for _, match := range matches {
@@ -1205,11 +1278,11 @@ func selectSources(ctx context.Context, f *FS, sources []string, matcher *patter
 			}
 			info, err := f.Root.Lstat(resolved)
 			if err != nil {
-				return nil, fmt.Errorf("read COPY source %q: %w", match, err)
+				return nil, fmt.Errorf("read source %q: %w", match, err)
 			}
 			if info.Mode()&os.ModeSymlink != 0 {
-				if matcher != nil {
-					excluded, err := matcher.MatchesOrParentMatches(resolved)
+				if ignore != nil {
+					excluded, err := ignore.MatchesOrParentMatches(resolved)
 					if err != nil {
 						return nil, err
 					}
@@ -1222,27 +1295,32 @@ func selectSources(ctx context.Context, f *FS, sources []string, matcher *patter
 					return nil, err
 				}
 				if info, err = f.Root.Lstat(resolved); err != nil {
-					return nil, fmt.Errorf("read COPY source %q: %w", match, err)
+					return nil, fmt.Errorf("read source %q: %w", match, err)
 				}
 			}
-			var entries []entry
-			if err := walkSource(ctx, f, resolved, info, matcher, &entries); err != nil {
+			walk := sourceWalk{ctx: ctx, f: f, root: resolved, ignore: ignore, exclude: exclude}
+			if below == "" {
+				err = walk.visit(resolved, info)
+			} else {
+				err = walk.visitBelow(below)
+			}
+			if err != nil {
 				return nil, err
 			}
-			if len(entries) > 0 {
-				selected = append(selected, selection{match, resolved, info, entries})
-				found = true
+			if len(walk.entries) > 0 {
+				selected = append(selected, selection{match, resolved, info, walk.entries})
 			}
+			found = found || walk.found
 		}
-		if !found {
-			return nil, fmt.Errorf("COPY source %q is excluded by .dockerignore", pattern)
+		if !found && !optional {
+			return nil, fmt.Errorf("source %q does not exist or .dockerignore excludes it", source)
 		}
 	}
 	return selected, nil
 }
 
 func expandGlob(f *FS, pattern string) ([]string, error) {
-	if !strings.ContainsAny(pattern, "*?[\\") {
+	if !strings.ContainsAny(pattern, globCharacters) {
 		return []string{pattern}, nil
 	}
 	parts := strings.Split(pattern, "/")
@@ -1281,25 +1359,94 @@ func expandGlob(f *FS, pattern string) ([]string, error) {
 	return candidates, nil
 }
 
-func walkSource(ctx context.Context, f *FS, name string, info fs.FileInfo, matcher *patternmatcher.PatternMatcher, entries *[]entry) error {
-	if err := ctx.Err(); err != nil {
+// sourceWalk collects the entries of one COPY source.
+type sourceWalk struct {
+	ctx             context.Context
+	f               *FS
+	root            string
+	ignore          *patternmatcher.PatternMatcher // Paths in the build context.
+	exclude, within *patternmatcher.PatternMatcher // Paths below root.
+	entries         []entry
+	above           []entry // Directories around the current one that are not selected.
+	found           bool    // .dockerignore leaves something, even if exclude does not.
+}
+
+// visitBelow collects what a --parents pattern matches, with the directories above it.
+func (w *sourceWalk) visitBelow(pattern string) error {
+	var err error
+	if w.within, err = patternmatcher.New([]string{pattern}); err != nil {
+		return fmt.Errorf("--parents: %w", err)
+	}
+	// Only the tree below the directories spelled out in the pattern can match.
+	// Like BuildKit, this does not follow links.
+	start := w.root
+	info, err := w.f.Root.Lstat(start)
+	if err != nil {
 		return err
 	}
-	excluded := false
-	if matcher != nil && name != "." {
-		var err error
-		excluded, err = matcher.MatchesOrParentMatches(name)
-		if err != nil {
+	for part := range strings.SplitSeq(pattern, "/") {
+		if strings.ContainsAny(part, globCharacters) {
+			break
+		}
+		if !info.IsDir() {
+			return nil
+		}
+		if start != w.root {
+			w.above = append(w.above, entry{name: start, info: info, parent: true})
+		}
+		start = path.Join(start, part)
+		if info, err = w.f.Root.Lstat(start); errors.Is(err, fs.ErrNotExist) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 	}
-	if !excluded {
-		*entries = append(*entries, entry{name: name, info: info})
+	return w.visit(start, info)
+}
+
+func (w *sourceWalk) visit(name string, info fs.FileInfo) error {
+	if err := w.ctx.Err(); err != nil {
+		return err
 	}
-	if !info.IsDir() || (excluded && !matcher.Exclusions()) {
+	matches := func(matcher *patternmatcher.PatternMatcher, name string) (bool, error) {
+		if matcher == nil || name == "" || name == "." {
+			return false, nil
+		}
+		return matcher.MatchesOrParentMatches(name)
+	}
+	below := name
+	if w.root != "." {
+		below = strings.TrimPrefix(strings.TrimPrefix(name, w.root), "/")
+	}
+	ignored, err := matches(w.ignore, name)
+	if err != nil {
+		return err
+	}
+	excluded, err := matches(w.exclude, below)
+	if err != nil {
+		return err
+	}
+	w.found = w.found || !ignored
+	included := w.within == nil
+	if !included {
+		if included, err = matches(w.within, below); err != nil {
+			return err
+		}
+	}
+	selected := included && !ignored && !excluded
+	if selected {
+		w.entries = append(append(w.entries, w.above...), entry{name: name, info: info})
+		w.above = w.above[:0]
+	}
+	if !info.IsDir() || (ignored && !w.ignore.Exclusions()) || (excluded && !w.exclude.Exclusions()) {
 		return nil
 	}
-	dir, err := f.Root.Open(name)
+	if !selected && name != w.root {
+		depth := len(w.above)
+		w.above = append(w.above, entry{name: name, info: info, parent: true})
+		defer func() { w.above = w.above[:min(depth, len(w.above))] }()
+	}
+	dir, err := w.f.Root.Open(name)
 	if err != nil {
 		return err
 	}
@@ -1317,7 +1464,7 @@ func walkSource(ctx context.Context, f *FS, name string, info fs.FileInfo, match
 		if name != "." {
 			childName = name + "/" + childName
 		}
-		if err := walkSource(ctx, f, childName, childInfo, matcher, entries); err != nil {
+		if err := w.visit(childName, childInfo); err != nil {
 			return err
 		}
 	}

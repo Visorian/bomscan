@@ -63,16 +63,21 @@ CMD ["/app/dist/index.js"]
 
 func TestUnsupportedSemanticsFailWithSourceLine(t *testing.T) {
 	for _, command := range []string{
-		"ADD archive.tar /app",
+		"ADD https://github.com/example/tool.git#v1 /src",
+		"ADD git@github.com:example/tool.git /src",
+		"ADD --keep-git-dir=true source /app",
 		"COPY --link --chown=app:app source /app",
 		"COPY --chmod=888 source /app",
 		"COPY --chmod=10000 source /app",
-		"COPY --parents source /app",
+		"COPY --from=$STAGE /app /app",
+		"COPY --from=2 /app /app",
+		"COPY --from=Not/An/Image /app /app",
 		"RUN --network=none command",
-		"RUN --mount=type=secret,id=token,target=/run/token command",
-		"RUN --mount=type=bind,from=earlier,source=/app,target=/app,rw command",
+		"RUN --mount=type=secret,id=token,required command",
+		"RUN --mount=type=cache,from=earlier,target=/cache command",
+		"RUN --mount=type=tmpfs,target=/ command",
 		"USER invalid:group:extra",
-		"CMD run-server",
+		"ONBUILD RUN --network=none command",
 	} {
 		t.Run(command, func(t *testing.T) {
 			_, err := recipe.Parse(strings.NewReader("FROM scratch AS earlier\nFROM scratch AS production\n" + command + "\n"))
@@ -80,6 +85,14 @@ func TestUnsupportedSemanticsFailWithSourceLine(t *testing.T) {
 				t.Fatalf("expected source-located rejection, got %v", err)
 			}
 		})
+	}
+}
+
+func TestGitSourceErrorHidesCredentials(t *testing.T) {
+	for _, source := range []string{"https://secret@example.com/a.git", "https://user:secret@example.com/a.git", "ssh://secret@example.com/a"} {
+		if _, err := recipe.Parse(strings.NewReader("FROM scratch\nADD " + source + " /\n")); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%s: %v", source, err)
+		}
 	}
 }
 
@@ -175,7 +188,6 @@ STOPSIGNAL "$STOP_SIG"
 func TestInvalidStageDependenciesFailBeforePlanning(t *testing.T) {
 	for _, dockerfile := range []string{
 		"FROM scratch AS production\nCOPY --from=later /app /app\nFROM scratch AS later\n",
-		"FROM scratch AS production\nCOPY --from=missing /app /app\n",
 		"FROM scratch AS production\nCOPY --from=production /app /app\n",
 		"FROM scratch AS same\nFROM scratch AS same\n",
 	} {
@@ -263,5 +275,33 @@ RUN --mount=type=bind,from=base,source=/b,target=/b echo ok
 	}
 	if !reflect.DeepEqual(plan.Dependencies, wantDeps) {
 		t.Fatalf("dependencies = %v, want %v", plan.Dependencies, wantDeps)
+	}
+}
+
+func TestImageSourcesArePlannedAfterDeclaredStages(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader(`FROM alpine AS builder
+COPY --from=ghcr.io/example/tool:1 /tool /bin/
+RUN --mount=from=alpine,target=/image true
+FROM scratch AS production
+COPY --from=builder /bin/tool /tool
+COPY --from=ghcr.io/example/tool:1 /license /license
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both images follow the two declared stages, but build before what reads them.
+	for target, want := range map[string][]int{"": {2, 3, 0, 1}, "production": {2, 3, 0, 1}, "builder": {2, 3, 0}} {
+		order, err := planOrder(parsed, target)
+		if err != nil || !reflect.DeepEqual(order, want) {
+			t.Fatalf("plan %q = %v, %v; want %v", target, order, err, want)
+		}
+	}
+	if image := parsed.Stages[2]; image.BaseName != "ghcr.io/example/tool:1" || len(image.Commands) != 0 {
+		t.Fatalf("image source = %+v", image)
+	}
+	for _, target := range []string{"alpine", "2"} {
+		if _, err := parsed.PlanGraph(target); err == nil {
+			t.Errorf("target %q selected an image that is only a source", target)
+		}
 	}
 }

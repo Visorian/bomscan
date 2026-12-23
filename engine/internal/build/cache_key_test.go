@@ -67,13 +67,13 @@ RUN make check
 	}{
 		{name: "ARG", want: "cd774105f03ced91bed54c531507d82726e72f1bdfee79dec5d5fc0e485f52ae"},
 		{name: "ENV", want: "06b7548dff5ee994b25a3f09ab223edd84b00d2d299199fe4f87bf10c166243d"},
-		{name: "COPY --chown without group", want: "fdc8b43ad15c39c665a0c9b63473700f8f738b84a18d63802e63280ceba77f92"},
-		{name: "USER without group", want: "9224288d7dd6e00c217d52608037f54c8aff69908b204fa90fd2c33fb82e255d"},
-		{name: "COPY --chown with primary group", want: "6ae84d6c18480be501bee6cb247d92f5bc10bfa12d5ea48bb8f8d010f7a85c9c"},
-		{name: "trailing COPY --chown", trailingCopy: true, want: "b7e02f49e16d416ded9190b39032edaa6de2eb6ba8f8584712d98ab018739fab"},
-		{name: "RUN with shims", want: "d7ff7802557e3f4feeac4b77c48104c9d5339f2330408582cf57e3aa383ccf5b"},
-		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "af050bed262b1095a8d795da45f89322b74a0776d49aa05451b60bab43397285"},
-		{name: "RUN without shims", noShims: true, want: "5221a2f35824d07c5dfeebffaa8d8c202b4c07a53e2a7f8d156f18c2903993f7"},
+		{name: "COPY --chown without group", want: "adf3df5c9617c7dba5c4f8bd12d175915a6dfa785874ef3e0a1c91cf7aff43f6"},
+		{name: "USER without group", want: "848d8b02f62c203508de4968423d28777cd5ca6e2a157fd2e48c770f07f5def1"},
+		{name: "COPY --chown with primary group", want: "4b0def25f07cebce0e6f0a16c20cbee70d1a69848794d19345852df3446fe26d"},
+		{name: "trailing COPY --chown", trailingCopy: true, want: "aa98bfaebc221aa7350b5c8b94ad6fedf235905438e94a90a9b85e8aa17e38a2"},
+		{name: "RUN with shims", want: "f2d01e28c05d7b8fe07dcf88812aa2fe00ee40bd8fe61e32b4d404b2da52ce7c"},
+		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "c5edb788e7c05df3eab5afab54131e551f03e800de267327de68b61661380626"},
+		{name: "RUN without shims", noShims: true, want: "18384c75794f786fd75b52e9259dcf229096b262a9f21b218739b8ac49a91e7c"},
 	}
 	if len(steps) != len(commands) {
 		t.Fatalf("%d steps for %d commands", len(steps), len(commands))
@@ -85,7 +85,7 @@ RUN make check
 			// Reuse the pre-upgrade key unless a Go toolchain might be on PATH.
 			layer := t.TempDir()
 			s.Layers = []string{layer}
-			const oldKey = "313f3eac7f209c2a5a1b43cab063896b1efc9dee793c855ce1034fb25eb2bcab"
+			const oldKey = "8205272aa7488e016c17a5f21bce86419e85a3a1720885e9ff18c3430203b5ea"
 			plain, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], false, step.goStubID, true)
 			if !errors.Is(err, errWarmMiss) || plain.Key != oldKey {
 				t.Errorf("RUN without Go lost its existing snapshot key: %s (%v)", plain.Key, err)
@@ -116,6 +116,27 @@ RUN make check
 			}
 		}
 		s = next
+	}
+}
+
+// `ADD file /\$NAME` writes another file with another escape character, although the
+// text of the instruction and all variables are the same.
+func TestCacheKeysDependOnTheEscapeCharacter(t *testing.T) {
+	keys := make(map[string]bool)
+	for _, directive := range []string{"", "# escape=`\n"} {
+		parsed, err := recipe.Parse(strings.NewReader(directive + "FROM scratch\nENV NAME=value\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &engine{recipe: parsed}
+		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[s.Key] = true
+	}
+	if len(keys) != 2 {
+		t.Error("the same instruction has one key with different escape characters")
 	}
 }
 

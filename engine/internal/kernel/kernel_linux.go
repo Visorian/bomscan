@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -179,9 +180,10 @@ func InitMapped() error {
 }
 
 type Mount struct {
-	Source   string
+	Source   string // Empty for a tmpfs.
 	Target   string
 	ReadOnly bool
+	Size     int64 // Limits a tmpfs. Zero keeps the kernel's default.
 }
 
 type RunSpec struct {
@@ -270,26 +272,6 @@ func ExecRun() error {
 		}
 		return filepath.Join(spec.Root, rel), err
 	}
-	for _, m := range spec.Mounts {
-		info, err := os.Stat(m.Source)
-		if err != nil {
-			return err
-		}
-		dest, err := target(m.Target, info.IsDir())
-		if err != nil {
-			return err
-		}
-		if err := unix.Mount(m.Source, dest, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
-			return err
-		}
-		if m.ReadOnly {
-			// Recursive mount_setattr also protects nested mounts in the source.
-			if err := unix.MountSetattr(unix.AT_FDCWD, dest, unix.AT_RECURSIVE,
-				&unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV}); err != nil {
-				return err
-			}
-		}
-	}
 	proc, err := target("/proc", true)
 	if err != nil {
 		return err
@@ -334,6 +316,45 @@ func ExecRun() error {
 	}
 	if err := os.Mkdir(filepath.Join(dev, "shm"), 0777|os.ModeSticky); err != nil {
 		return err
+	}
+	// Mount parents first, so a mount at /app does not hide one at /app/cache.
+	slices.SortStableFunc(spec.Mounts, func(a, b Mount) int { return strings.Compare(a.Target, b.Target) })
+	for _, m := range spec.Mounts {
+		if m.Source == "" {
+			dest, err := target(m.Target, true)
+			if err != nil {
+				return err
+			}
+			flags, options := uintptr(unix.MS_NOSUID|unix.MS_NODEV), ""
+			if m.ReadOnly {
+				flags |= unix.MS_RDONLY
+			}
+			if m.Size > 0 { // size=0 leaves no space at all.
+				options = fmt.Sprintf("size=%d", m.Size)
+			}
+			if err := unix.Mount("tmpfs", dest, "tmpfs", flags, options); err != nil {
+				return fmt.Errorf("mount tmpfs at %s: %w", m.Target, err)
+			}
+			continue
+		}
+		info, err := os.Stat(m.Source)
+		if err != nil {
+			return err
+		}
+		dest, err := target(m.Target, info.IsDir())
+		if err != nil {
+			return err
+		}
+		if err := unix.Mount(m.Source, dest, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+			return err
+		}
+		if m.ReadOnly {
+			// Recursive mount_setattr also protects nested mounts in the source.
+			if err := unix.MountSetattr(unix.AT_FDCWD, dest, unix.AT_RECURSIVE,
+				&unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV}); err != nil {
+				return err
+			}
+		}
 	}
 	resolv, err := target("/etc/resolv.conf", false)
 	if err != nil {

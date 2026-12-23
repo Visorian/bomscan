@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
@@ -74,6 +75,9 @@ func scheduleStages(r *recipe.Recipe, plan *recipe.StagePlan) ([]stageTask, []in
 			if !ok {
 				continue
 			}
+			if runCmd.Expand(func(value string) (string, error) { return value, nil }) != nil {
+				dynamicCache = true // Its mounts are unknown until variables are expanded.
+			}
 			for _, m := range instructions.GetMounts(runCmd) {
 				if m.From != "" {
 					firstRead = min(firstRead, i)
@@ -87,7 +91,7 @@ func scheduleStages(r *recipe.Recipe, plan *recipe.StagePlan) ([]stageTask, []in
 				}
 				id := m.CacheID
 				if id == "" {
-					id = m.Target
+					id = path.Clean(m.Target)
 				}
 				cacheIDs = append(cacheIDs, id)
 			}

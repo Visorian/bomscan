@@ -2,12 +2,19 @@ package rootfs
 
 import (
 	"archive/tar"
+	"bufio"
+	"bytes"
 	"cmp"
+	"compress/bzip2"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -59,7 +66,7 @@ func unpackLayers(ctx context.Context, f *FS, layers []v1.Layer, empty bool) err
 				err := ctx.Err()
 				if err == nil {
 					if i == 0 && empty {
-						err = applyLayerDirect(ctx, f, open, copyBuf)
+						err = applyLayerDirect(ctx, f, open, CopyOptions{UID: -1, GID: -1}, copyBuf)
 					} else {
 						layer, err = stageLayer(ctx, f, open, copyBuf)
 					}
@@ -138,11 +145,14 @@ type stagedOp struct {
 	header    *tar.Header
 }
 
-func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, error), copyBuf []byte) error {
+func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, error), opts CopyOptions, copyBuf []byte) error {
 	rc := newResolveCache(f)
 	var directories []*tar.Header
 	var links []*tar.Header
 	if err := walkTar(ctx, open, func(h *tar.Header, r io.Reader) error {
+		if opts.Unpack {
+			adaptArchiveEntry(h)
+		}
 		name, err := archivePath(h.Name)
 		if err != nil {
 			return err
@@ -151,13 +161,19 @@ func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 			return nil
 		}
 		base := path.Base(name)
-		if strings.HasPrefix(base, ".wh.") {
+		if strings.HasPrefix(base, ".wh.") && !opts.Unpack {
 			// On an empty root there are no lower-layer entries to resolve parents against;
 			// validate whiteout syntax without resolving against already-extracted same-layer entries.
 			if _, _, err := validateWhiteoutName(name, base); err != nil {
 				return err
 			}
 			return nil
+		}
+		if opts.UID >= 0 {
+			h.Uid = opts.UID
+		}
+		if opts.GID >= 0 {
+			h.Gid = opts.GID
 		}
 		if h.Typeflag == tar.TypeLink {
 			cp := *h
@@ -179,6 +195,108 @@ func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 		return err
 	}
 	return restoreDirectories(f, rc, directories)
+}
+
+// adaptArchiveEntry accepts what an image layer must not contain but archives do.
+// Like BuildKit, it keeps every name below the destination and leaves out the
+// attributes a user namespace cannot set, such as SELinux labels.
+func adaptArchiveEntry(h *tar.Header) {
+	h.Name = strings.TrimPrefix(path.Clean("/"+h.Name), "/")
+	if h.Typeflag == tar.TypeLink {
+		h.Linkname = strings.TrimPrefix(path.Clean("/"+h.Linkname), "/")
+	}
+	maps.DeleteFunc(h.Xattrs, func(name, _ string) bool {
+		return strings.HasPrefix(name, "trusted.") || strings.HasPrefix(name, "security.") && name != "security.capability"
+	})
+}
+
+var errXZ = errors.New("ADD cannot read xz files, use COPY to keep them packed")
+
+// unpackArchive extracts an ADD source and reports whether it was a tar archive.
+func unpackArchive(ctx context.Context, source, dest *FS, archive entry, destination string, opts CopyOptions) (bool, error) {
+	probe, err := openArchive(source, archive.name, nil)
+	if errors.Is(err, errXZ) {
+		return false, err
+	}
+	if err != nil {
+		return false, nil // Not compressed data after all, so a file to copy.
+	}
+	_, tarErr := tar.NewReader(probe).Next()
+	if err := probe.Close(); err != nil {
+		return false, err
+	}
+	if tarErr != nil {
+		return false, nil
+	}
+	resolved, err := dest.Resolve(destination, true)
+	if err != nil {
+		return false, err
+	}
+	if _, err := dest.Root.Stat(resolved); errors.Is(err, fs.ErrNotExist) {
+		if err := dest.MkdirAllExact(resolved, 0o755); err != nil {
+			return false, err
+		}
+		if err := dest.Root.Chown(resolved, opts.UID, opts.GID); err != nil {
+			return false, err
+		}
+	} else if err != nil {
+		return false, err
+	}
+	root, err := dest.Root.OpenRoot(resolved)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	if !opts.Chown {
+		opts.UID, opts.GID = -1, -1
+	}
+	open := func() (io.ReadCloser, error) { return openArchive(source, archive.name, archive.check) }
+	return true, applyLayerDirect(ctx, &FS{Root: root}, open, opts, make([]byte, 256*1024))
+}
+
+// checkedFile fails on Close if the content is not what the build planned to read.
+type checkedFile struct {
+	file   *os.File
+	name   string
+	digest string
+	hash   hash.Hash
+}
+
+func (f *checkedFile) Read(p []byte) (int, error) {
+	n, err := f.file.Read(p)
+	f.hash.Write(p[:n])
+	return n, err
+}
+
+func (f *checkedFile) Close() error {
+	_, err := io.Copy(io.Discard, f) // What follows the archive counts too.
+	if err == nil && hex.EncodeToString(f.hash.Sum(nil)) != f.digest {
+		err = changedInput(f.name)
+	}
+	return errors.Join(err, f.file.Close())
+}
+
+func openArchive(source *FS, name string, check *inputStamp) (io.ReadCloser, error) {
+	file, err := source.Root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	var in io.ReadCloser = file
+	if check != nil {
+		in = &checkedFile{file, name, check.digest, sha256.New()}
+	}
+	br := bufio.NewReaderSize(in, 256*1024)
+	if tar, err := decompress(br, in); tar != nil || err != nil {
+		return tar, err
+	}
+	magic, _ := br.Peek(6)
+	switch {
+	case bytes.HasPrefix(magic, []byte("BZh")):
+		return &compositeReadCloser{Reader: bzip2.NewReader(br), closers: []io.Closer{in}}, nil
+	case bytes.Equal(magic, []byte("\xfd7zXZ\x00")):
+		return nil, errors.Join(errXZ, in.Close())
+	}
+	return &compositeReadCloser{Reader: br, closers: []io.Closer{in}}, nil
 }
 
 // stagedLayer holds a decompressed layer until the layers below it are merged.
@@ -549,6 +667,14 @@ func walkTar(ctx context.Context, open func() (io.ReadCloser, error), visit func
 		}
 		if err != nil {
 			return cmp.Or(err, r.Close())
+		}
+		switch h.Typeflag {
+		case tar.TypeChar, tar.TypeBlock, tar.TypeFifo:
+			// A user namespace cannot create devices, and RUN mounts its own /dev.
+			// Named pipes have no content.
+			continue
+		case tar.TypeXGlobalHeader:
+			continue
 		}
 		if err := visit(h, tr); err != nil {
 			return cmp.Or(err, r.Close())

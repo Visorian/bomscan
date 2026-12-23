@@ -17,8 +17,13 @@ For a repository whose CI publishes no image SBOM, Bomscan can compute one itsel
 - **Display.** Findings labels computed images as `<service> (computed)` and notes they were rebuilt without attestation; Inventory records the commit, tags, Dockerfile, tool hashes, filesystem fingerprint, and limits.
 - **Limits and trust.**
   - Builds execute `RUN` commands as your user with host networking. Enable computed SBOMs only for repositories you trust, or run Bomscan on an isolated host. Ambient registry credentials (such as `DOCKER_CONFIG`) reach the native engine for private base images; the GitHub token does not.
-  - The builder treats `VOLUME` as runtime metadata. `COPY --chmod` takes an octal mode. When combining `--link` with `--chown`, use numeric IDs. `ADD`, `ONBUILD`, heredocs, `RUN --network` and secret, SSH or tmpfs mounts fail with the offending line. `CMD` and `ENTRYPOINT` require JSON form. Settings builds the final stage.
-  - Mutable base tags, unlocked installs, and package upgrades resolve at build time and may differ from earlier CI builds. Cached `RUN` snapshots never expire; remove the cache to force fresh dependency resolution.
+  - The builder follows BuildKit's Dockerfile syntax, with these limits:
+    - `RUN --network`, `--security` and `--device`, `ADD` from a Git repository, required secret or SSH mounts, and cache mounts with `from` or `source` fail with the offending line. So do `.xz` files in `ADD` and base images with `ONBUILD` instructions.
+    - `--chmod` takes an octal mode. When combining `--link` with `--chown`, use numeric IDs.
+    - Optional secret and SSH mounts stay empty, as in a Docker build that passes no secret.
+    - `VOLUME` is runtime metadata.
+  - Settings builds the final stage.
+  - Mutable base tags, unlocked installs, and package upgrades resolve at build time and may differ from earlier CI builds. Cached `RUN` steps and `ADD` downloads never expire; remove the cache to force fresh dependency resolution.
   - Build arguments, secrets, and Git history beyond the commit and its tags are not passed. The filesystem fingerprint is not a registry digest, and nothing attests a computed SBOM.
   - Builds require the target's own memory and disk (Umami required ~10 GiB). Native cache files live in `.data/engine-cache` (or `BOMSCAN_CACHE_DIR`) without eviction and hold files owned by subordinate IDs; remove the cache from a user namespace with matching ID maps, for example `unshare --map-root-user --map-users=1:<start>:<count> --map-groups=1:<start>:<count> -- rm -rf .data/engine-cache` using the ranges from `/etc/subuid` and `/etc/subgid`.
 

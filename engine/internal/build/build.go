@@ -2,6 +2,7 @@ package build
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -31,6 +33,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 	"github.com/moby/patternmatcher"
 	"golang.org/x/sys/unix"
@@ -55,6 +58,9 @@ const (
 	// userPrimaryGroupMarker is in the key of every step that runs as a USER
 	// without a group. Bump it when resolving that user's primary group changes.
 	userPrimaryGroupMarker = "user-primary-group-v2"
+	// argOverEnvMarker is in the key of every step where an ARG replaces an ENV
+	// declared before it. Bump it when the value that such a step sees changes.
+	argOverEnvMarker = "arg-over-env-v1"
 	// copyTrailingNoChownMarker is in the key of a trailing COPY --chown whose
 	// ownership SBOM mode ignores. Bump it when that COPY's ownership handling
 	// changes.
@@ -62,6 +68,9 @@ const (
 	// copyChownMarker is in the key of a COPY --chown that names a user without
 	// a group. Bump it when COPY resolves that user's primary group differently.
 	copyChownMarker = "copy-chown-v2"
+	// copyMarker is in the key of every COPY and ADD. Bump it when they write other
+	// files, owners or modes for the same inputs.
+	copyMarker = "copy-v2"
 	// runMarker is in the key of every RUN. Bump it when the way a RUN executes
 	// (mounts, environment, namespaces) changes what it leaves behind.
 	runMarker = "run-v2"
@@ -389,8 +398,6 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 		options:       options,
 		recipe:        r,
 		warmCheckOnly: warmCheckOnly,
-		states:        make([]state, len(r.Stages)),
-		roots:         make([]string, len(r.Stages)),
 		bases:         make(map[string]cachedBase),
 		baseCalls:     make(map[string]*baseCall),
 		log:           newSyncWriter(options.Log),
@@ -403,7 +410,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	parseLex := shell.NewLex(r.EscapeToken)
 	e.global = map[string]string{"TARGETOS": "linux", "TARGETARCH": runtime.GOARCH, "TARGETPLATFORM": options.Platform.String(), "BUILDPLATFORM": "linux/" + runtime.GOARCH, "BUILDOS": "linux", "BUILDARCH": runtime.GOARCH, "TARGETVARIANT": options.Platform.Variant}
 	for _, command := range r.MetaArgs {
-		if err := e.applyArgs(parseLex, e.global, &command); err != nil {
+		if err := e.applyArgs(parseLex, nil, e.global, &command); err != nil {
 			return nil, err
 		}
 	}
@@ -422,10 +429,15 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 			}
 		}
 	}
+	if err := r.ExpandTriggers(); err != nil {
+		return nil, err
+	}
 	plan, err := r.PlanGraph(options.Target)
 	if err != nil {
 		return nil, err
 	}
+	e.states = make([]state, len(r.Stages))
+	e.roots = make([]string, len(r.Stages))
 	e.slice = analyzeSlice(r, plan, options.Strict, options.NoShims)
 	order := plan.Order
 	if !warmCheckOnly {
@@ -954,6 +966,19 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 	return s, digest, missed, nil
 }
 
+// arguments returns the process a command line starts, through the stage's shell
+// unless the line is in JSON form.
+func (s state) arguments(line instructions.ShellDependantCmdLine) []string {
+	if !line.PrependShell {
+		return slices.Clone(line.CmdLine)
+	}
+	shell := slices.Clone(s.Config.Shell)
+	if len(shell) == 0 {
+		shell = []string{"/bin/sh", "-c"}
+	}
+	return append(shell, strings.Join(line.CmdLine, " "))
+}
+
 func clone(s state) state {
 	s.Layers = slices.Clone(s.Layers)
 	s.Config = *s.Config.DeepCopy()
@@ -969,13 +994,16 @@ func cloneMap(m map[string]string) map[string]string {
 	return result
 }
 
-func (e *engine) env(s state) map[string]string {
-	env := cloneMap(s.Args)
-	for _, item := range s.Config.Env {
+// environment merges ENV and ARG. An argument is only in args if it was declared
+// after an ENV of the same name, since the later of the two counts.
+func environment(env []string, args map[string]string) map[string]string {
+	result := make(map[string]string, len(env)+len(args))
+	for _, item := range env {
 		key, value, _ := strings.Cut(item, "=")
-		env[key] = value
+		result[key] = value
 	}
-	return env
+	maps.Copy(result, args)
+	return result
 }
 
 func expandWord(lex *shell.Lex, value string, env map[string]string) (string, error) {
@@ -994,22 +1022,18 @@ func (m mapEnv) Keys() []string {
 	return keys
 }
 
-func (e *engine) applyArgs(lex *shell.Lex, env map[string]string, command *instructions.ArgCommand) error {
+func (e *engine) applyArgs(lex *shell.Lex, env []string, args map[string]string, command *instructions.ArgCommand) error {
 	for _, arg := range command.Args {
 		if value, ok := e.options.Args[arg.Key]; ok {
-			env[arg.Key] = value
-			continue
-		}
-		if arg.Value != nil {
-			value, err := expandWord(lex, *arg.Value, env)
+			args[arg.Key] = value
+		} else if arg.Value != nil {
+			value, err := expandWord(lex, *arg.Value, environment(env, args))
 			if err != nil {
 				return err
 			}
-			env[arg.Key] = value
-		} else if _, ok := env[arg.Key]; !ok {
-			if value, ok := e.global[arg.Key]; ok {
-				env[arg.Key] = value
-			}
+			args[arg.Key] = value
+		} else if value, ok := e.global[arg.Key]; ok {
+			args[arg.Key] = value
 		}
 	}
 	return nil
@@ -1024,7 +1048,7 @@ func pathsOverlap(a, b string) bool {
 
 func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
-	expand := func(value string) (string, error) { return expandWord(lex, value, e.env(s)) }
+	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
 		if _, isArg := command.(*instructions.ArgCommand); !isArg {
 			if err := expandable.Expand(expand); err != nil {
@@ -1032,23 +1056,41 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			}
 		}
 	}
+	if expandable, ok := command.(instructions.SupportsSingleWordExpansionRaw); ok {
+		// Heredoc contents keep their quotes.
+		raw := shell.NewLex('\\')
+		raw.SkipProcessQuotes = true
+		if err := expandable.ExpandRaw(func(value string) (string, error) { return expandWord(raw, value, environment(s.Config.Env, s.Args)) }); err != nil {
+			return s, false, err
+		}
+	}
 	keyData := s.Key + "\n" + fmt.Sprint(command)
+	if e.recipe.EscapeToken != parser.DefaultEscapeToken {
+		keyData += "\nescape:" + string(e.recipe.EscapeToken)
+	}
 	if s.CommitID != "" {
 		keyData += "\nparent-commit:" + s.CommitID
 	}
 	if s.Config.User != "" && !strings.Contains(s.Config.User, ":") {
 		keyData += "\n" + userPrimaryGroupMarker
 	}
+	for key := range s.Args {
+		if hasEnv(s.Config.Env, key) {
+			keyData += "\n" + argOverEnvMarker
+			break
+		}
+	}
 	var mutate func(string) error
 	var directUpper func(string) error
 	switch c := command.(type) {
 	case *instructions.ArgCommand:
-		if err := e.applyArgs(lex, s.Args, c); err != nil {
+		if err := e.applyArgs(lex, s.Config.Env, s.Args, c); err != nil {
 			return s, false, err
 		}
 	case *instructions.EnvCommand:
 		for _, pair := range c.Env {
 			s.Config.Env = setEnv(s.Config.Env, pair.Key, pair.Value, c.Unset)
+			delete(s.Args, pair.Key)
 		}
 	case *instructions.LabelCommand:
 		if s.Config.Labels == nil {
@@ -1114,7 +1156,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		s.Config.User = c.User
-	case *instructions.HealthCheckCommand, *instructions.MaintainerCommand:
+	case *instructions.HealthCheckCommand, *instructions.MaintainerCommand, *instructions.OnbuildCommand:
 		// Image metadata does not change the filesystem being cataloged.
 		return s, false, nil
 	case *instructions.VolumeCommand:
@@ -1135,10 +1177,10 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		s.Config.StopSignal = c.Signal
 	case *instructions.CmdCommand:
-		s.Config.Cmd = slices.Clone(c.CmdLine)
+		s.Config.Cmd = s.arguments(c.ShellDependantCmdLine)
 		return s, false, nil
 	case *instructions.EntrypointCommand:
-		s.Config.Entrypoint = slices.Clone(c.CmdLine)
+		s.Config.Entrypoint = s.arguments(c.ShellDependantCmdLine)
 		s.Config.Cmd = nil
 		return s, false, nil
 	case *instructions.ShellCommand:
@@ -1158,90 +1200,14 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			s.Config.ExposedPorts[port] = struct{}{}
 		}
 		return s, false, nil
-	case *instructions.CopyCommand:
-		mode, err := recipe.CopyMode(c.Chmod)
+	case *instructions.CopyCommand, *instructions.AddCommand:
+		var key string
+		var err error
+		key, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy)
 		if err != nil {
 			return s, false, err
 		}
-		fromStage := -1
-		var planned *rootfs.CopyPlan
-		uid, gid := 0, 0
-		if c.From != "" {
-			index, _ := e.recipe.StageIndex(c.From)
-			fromStage = index
-			keyData += "\n" + e.states[index].Key
-			if cid := e.states[index].CommitID; cid != "" {
-				keyData += "\nfrom-commit:" + cid
-			}
-			uid, gid = -1, -1
-		} else {
-			planned, err = e.context.Plan(ctx, c.SourcePaths)
-			if err != nil {
-				return s, false, err
-			}
-			keyData += "\n" + planned.Digest
-		}
-		ignoreOwnership := !e.options.Strict && trailingCopy
-		if c.Chown != "" {
-			if err := recipe.ValidateCopyOwner(c.Chown, c.Link); err != nil {
-				return s, false, err
-			}
-			if ignoreOwnership {
-				keyData += "\n" + copyTrailingNoChownMarker
-			} else if !strings.Contains(c.Chown, ":") {
-				keyData += "\n" + copyChownMarker
-			}
-		}
-		dest := imagePath(s.Config.WorkingDir, c.DestPath)
-		if strings.HasSuffix(c.DestPath, "/") || c.DestPath == "." || c.DestPath == "./" {
-			dest += "/"
-		}
-		// BuildKit's dispatchCopy merges a fresh layer for --link, ignoring
-		// prior destination symlinks. With --chmod it uses the current
-		// filesystem instead, even when --link is also present.
-		linked := c.Link && mode == nil
-		if fromStage >= 0 && allowHardlinkCopy && !linked && mode == nil {
-			srcLayers := slices.Clone(e.states[fromStage].Layers)
-			dstLayers := slices.Clone(s.Layers)
-			directUpper = func(upperDir string) error {
-				linkUID, linkGID := uid, gid
-				if !ignoreOwnership && c.Chown != "" {
-					if !strings.Contains(c.Chown, ":") && strings.Trim(c.Chown, "0123456789") == "" {
-						linkUID, err = strconv.Atoi(c.Chown)
-						linkGID = linkUID
-					} else {
-						// Symbolic --chown when ownership matters falls back to mounted Copy.
-						return rootfs.ErrFallbackCopy
-					}
-				}
-				return rootfs.CopyFromLayers(ctx, srcLayers, dstLayers, upperDir, c.SourcePaths, dest, linkUID, linkGID, ignoreOwnership)
-			}
-		}
-		mutate = func(root string) error {
-			if !ignoreOwnership && c.Chown != "" {
-				if !strings.Contains(c.Chown, ":") && strings.Trim(c.Chown, "0123456789") == "" {
-					uid, err = strconv.Atoi(c.Chown)
-					gid = uid
-				} else {
-					uid, gid, err = kernel.UserIDs(root, c.Chown)
-				}
-				if err != nil {
-					return fmt.Errorf("resolve COPY --chown %q: %w", c.Chown, err)
-				}
-			}
-			opts := rootfs.CopyOptions{UID: uid, GID: gid, Mode: mode, Link: linked}
-			if planned != nil {
-				return planned.Copy(ctx, root, dest, opts)
-			}
-			source, err := e.stageRoot(fromStage)
-			if err != nil {
-				return err
-			}
-			return rootfs.Copy(ctx, source, root, c.SourcePaths, dest, opts, nil)
-		}
-		if linked {
-			directUpper = mutate
-		}
+		keyData += key
 	case *instructions.RunCommand:
 		keyData += "\n" + runMarker
 		if !e.options.Strict && !e.options.NoShims {
@@ -1260,8 +1226,36 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if e.goProxyCfg.Enabled() && !hasEffectiveEnv(s, "GOPROXY") {
 			keyData += "\n" + e.goProxyCfg.SnapshotKey()
 		}
+		if len(c.Files) > 0 {
+			keyData += fmt.Sprintf("\n%#v", c.Files)
+		}
+		binds := make(map[*instructions.Mount]*rootfs.CopyPlan)
 		for _, m := range instructions.GetMounts(c) {
-			if m.From != "" {
+			if m.Type == instructions.MountTypeSecret || m.Type == instructions.MountTypeSSH {
+				continue // Never mounted, so neither needs a target.
+			}
+			if m.CacheID == "" {
+				m.CacheID = path.Clean(m.Target)
+			}
+			if m.Mode != nil || m.UID != nil || m.GID != nil {
+				// BuildKit keeps a separate cache for each owner and mode.
+				mode, uid, gid := cacheMountOwner(m)
+				m.CacheID += fmt.Sprintf("\x00%o %d:%d", mode, uid, gid)
+			}
+			if m.Target = imagePath(s.Config.WorkingDir, m.Target); m.Target == "/" {
+				return s, false, errors.New("RUN mount target must be below /")
+			}
+			if m.Type != instructions.MountTypeBind {
+				continue
+			}
+			if m.From == "" {
+				plan, err := e.context.Plan(ctx, rootfs.Sources{Paths: []string{rootfs.Literal(m.Source)}})
+				if err != nil {
+					return s, false, err
+				}
+				binds[m] = plan
+				keyData += "\n" + plan.Digest
+			} else {
 				index, _ := e.recipe.StageIndex(m.From)
 				keyData += "\n" + e.states[index].Key
 				if cid := e.states[index].CommitID; cid != "" {
@@ -1269,7 +1263,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				}
 			}
 		}
-		mutate = func(root string) error { return e.run(ctx, root, s, c, goStubID) }
+		mutate = func(root string) error { return e.run(ctx, root, s, c, binds, goStubID) }
 	default:
 		return s, false, fmt.Errorf("unsupported command %s", command.Name())
 	}
@@ -1497,19 +1491,21 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, goStubID string) error {
+func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, goStubID string) error {
+	line, script, err := heredocCommand(command)
+	if err != nil {
+		return err
+	}
 	spec := kernel.RunSpec{
 		Root:       root,
 		WorkingDir: s.Config.WorkingDir,
 		User:       s.Config.User,
 		Env:        slices.Clone(s.Config.Env),
-		Args:       slices.Clone(command.CmdLine),
+		Args:       s.arguments(line),
 		StrictSync: e.options.Strict,
 	}
 	for key, value := range s.Args {
-		if !hasEnv(spec.Env, key) {
-			spec.Env = append(spec.Env, key+"="+value)
-		}
+		spec.Env = setEnv(spec.Env, key, value, false)
 	}
 	if !e.options.Strict && !e.options.NoShims {
 		hasGo, hasCargo := detectImageToolchains(root, spec.Env)
@@ -1555,21 +1551,21 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		}
 		spec.Env = append(spec.Env, "GOPROXY="+proxy.EnvValue())
 	}
-	if command.PrependShell {
-		sh := s.Config.Shell
-		if len(sh) == 0 {
-			sh = []string{"/bin/sh", "-c"}
+	if script != nil {
+		directory, err := os.MkdirTemp(e.workspace, "script-")
+		if err != nil {
+			return err
 		}
-		spec.Args = append(slices.Clone(sh), strings.Join(command.CmdLine, " "))
+		defer os.RemoveAll(directory)
+		if err := errors.Join(writeFile(filepath.Join(directory, filepath.Base(script.Name)), script.Data, 0755), os.Chmod(directory, 0755)); err != nil {
+			return err
+		}
+		spec.Mounts = append(spec.Mounts, kernel.Mount{Source: directory, Target: scriptMount, ReadOnly: true})
 	}
 	var cacheIDs []string
 	for _, m := range instructions.GetMounts(command) {
 		if m.Type == instructions.MountTypeCache {
-			id := m.CacheID
-			if id == "" {
-				id = m.Target
-			}
-			cacheIDs = append(cacheIDs, sum([]byte(id)))
+			cacheIDs = append(cacheIDs, sum([]byte(m.CacheID)))
 		}
 	}
 	slices.Sort(cacheIDs)
@@ -1583,31 +1579,33 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 	}
 	for _, m := range instructions.GetMounts(command) {
 		mount := kernel.Mount{Target: m.Target, ReadOnly: m.ReadOnly}
-		if m.Type == instructions.MountTypeCache {
-			id := m.CacheID
-			if id == "" {
-				id = m.Target
-			}
-			mount.Source = filepath.Join(e.options.Cache, "mounts", sum([]byte(id)))
-			if err := os.MkdirAll(mount.Source, 0755); err != nil {
+		switch m.Type {
+		case instructions.MountTypeTmpfs:
+			mount.Size = m.SizeLimit
+		case instructions.MountTypeCache:
+			mount.Source = filepath.Join(e.options.Cache, "mounts", sum([]byte(m.CacheID)))
+			if err := createCacheMount(mount.Source, m); err != nil {
 				return err
 			}
-		} else {
-			index, _ := e.recipe.StageIndex(m.From)
-			stageDir, err := e.stageRoot(index)
+		case instructions.MountTypeBind:
+			source, err := e.bindSource(ctx, m, binds[m])
 			if err != nil {
 				return err
 			}
-			fs, err := rootfs.Open(stageDir)
-			if err != nil {
-				return err
+			if binds[m] != nil {
+				defer os.RemoveAll(filepath.Dir(source))
 			}
-			rel, resolveErr := fs.Resolve(m.Source, true)
-			closeErr := fs.Close()
-			if err := errors.Join(resolveErr, closeErr); err != nil {
-				return err
+			mount.Source = source
+		default:
+			// Secrets and SSH agents are absent. BuildKit then leaves out the file or
+			// socket, but still sets the variable.
+			if m.Env != nil && *m.Env != "" {
+				spec.Env = setEnv(spec.Env, *m.Env, "", false)
 			}
-			mount.Source = filepath.Join(stageDir, rel)
+			if m.Type == instructions.MountTypeSSH && !hasEnv(spec.Env, "SSH_AUTH_SOCK") {
+				spec.Env = append(spec.Env, "SSH_AUTH_SOCK="+cmp.Or(m.Target, "/run/buildkit/ssh_agent.0"))
+			}
+			continue
 		}
 		spec.Mounts = append(spec.Mounts, mount)
 	}
@@ -1618,11 +1616,11 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 	defer fs.Close()
 	var missing []string
 	for _, target := range append([]string{"/proc", "/dev", "/etc/resolv.conf"}, mountTargets(spec.Mounts)...) {
-		for p := path.Clean(target); p != "/" && p != "."; p = path.Dir(p) {
-			rel, err := fs.Resolve(p, false)
-			if err != nil {
-				return err
-			}
+		rel, err := fs.Resolve(target, true)
+		if err != nil {
+			return err
+		}
+		for ; rel != "."; rel = path.Dir(rel) {
 			if _, err := fs.Root.Lstat(rel); errors.Is(err, os.ErrNotExist) {
 				missing = append(missing, rel)
 			} else if err != nil {
@@ -1640,6 +1638,84 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		}
 	}
 	return nil
+}
+
+// cacheMountOwner returns the mode and owner of a new cache.
+func cacheMountOwner(m *instructions.Mount) (mode uint32, uid, gid int) {
+	mode = 0755
+	if m.Mode != nil {
+		mode = uint32(*m.Mode)
+	}
+	if m.UID != nil {
+		uid = int(*m.UID)
+	}
+	if m.GID != nil {
+		gid = int(*m.GID)
+	}
+	return mode, uid, gid
+}
+
+func createCacheMount(directory string, m *instructions.Mount) error {
+	if err := os.MkdirAll(filepath.Dir(directory), 0755); err != nil {
+		return err
+	}
+	if err := os.Mkdir(directory, 0755); errors.Is(err, os.ErrExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	mode, uid, gid := cacheMountOwner(m)
+	return errors.Join(os.Chown(directory, uid, gid), unix.Chmod(directory, mode))
+}
+
+// bindSource returns the path of a bind mount's files. RUN never sees the build
+// context itself, and what it writes to a writable mount is discarded.
+func (e *engine) bindSource(ctx context.Context, m *instructions.Mount, plan *rootfs.CopyPlan) (string, error) {
+	if plan != nil {
+		directory, err := os.MkdirTemp(e.workspace, "bind-")
+		if err != nil {
+			return "", err
+		}
+		source := filepath.Join(directory, "source")
+		if err := plan.Copy(ctx, directory, "/source", rootfs.CopyOptions{}); err != nil {
+			return "", err
+		}
+		return source, os.Chmod(source, plan.RootMode())
+	}
+	index, _ := e.recipe.StageIndex(m.From)
+	mount := e.stageRoot
+	if !m.ReadOnly {
+		mount = e.writableStage
+	}
+	root, err := mount(index)
+	if err != nil {
+		return "", err
+	}
+	fs, err := rootfs.Open(root)
+	if err != nil {
+		return "", err
+	}
+	rel, err := fs.Resolve(m.Source, true)
+	return filepath.Join(root, rel), errors.Join(err, fs.Close())
+}
+
+func (e *engine) writableStage(index int) (string, error) {
+	directory, err := os.MkdirTemp(e.workspace, "bind-")
+	if err != nil {
+		return "", err
+	}
+	upper := filepath.Join(directory, "upper")
+	if err := os.Mkdir(upper, 0755); err != nil {
+		return "", err
+	}
+	root, err := e.mount(e.states[index], upper)
+	if err != nil {
+		return "", err
+	}
+	e.mountMu.Lock()
+	defer e.mountMu.Unlock()
+	e.mountedRoots = append(e.mountedRoots, root)
+	return root, nil
 }
 
 func toolchainPath(env []string) string {
