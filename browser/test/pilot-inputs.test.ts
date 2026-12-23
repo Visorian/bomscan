@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 
 import { dependencyInput } from '../pilot/dependency-input.ts'
 import { download } from '../pilot/inputs.ts'
+import type { BuildLog } from '../pilot/messages.ts'
 import { checkout } from '../pilot/repository.ts'
 import { mainPackage, targetFor } from '../pilot/target.ts'
 
@@ -257,8 +258,10 @@ importers:
 
 async function readLinks(
   links: Record<string, string>,
-  entry = '',
+  // Image recipe checkouts have no entry.
+  entry: string | null = '',
   sources?: Record<string, string>,
+  log: BuildLog = () => {},
 ) {
   const original = globalThis.fetch
   const files = new Map([
@@ -288,7 +291,9 @@ async function readLinks(
     return responses.shift() ?? new Response(files.get(url.split(`/${sha}/`)[1] ?? ''))
   }
   try {
-    return await checkout({ ...request, directory: '', entry }, () => {})
+    const { repository, ref } = request
+    const recipe = { repository, ref, directory: '' }
+    return await checkout(entry === null ? recipe : { ...recipe, entry }, log)
   } finally {
     globalThis.fetch = original
   }
@@ -298,23 +303,60 @@ const circular = /cycle/iu
 const outside = /leaves the project/u
 const invalidLink = /does not point to a regular project file/u
 
-test('resolves chains independent of fetch order and rejects link cycles', async () => {
+test('resolves link chains independent of fetch order', async () => {
   const project = await readLinks({ a: 'b', b: 'cmd/app/main.go' })
   assert.equal(new TextDecoder().decode(project.files.get('a')), source)
-  await assert.rejects(readLinks({ a: 'b', b: 'a' }, 'cmd/app'), circular)
 })
 
-test('an explicit source entry skips unrelated directory and dangling documentation links', async () => {
-  const links = { 'testdata/shared': '../cmd/app', '.github/README.md': '../README.md\n' }
-  const project = await readLinks(links, 'cmd/app')
-  assert.deepEqual([...project.files.keys()], ['cmd/app/main.go'])
-  await assert.rejects(readLinks(links), invalidLink)
-})
+for (const entry of ['', 'cmd/app']) {
+  test(`omits and logs unusable links with entry "${entry}"`, async () => {
+    const skipped: string[] = []
+    const project = await readLinks(
+      {
+        '.claude/skills': '../cmd',
+        'assets/logo.svg': 'missing.svg',
+        'test/parent': '../../outside',
+        'test/root': '/etc/passwd',
+        'loop/a': 'b',
+        'loop/b': 'a',
+        'usable.go': 'cmd/app/main.go',
+      },
+      entry,
+      undefined,
+      (message) => {
+        if (message.startsWith('Skipped ')) {
+          skipped.push(message)
+        }
+      },
+    )
+    assert.deepEqual([...project.files.keys()].toSorted(), ['cmd/app/main.go', 'usable.go'])
+    assert.deepEqual(skipped.toSorted(), [
+      'Skipped .claude/skills. Source link .claude/skills does not point to a regular project file.',
+      'Skipped assets/logo.svg. Source link assets/logo.svg does not point to a regular project file.',
+      'Skipped loop/a. Source link cycle at loop/a.',
+      'Skipped loop/b. Source link cycle at loop/b.',
+      'Skipped test/parent. Source link test/parent leaves the project.',
+      'Skipped test/root. Source link test/root leaves the project.',
+    ])
+  })
+}
 
-test('an explicit source entry still rejects unsafe and required links', async () => {
-  await assert.rejects(readLinks({ 'README.md': '../outside' }, 'cmd/app'), outside)
-  await assert.rejects(readLinks({ 'go.mod': 'cmd' }, 'cmd/app'), invalidLink)
+test('rejects unusable links behind a selected entry', async () => {
   await assert.rejects(readLinks({ alias: 'cmd' }, './alias/app'), invalidLink)
+  await assert.rejects(readLinks({ 'main.ts': '../main.ts' }, 'cmd/app, main.ts'), outside)
+  await assert.rejects(readLinks({ 'main.ts': 'b', b: 'main.ts' }, 'main.ts'), circular)
+  await assert.rejects(readLinks({ 'cmd/app/extra.go': 'missing.go' }, 'cmd/app/'), invalidLink)
+  await assert.rejects(readLinks({ 'extra.go': 'missing.go' }, '.'), invalidLink)
+})
+
+test('rejects unusable links to files that decide what to scan', async () => {
+  await assert.rejects(readLinks({ 'go.mod': 'cmd' }, 'cmd/app'), invalidLink)
+  await assert.rejects(readLinks({ Dockerfile: '../Dockerfile' }), outside)
+  await assert.rejects(readLinks({ 'Cargo.lock': 'missing' }, 'Cargo.lock'), invalidLink)
+})
+
+test('rejects unusable links in an image recipe checkout', async () => {
+  await assert.rejects(readLinks({ 'rootfs.tar.gz': 'missing' }, null), invalidLink)
 })
 
 const interrupted = /raw\.githubusercontent\.com.*verified files/iu
