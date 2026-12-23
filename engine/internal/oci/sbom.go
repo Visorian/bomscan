@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
+	"github.com/Visorian/bomscan/engine/internal/sboms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
@@ -42,7 +43,7 @@ const (
 	MediaTypeInToto         = "application/vnd.in-toto+json"
 	PredicateTypeCycloneDX  = "https://cyclonedx.org/bom"
 
-	directSBOMCacheSchema = "bomscan.oci-sbom-cache/v1"
+	directSBOMCacheSchema = "bomscan.oci-sbom-cache/v2"
 )
 
 // ErrSBOMNotFound indicates that no OCI SBOM artifact or attestation exists for
@@ -74,6 +75,62 @@ type ResolvedSBOM struct {
 	Source         string          `json:"source"`
 	SBOM           json.RawMessage `json:"sbom"`
 	Cached         bool            `json:"cached"`
+	// Platform is the one the image's index or config names, or a bundle's claim.
+	Platform *sboms.Platform `json:"platform,omitempty"`
+	// Supplied marks an entry of a bundle. Its generator and verification are
+	// that bundle's claims. The caller sets both on other entries.
+	Supplied     bool                `json:"supplied,omitempty"`
+	Generator    *sboms.Generator    `json:"generator,omitempty"`
+	Verification *sboms.Verification `json:"verification,omitempty"`
+}
+
+// suppliedSBOM returns a bundle's record with the metadata the bundle has for it.
+func suppliedSBOM(image sboms.Image, artifactDigest v1.Hash, cached bool) ResolvedSBOM {
+	source, known := sboms.Source(image.Source)
+	if !known {
+		source = "oci"
+	}
+	if image.Verification != nil {
+		claimed := *image.Verification
+		claimed.Supplied = true
+		image.Verification = &claimed
+	}
+	return ResolvedSBOM{
+		Service:        image.Service,
+		Reference:      image.Reference,
+		Digest:         image.Digest,
+		ArtifactDigest: artifactDigest.String(),
+		Source:         source,
+		SBOM:           image.SBOM,
+		Cached:         cached,
+		Platform:       image.Platform,
+		Supplied:       true,
+		Generator:      image.Generator,
+		Verification:   image.Verification,
+	}
+}
+
+func suppliedSBOMs(bundle *sboms.Bundle, artifactDigest v1.Hash, cached bool) []ResolvedSBOM {
+	out := make([]ResolvedSBOM, 0, len(bundle.Images))
+	for _, image := range bundle.Images {
+		out = append(out, suppliedSBOM(image, artifactDigest, cached))
+	}
+	return out
+}
+
+// setPlatform records the platform of the resolved image on its SBOMs. The
+// image overrules a bundle that names another one.
+func setPlatform(items []ResolvedSBOM, image v1.Descriptor) {
+	platform := sboms.PlatformOf(image.Platform)
+	if platform == nil {
+		return
+	}
+	for i, item := range items {
+		if item.Digest == image.Digest.String() &&
+			(item.Platform == nil || item.Platform.OS != platform.OS || item.Platform.Architecture != platform.Architecture) {
+			items[i].Platform = platform
+		}
+	}
 }
 
 // LoadPublicKeys parses one or more PEM files (each may hold multiple PUBLIC KEY blocks)
@@ -162,20 +219,6 @@ type inTotoStatement struct {
 type inTotoSubject struct {
 	Name   string            `json:"name"`
 	Digest map[string]string `json:"digest"`
-}
-
-type bomscanBundleDoc struct {
-	Schema    string               `json:"schema"`
-	ScannedAt string               `json:"scannedAt"`
-	Images    []bomscanBundleImage `json:"images"`
-}
-
-type bomscanBundleImage struct {
-	Service   string          `json:"service"`
-	Reference string          `json:"reference"`
-	Digest    string          `json:"digest"`
-	Source    string          `json:"source"`
-	SBOM      json.RawMessage `json:"sbom"`
 }
 
 // DSSEPAE constructs the DSSE v1 Pre-Authentication Encoding for payloadType and payload.
@@ -290,7 +333,7 @@ func parseAttestationBytes(raw []byte, keys []crypto.PublicKey, expectedSubjects
 	if stmt.PredicateType != PredicateTypeCycloneDX {
 		return nil, "", fmt.Errorf("%w: %q (expected %q)", errNonCycloneDXPredicate, stmt.PredicateType, PredicateTypeCycloneDX)
 	}
-	if err := validateCycloneDXBytes(stmt.Predicate); err != nil {
+	if err := sboms.CheckCycloneDX(stmt.Predicate); err != nil {
 		return nil, "", fmt.Errorf("attestation predicate is invalid CycloneDX: %w", err)
 	}
 	subjects := collectSHA256Subjects(stmt.Subject)
@@ -340,39 +383,6 @@ func isLowerHex(value string) bool {
 		}
 	}
 	return true
-}
-
-func validateCycloneDXBytes(data []byte) error {
-	var bom struct {
-		BomFormat   string `json:"bomFormat"`
-		SpecVersion string `json:"specVersion"`
-	}
-	if err := json.Unmarshal(data, &bom); err != nil {
-		return err
-	}
-	if bom.BomFormat != "CycloneDX" || bom.SpecVersion == "" {
-		return errors.New("document is not CycloneDX")
-	}
-	return nil
-}
-
-func parseBomscanBundleBytes(data []byte) (*bomscanBundleDoc, error) {
-	var doc bomscanBundleDoc
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return nil, err
-	}
-	if doc.Schema != "bomscan.sboms/v1" || len(doc.Images) == 0 {
-		return nil, errors.New("document is not a non-empty bomscan.sboms/v1 bundle")
-	}
-	for i, img := range doc.Images {
-		if img.Service == "" || img.Reference == "" {
-			return nil, fmt.Errorf("bundle image %d missing service or reference", i)
-		}
-		if err := validateCycloneDXBytes(img.SBOM); err != nil {
-			return nil, fmt.Errorf("bundle image %s has invalid CycloneDX SBOM: %w", img.Service, err)
-		}
-	}
-	return &doc, nil
 }
 
 func isNotFoundErr(err error) bool {
@@ -690,7 +700,7 @@ func readDirectCache(cacheRoot, key string) ([]ResolvedSBOM, bool) {
 		return nil, false
 	}
 	for i := range rec.Items {
-		if err := validateCycloneDXBytes(rec.Items[i].SBOM); err != nil {
+		if err := sboms.CheckCycloneDX(rec.Items[i].SBOM); err != nil {
 			return nil, false
 		}
 		rec.Items[i].Cached = true
@@ -763,6 +773,7 @@ func ResolveDirectSBOMArtifact(ctx context.Context, defaultService, reference st
 		return nil, fmt.Errorf("fetch %s: %w", reference, err)
 	}
 	resolvedDigest := desc.Digest
+	var platform *v1.Platform
 	var indexDigest *v1.Hash
 	if desc.MediaType.IsIndex() {
 		idxDig := desc.Digest
@@ -785,11 +796,13 @@ func ResolveDirectSBOMArtifact(ctx context.Context, defaultService, reference st
 			return nil, fmt.Errorf("select platform %s for %s: %w", opts.Platform.String(), reference, selErr)
 		}
 		resolvedDigest = sel.Digest
+		platform = sel.Platform
 	} else if img, err := desc.Image(); err == nil {
 		if cfg, err := img.ConfigFile(); err == nil && (cfg.OS != "" || cfg.Architecture != "") {
 			if err := checkPlatform(cfg, opts.Platform); err != nil {
 				return nil, fmt.Errorf("artifact %s: %w", reference, err)
 			}
+			platform = cfg.Platform()
 		}
 	}
 
@@ -829,6 +842,7 @@ func ResolveDirectSBOMArtifact(ctx context.Context, defaultService, reference st
 	if err != nil {
 		return nil, err
 	}
+	setPlatform(items, v1.Descriptor{Digest: resolvedDigest, Platform: platform})
 
 	// Only cache direct immutable artifacts; referrer discovery is mutable and must re-query the registry.
 	if immutable {
@@ -920,23 +934,11 @@ func decodeDirectArtifactOrReferrers(
 		if err != nil {
 			return nil, false, err
 		}
-		bundle, err := parseBomscanBundleBytes(payload)
+		bundle, err := sboms.Parse(payload)
 		if err != nil {
 			return nil, false, fmt.Errorf("read SBOM bundle %s: %w", pinnedRef, err)
 		}
-		out := make([]ResolvedSBOM, 0, len(bundle.Images))
-		for _, img := range bundle.Images {
-			src := normalizeSuppliedSource(img.Source)
-			out = append(out, ResolvedSBOM{
-				Service:        img.Service,
-				Reference:      img.Reference,
-				Digest:         img.Digest,
-				ArtifactDigest: artifactDigest.String(),
-				Source:         src,
-				SBOM:           img.SBOM,
-			})
-		}
-		return out, true, nil
+		return suppliedSBOMs(bundle, artifactDigest, false), true, nil
 	}
 
 	// 3. Direct single CycloneDX document artifact.
@@ -949,7 +951,7 @@ func decodeDirectArtifactOrReferrers(
 		if err != nil {
 			return nil, false, err
 		}
-		if err := validateCycloneDXBytes(payload); err != nil {
+		if err := sboms.CheckCycloneDX(payload); err != nil {
 			return nil, false, fmt.Errorf("invalid CycloneDX artifact %s: %w", pinnedRef, err)
 		}
 		return []ResolvedSBOM{{
@@ -994,24 +996,13 @@ func decodeDirectArtifactOrReferrers(
 			return nil, false, fetchErr
 		}
 		if isBomscanBundlePayload(payload) {
-			bundle, parseErr := parseBomscanBundleBytes(payload)
+			bundle, parseErr := sboms.Parse(payload)
 			if parseErr != nil {
 				return nil, false, fmt.Errorf("read SBOM bundle %s: %w", pinnedRef, parseErr)
 			}
-			out := make([]ResolvedSBOM, 0, len(bundle.Images))
-			for _, img := range bundle.Images {
-				out = append(out, ResolvedSBOM{
-					Service:        img.Service,
-					Reference:      img.Reference,
-					Digest:         img.Digest,
-					ArtifactDigest: artifactDigest.String(),
-					Source:         normalizeSuppliedSource(img.Source),
-					SBOM:           img.SBOM,
-				})
-			}
-			return out, false, nil
+			return suppliedSBOMs(bundle, artifactDigest, false), false, nil
 		}
-		if validateCycloneDXBytes(payload) == nil {
+		if sboms.CheckCycloneDX(payload) == nil {
 			return []ResolvedSBOM{{
 				Reference:      pinnedRef,
 				Digest:         artifactDigest.String(),
@@ -1052,79 +1043,73 @@ func isBomscanBundlePayload(payload []byte) bool {
 	return json.Unmarshal(payload, &probe) == nil && probe.Schema == "bomscan.sboms/v1"
 }
 
-func normalizeSuppliedSource(source string) string {
-	switch source {
-	case "attestation", "syft", "oci", "engine", "file":
-		return source
-	default:
-		return "oci"
-	}
-}
-
 // ResolveImageSBOM resolves an image reference's SBOM from OCI 1.1 referrers or the optional
 // digest-tagged --sbom-repo fallback. Returns ErrSBOMNotFound when no OCI SBOM exists (and no
 // registry/verification error occurred), allowing callers to decide whether --scan-missing applies.
-func ResolveImageSBOM(ctx context.Context, service, reference string, opts SBOMResolveOptions) ([]ResolvedSBOM, v1.Hash, error) {
+func ResolveImageSBOM(ctx context.Context, service, reference string, opts SBOMResolveOptions) ([]ResolvedSBOM, v1.Descriptor, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, v1.Hash{}, err
+		return nil, v1.Descriptor{}, err
 	}
 	ref, err := name.ParseReference(reference)
 	if err != nil {
-		return nil, v1.Hash{}, fmt.Errorf("image reference %q: %w", reference, err)
+		return nil, v1.Descriptor{}, fmt.Errorf("image reference %q: %w", reference, err)
 	}
 	desc, err := remote.Get(ref, pullRemoteOptions(ctx)...)
 	if err != nil {
-		return nil, v1.Hash{}, fmt.Errorf("resolve image %s: %w", reference, err)
+		return nil, v1.Descriptor{}, fmt.Errorf("resolve image %s: %w", reference, err)
 	}
 
 	var candidates []v1.Hash
-	var primaryDigest v1.Hash
+	var primary v1.Descriptor
 	if desc.MediaType.IsIndex() {
 		idx, err := desc.ImageIndex()
 		if err != nil {
-			return nil, v1.Hash{}, fmt.Errorf("read image index %s: %w", reference, err)
+			return nil, v1.Descriptor{}, fmt.Errorf("read image index %s: %w", reference, err)
 		}
 		sel, err := selectPlatformDescriptor(idx, opts.Platform)
 		if err != nil {
-			return nil, v1.Hash{}, fmt.Errorf("select platform %s for %s: %w", opts.Platform.String(), reference, err)
+			return nil, v1.Descriptor{}, fmt.Errorf("select platform %s for %s: %w", opts.Platform.String(), reference, err)
 		}
-		primaryDigest = sel.Digest
+		primary = sel
 		candidates = []v1.Hash{sel.Digest, desc.Digest}
 	} else {
+		primary.Digest = desc.Digest
 		// Validate single-arch container image platform when config specifies OS/Arch.
 		if img, err := desc.Image(); err == nil {
 			if cfg, err := img.ConfigFile(); err == nil && (cfg.OS != "" || cfg.Architecture != "") {
 				if err := checkPlatform(cfg, opts.Platform); err != nil {
-					return nil, v1.Hash{}, fmt.Errorf("image %s: %w", reference, err)
+					return nil, v1.Descriptor{}, fmt.Errorf("image %s: %w", reference, err)
 				}
+				primary.Platform = cfg.Platform()
 			}
 		}
-		primaryDigest = desc.Digest
 		candidates = []v1.Hash{desc.Digest}
 	}
 
 	// 1. Check OCI 1.1 referrers on the resolved manifest (and index if multi-arch),
-	// always binding verification and bundle entry selection strictly to primaryDigest.
-	items, err := resolveFromReferrers(ctx, service, ref.Context(), candidates, primaryDigest, opts, false)
+	// always binding verification and bundle entry selection strictly to the primary digest.
+	items, err := resolveFromReferrers(ctx, service, ref.Context(), candidates, primary.Digest, opts, false)
 	if err == nil {
-		return items, primaryDigest, nil
+		setPlatform(items, primary)
+		return items, primary, nil
 	}
 	if !errors.Is(err, ErrSBOMNotFound) {
-		return nil, primaryDigest, err
+		return nil, primary, err
 	}
 
 	// 2. Optional digest-tagged fallback repository (<sbom-repo>:sha256-<hex>).
 	if opts.SBOMRepo != "" {
-		items, err := resolveFromSBOMRepo(ctx, service, ref.Context(), candidates, primaryDigest, opts)
+		items, err := resolveFromSBOMRepo(ctx, service, ref.Context(), candidates, primary.Digest, opts)
 		if err == nil {
-			return items, primaryDigest, nil
+			setPlatform(items, primary)
+			return items, primary, nil
 		}
 		if !errors.Is(err, ErrSBOMNotFound) {
-			return nil, primaryDigest, err
+			return nil, primary, err
 		}
 	}
 
-	return nil, primaryDigest, fmt.Errorf("%w for %s@%s", ErrSBOMNotFound, ref.Context().Name(), primaryDigest.String())
+	return nil, primary, fmt.Errorf("%w for %s@%s", ErrSBOMNotFound, ref.Context().Name(), primary.Digest.String())
 }
 
 func selectPlatformDescriptor(idx v1.ImageIndex, platform v1.Platform) (v1.Descriptor, error) {
@@ -1236,26 +1221,14 @@ func resolveFromReferrers(
 				kind = descriptorKind(d)
 			}
 			if kind == "bundle" || isBomscanBundlePayload(payload) {
-				bundle, err := parseBomscanBundleBytes(payload)
+				bundle, err := sboms.Parse(payload)
 				if err != nil {
 					return nil, fmt.Errorf("invalid SBOM bundle referrer %s: %w", d.Digest.String(), err)
 				}
 				if keepAllBundleEntries {
-					out := make([]ResolvedSBOM, 0, len(bundle.Images))
-					for _, img := range bundle.Images {
-						out = append(out, ResolvedSBOM{
-							Service:        img.Service,
-							Reference:      img.Reference,
-							Digest:         img.Digest,
-							ArtifactDigest: d.Digest.String(),
-							Source:         normalizeSuppliedSource(img.Source),
-							SBOM:           img.SBOM,
-							Cached:         cached,
-						})
-					}
-					return out, nil
+					return suppliedSBOMs(bundle, d.Digest, cached), nil
 				}
-				selected := selectBundleEntriesForDigest(bundle, []v1.Hash{selectedDigest}, service, repo, d.Digest, cached)
+				selected := selectBundleEntriesForDigest(bundle, []v1.Hash{selectedDigest}, service, d.Digest, cached)
 				if len(selected) > 0 {
 					return selected, nil
 				}
@@ -1266,7 +1239,7 @@ func resolveFromReferrers(
 			if discoveryDigest != selectedDigest {
 				continue
 			}
-			if err := validateCycloneDXBytes(payload); err != nil {
+			if err := sboms.CheckCycloneDX(payload); err != nil {
 				return nil, fmt.Errorf("invalid CycloneDX referrer %s: %w", d.Digest.String(), err)
 			}
 			return []ResolvedSBOM{{
@@ -1288,10 +1261,9 @@ func resolveFromReferrers(
 }
 
 func selectBundleEntriesForDigest(
-	bundle *bomscanBundleDoc,
+	bundle *sboms.Bundle,
 	candidates []v1.Hash,
 	service string,
-	repo name.Repository,
 	artifactDigest v1.Hash,
 	cached bool,
 ) []ResolvedSBOM {
@@ -1304,23 +1276,10 @@ func selectBundleEntriesForDigest(
 		if _, ok := want[img.Digest]; !ok {
 			continue
 		}
-		svc := service
-		if svc == "" {
-			svc = img.Service
+		if service != "" {
+			img.Service = service
 		}
-		ref := img.Reference
-		if ref == "" {
-			ref = repo.Digest(img.Digest).Name()
-		}
-		out = append(out, ResolvedSBOM{
-			Service:        svc,
-			Reference:      ref,
-			Digest:         img.Digest,
-			ArtifactDigest: artifactDigest.String(),
-			Source:         normalizeSuppliedSource(img.Source),
-			SBOM:           img.SBOM,
-			Cached:         cached,
-		})
+		out = append(out, suppliedSBOM(img, artifactDigest, cached))
 	}
 	return out
 }
@@ -1396,11 +1355,11 @@ func resolveFromSBOMRepo(
 		}
 
 		if kind == "bundle" || isBomscanBundlePayload(payload) {
-			bundle, err := parseBomscanBundleBytes(payload)
+			bundle, err := sboms.Parse(payload)
 			if err != nil {
 				return nil, fmt.Errorf("invalid fallback SBOM bundle %s: %w", tagRef.Name(), err)
 			}
-			selected := selectBundleEntriesForDigest(bundle, []v1.Hash{selectedDigest}, service, imageRepo, desc.Digest, cached)
+			selected := selectBundleEntriesForDigest(bundle, []v1.Hash{selectedDigest}, service, desc.Digest, cached)
 			if len(selected) > 0 {
 				return selected, nil
 			}
@@ -1410,7 +1369,7 @@ func resolveFromSBOMRepo(
 		if discoveryDigest != selectedDigest {
 			continue
 		}
-		if err := validateCycloneDXBytes(payload); err != nil {
+		if err := sboms.CheckCycloneDX(payload); err != nil {
 			return nil, fmt.Errorf("invalid fallback CycloneDX artifact %s: %w", tagRef.Name(), err)
 		}
 		return []ResolvedSBOM{{

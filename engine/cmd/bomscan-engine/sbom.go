@@ -22,6 +22,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
 	"github.com/Visorian/bomscan/engine/internal/catalog"
 	"github.com/Visorian/bomscan/engine/internal/oci"
+	"github.com/Visorian/bomscan/engine/internal/sboms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sync/errgroup"
@@ -52,21 +53,6 @@ type sbomManifestItem struct {
 	SBOMRef string `json:"sbomRef,omitempty"`
 }
 
-type sbomBundleOutput struct {
-	Schema    string             `json:"schema"`
-	ScannedAt string             `json:"scannedAt"`
-	Build     any                `json:"build"`
-	Images    []sbomBundleRecord `json:"images"`
-}
-
-type sbomBundleRecord struct {
-	Service   string          `json:"service"`
-	Reference string          `json:"reference"`
-	Digest    string          `json:"digest"`
-	Source    string          `json:"source"`
-	SBOM      json.RawMessage `json:"sbom"`
-}
-
 type sbomReceipt struct {
 	SchemaVersion string            `json:"schemaVersion"`
 	Platform      v1.Platform       `json:"platform"`
@@ -88,6 +74,10 @@ type sbomReceiptItem struct {
 	ArtifactDigest string `json:"artifactDigest,omitempty"`
 	Source         string `json:"source"`
 	Cached         bool   `json:"cached"`
+	// The same values as in the bundle.
+	Generator    *sboms.Generator    `json:"generator,omitempty"`
+	Platform     *sboms.Platform     `json:"platform,omitempty"`
+	Verification *sboms.Verification `json:"verification,omitempty"`
 }
 
 var serviceTokenSanitizer = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -297,7 +287,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 				results[idx] = resolvedItem{kind: "sbom-ref", entries: resolved}
 				return nil
 			}
-			resolved, primaryDigest, err := oci.ResolveImageSBOM(gctx, item.Service, item.Image, resolveOpts)
+			resolved, primary, err := oci.ResolveImageSBOM(gctx, item.Service, item.Image, resolveOpts)
 			if err != nil {
 				if errors.Is(err, oci.ErrSBOMNotFound) && len(keys) > 0 {
 					return fmt.Errorf("verification key supplied, refusing unsigned or missing SBOM for %s: %w", item.Image, err)
@@ -317,14 +307,15 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 					}
 				}
 				pinnedImageRef := item.Image
-				if parsedRef, parseErr := name.ParseReference(item.Image); parseErr == nil && primaryDigest.Hex != "" {
-					pinnedImageRef = parsedRef.Context().Digest(primaryDigest.String()).Name()
+				if parsedRef, parseErr := name.ParseReference(item.Image); parseErr == nil && primary.Digest.Hex != "" {
+					pinnedImageRef = parsedRef.Context().Digest(primary.Digest.String()).Name()
 				}
 				scan := imageScanner{cache: cache, engineSHA: engineSHA, syft: syftPath, mode: mode, platform: *p, stderr: syncStderr}
-				scanned, err := scan.missing(gctx, idx, item.Service, pinnedImageRef, primaryDigest)
+				scanned, err := scan.missing(gctx, idx, item.Service, pinnedImageRef, primary.Digest)
 				if err != nil {
 					return err
 				}
+				scanned.Platform = sboms.PlatformOf(primary.Platform)
 				resolved = []oci.ResolvedSBOM{scanned}
 			}
 			results[idx] = resolvedItem{kind: "image", entries: resolved}
@@ -336,7 +327,7 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 	}
 
 	usedServices := make(map[string]struct{})
-	var bundleImages []sbomBundleRecord
+	var bundleImages []sboms.Image
 	var receiptItems []sbomReceiptItem
 
 	allocateService := func(preferred, fallbackRef string, explicit bool) (string, error) {
@@ -360,6 +351,13 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 		}
 	}
 
+	self := generator()
+	// With keys, every SBOM comes from an attestation that one of them verifies.
+	// Without keys the engine checks nothing. It never checks a transparency log.
+	checks := sboms.Verification{Signature: sboms.NotChecked, TransparencyLog: sboms.NotChecked}
+	if len(keys) > 0 {
+		checks.Signature = sboms.Verified
+	}
 	for idx, res := range results {
 		item := items[idx]
 		for _, entry := range res.entries {
@@ -368,12 +366,18 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 			if err != nil {
 				return err
 			}
-			bundleImages = append(bundleImages, sbomBundleRecord{
-				Service:   svc,
-				Reference: entry.Reference,
-				Digest:    entry.Digest,
-				Source:    entry.Source,
-				SBOM:      entry.SBOM,
+			if !entry.Supplied {
+				entry.Generator, entry.Verification = &self, &checks
+			}
+			bundleImages = append(bundleImages, sboms.Image{
+				Service:      svc,
+				Reference:    entry.Reference,
+				Digest:       entry.Digest,
+				Source:       entry.Source,
+				Generator:    entry.Generator,
+				Platform:     entry.Platform,
+				Verification: entry.Verification,
+				SBOM:         entry.SBOM,
 			})
 			receiptItems = append(receiptItems, sbomReceiptItem{
 				Service:        svc,
@@ -385,12 +389,16 @@ func runSBOMWithStdin(ctx context.Context, args []string, stdin io.Reader, stdou
 				ArtifactDigest: entry.ArtifactDigest,
 				Source:         entry.Source,
 				Cached:         entry.Cached,
+				Generator:      entry.Generator,
+				Platform:       entry.Platform,
+				Verification:   entry.Verification,
 			})
 		}
 	}
 
-	outDoc := sbomBundleOutput{
-		Schema:    "bomscan.sboms/v1",
+	outDoc := sboms.Bundle{
+		Schema:    sboms.Schema,
+		Generator: &self,
 		ScannedAt: time.Now().UTC().Format(time.RFC3339),
 		Build:     nil,
 		Images:    bundleImages,

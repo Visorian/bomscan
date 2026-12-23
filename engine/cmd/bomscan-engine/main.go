@@ -131,6 +131,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if len(args) == 0 || args[0] == "--help" || args[0] == "help" {
 		fmt.Fprintln(stdout, "bomscan-engine fetch --image REF --output DIRECTORY [--platform linux/amd64]")
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
+		fmt.Fprintln(stdout, "bomscan-engine merge --output FILE BUNDLE...")
 		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] CONTEXT")
 		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N]")
 		fmt.Fprintln(stdout, "Build catalogs with the native layer-incremental cataloger by default (--cataloger auto fails closed to Syft on unsupported ecosystems; --cataloger syft forces external Syft). Fetch also retains image/ (OCI) unless --no-export-image is set.")
@@ -152,8 +153,11 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if args[0] == "sbom" {
 		return runSBOM(ctx, args, stdout, stderr)
 	}
+	if args[0] == "merge" {
+		return runMerge(ctx, args, stderr)
+	}
 	if args[0] != "build" && args[0] != "fetch" {
-		return &usageError{"expected build, build-batch, fetch, sbom, check-namespaces or version"}
+		return &usageError{"expected build, build-batch, fetch, sbom, merge, check-namespaces or version"}
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
