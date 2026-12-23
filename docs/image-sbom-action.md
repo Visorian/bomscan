@@ -151,6 +151,12 @@ The `generator` of the bundle is the tool that wrote the file. The `generator` o
 
 When the engine or the browser copies an image from a bundle it was given, it adds `"supplied": true` to the results. They are then the claims of whoever wrote that bundle. The `source`, `generator` and `platform` of such an image are claims too, except that the engine corrects a platform that contradicts the image it resolved.
 
+### Coverage
+
+`coverage.complete` says whether the SBOM is complete, and `coverage.gaps` lists what it lacks. [Coverage](engine.md#coverage) describes the object and its codes. A missing `coverage` means unknown, and readers must not treat it as complete. The action copies it from the engine's receipt, so attested images have none. Images are also without it while the pinned engine is v0.8.0.
+
+The action never publishes an SBOM with known gaps. It falls back to Syft, or fails if `syft-fallback` is `false`. A bundle from the engine's `--allow-partial` or `--cataloger native` can have gaps.
+
 ## Merge bundles
 
 If parallel jobs scan the images of one build, combine their bundles with `bomscan-engine merge`:

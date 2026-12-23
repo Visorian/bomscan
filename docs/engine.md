@@ -179,15 +179,46 @@ see which host IDs its range stands for.
 
 ### Error codes
 
-A failure with a stable code ends its message with that code in brackets, such as
-`exit status 7 [run-failed]`. The `error` event of a batch also has it as `code`.
-Other failures have no code.
+Put `--json-errors` before the command to get a failure as one JSON object on the last
+line of stderr. Lines before it can hold progress and the output of `RUN`. The exit
+status is the same as without the option.
 
-| Code                 | Meaning                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------ |
-| `worker-unavailable` | The worker lacks something the chosen options need. `check-namespaces` uses it for every failed check. |
-| `unmapped-id`        | With `single`, an instruction needs a user or group other than root.                                   |
-| `run-failed`         | A `RUN` command failed. The message has its exit status or signal.                                     |
+```nu
+bomscan-engine --json-errors fetch --image ghcr.io/owner/image:1.0 --platform linux/arm64 --output out/image
+```
+
+```json
+{
+  "code": "platform-mismatch",
+  "message": "image platform linux/amd64/ does not match linux/arm64",
+  "details": {
+    "platform": { "os": "linux", "architecture": "amd64" },
+    "requested": { "os": "linux", "architecture": "arm64" }
+  }
+}
+```
+
+The engine writes the object on one line. `details` is missing when the code has none.
+The `message` can change between releases, but removing or renaming a code is a breaking
+change. That also holds for the [gap codes](#coverage).
+
+| Code                    | Meaning                                                                                                                                                                   |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `worker-unavailable`    | The worker lacks something the chosen options need. `check-namespaces` uses it for every failed check.                                                                    |
+| `unmapped-id`           | With `single`, an instruction needs a user or group other than root.                                                                                                      |
+| `run-failed`            | A `RUN` command failed. The message has its exit status or signal.                                                                                                        |
+| `platform-mismatch`     | The image is not for the requested platform. `details.requested` has that platform. `details.platform` has the image's own, except for an index without a matching image. |
+| `unsupported-ecosystem` | The native cataloger cannot cover the image and Syft is not available. `details.gaps` lists the [gaps](#coverage).                                                        |
+| `missing-signature`     | A public key was given, but the image has no signed SBOM.                                                                                                                 |
+| `invalid-signature`     | The image has a signed SBOM, but none that a given key verifies for this image.                                                                                           |
+| `limit-exceeded`        | An input or result is larger than the engine's limit.                                                                                                                     |
+| `not-found`             | The registry has no such image or artifact.                                                                                                                               |
+| `access-denied`         | The registry rejected the credentials, or needs some.                                                                                                                     |
+| `failed`                | Any other failure, including wrong options.                                                                                                                               |
+
+Without `--json-errors`, a failure prints its message. Only the first three codes also appear
+there, in brackets at the end, such as `exit status 7 [run-failed]`. The `error` event of a batch
+has any code but `failed` as `code`.
 
 ## Inventory boundary
 
@@ -243,7 +274,8 @@ locations for repeated packages. If it detects an unsupported ecosystem in
 the final filesystem, it runs Syft or fails if Syft is unavailable. Keep
 `auto` and pass `--syft=''` to disable fallback even when Syft is on `PATH`.
 This applies to `build`, `build-batch`, `fetch` and `sbom --scan-missing`.
-Explicit `--cataloger native` skips the unsupported ecosystem check.
+Explicit `--cataloger native` does not fail for an unsupported ecosystem. It records
+the [gap](#coverage) instead.
 Use `--cataloger syft` for Syft's full component metadata, including CPEs and
 license information.
 
@@ -259,6 +291,39 @@ file digest catalogers are disabled; the executable cataloger remains enabled.
 A private empty configuration and removal of inherited `SYFT_*` settings prevent
 ambient host exclusions. Bomscan adds bundle evidence to Syft's results,
 matching exact package URLs to preserve Syft's metadata and avoid duplicates.
+
+### Coverage
+
+The `coverage` object in a receipt and in each image of a bundle says whether the
+inventory is complete:
+
+```json
+{
+  "complete": false,
+  "gaps": [
+    { "code": "unsupported-classifier", "classifier": "postgres" },
+    { "code": "unsupported-ecosystem", "ecosystem": "java-archive" }
+  ]
+}
+```
+
+| Gap code                 | Meaning                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `unsupported-ecosystem`  | The image has packages of `ecosystem`, which the native cataloger does not read.                         |
+| `unsupported-classifier` | The image has the software `classifier` as a binary without package metadata. Only Syft can identify it. |
+
+A native scan without gaps is complete, and so is every Syft scan, because Syft does not
+name what it misses. `complete` means that the cataloger found no gap. It does not prove
+that the image has no other packages. For example, the native cataloger skips package
+metadata it cannot parse and records no gap for it. An image without `coverage` has unknown
+coverage. That is the case for attestations, SBOMs from a registry and bundles from
+earlier releases.
+
+Pass `--allow-partial` to `build`, `build-batch`, `fetch` or `sbom --scan-missing` to get
+the native inventory with its gaps when `auto` cannot cover the image. Syft still runs first
+if it is available. Without the option these commands fail with `unsupported-ecosystem`. The
+cache keeps a partial inventory apart, so a later run without the option never gets it.
+The [unkernel runner](#unkernel-runtime) accepts neither this option nor `--json-errors`.
 
 Fetch preserves the selected registry image and catalogs its squashed OCI
 filesystem. It does not inject build-only evidence into the image. Receipts
