@@ -139,6 +139,7 @@ func (f files) read(b blob) ([]byte, error) {
 // image names the blobs of one image. Only an OCI archive has a manifest digest.
 type image struct {
 	manifest v1.Hash
+	platform *v1.Platform // What the OCI index declares, or nil.
 	config   blob
 	layers   []blob
 }
@@ -196,7 +197,7 @@ func (f files) image(platform *v1.Platform) (image, error) {
 		}
 	}
 	config, err := f.descriptor(manifest.Config)
-	return image{entry.digest, config, layers}, err
+	return image{entry.digest, desc.Platform, config, layers}, err
 }
 
 // selectManifest returns the only manifest for the platform. A descriptor
@@ -364,6 +365,11 @@ func scan(ctx context.Context, src io.ReaderAt, size int64, opts Options) (*Inve
 	if opts.Platform != nil {
 		if err := sboms.CheckPlatform(&cfg, *opts.Platform); err != nil {
 			return nil, err
+		}
+		// A request without a variant does not reveal that the index and config disagree.
+		if declared := img.platform; declared != nil && declared.Variant != "" && cfg.Variant != "" && declared.Variant != cfg.Variant {
+			err := fmt.Errorf("the archive index declares %s, but the image config declares %s", declared, cfg.Platform())
+			return nil, sboms.PlatformMismatch(err, cfg.Platform(), *opts.Platform)
 		}
 	}
 	layers := img.layers

@@ -223,6 +223,7 @@ func TestSelectPlatform(t *testing.T) {
 		{"descriptor without platform", "linux/amd64", index(as(amd64, nil)), amd64, ""},
 		{"config contradicts missing platform", "linux/amd64", index(as(armv7, nil)), v1.Descriptor{}, errcode.PlatformMismatch},
 		{"config contradicts index", "linux/amd64", index(as(armv7, amd64.Platform)), v1.Descriptor{}, errcode.PlatformMismatch},
+		{"variant contradicts index", "linux/arm", index(as(armv7, armv6.Platform)), v1.Descriptor{}, errcode.PlatformMismatch},
 		{"missing platform", "linux/s390x", index(nested), v1.Descriptor{}, errcode.PlatformMismatch},
 		{"several variants", "linux/arm", index(armv6, armv7), v1.Descriptor{}, errcode.InvalidArchive},
 		{"possible second match", "linux/amd64", index(amd64, as(armv7, nil)), v1.Descriptor{}, errcode.InvalidArchive},
