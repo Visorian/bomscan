@@ -1,6 +1,6 @@
 <script setup lang="ts" vapor>
+import { advisoryUrl } from '../../../packages/matching/src/osv-findings.ts'
 import type { VersionAdvisories } from '../../../server/inventory.ts'
-import { advisoryUrl } from '../../../shared/osv-findings.ts'
 
 const { versions } = defineProps<{ readonly versions: readonly VersionAdvisories[] }>()
 const shown = 2

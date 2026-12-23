@@ -3,10 +3,11 @@
  * or the reviewed rating when that field is missing. Skip Debian's "unimportant" advisories.
  * Keep each package's purl, locations and fixed versions.
  */
-import type { Scope } from '../server/bun-lock.ts'
 import { array, fields, string } from './json.ts'
 
 type Fields = ReadonlyMap<string, unknown>
+/** Whether a lockfile needs a package to run or only for development. */
+type Scope = 'runtime' | 'dev'
 type Severity = 'critical' | 'high' | 'medium' | 'low' | 'unknown'
 
 /** Where a package was found: a lockfile by repository path, or an image by service. */
@@ -403,4 +404,12 @@ function findingsOf(osv: unknown, locate: Locate): Finding[] {
 }
 
 export { advisoryUrl, findingKey, findingsOf, parseRanges }
-export type { AffectedRange, Finding, FindingLocation, PackageIdentity, RangeEvent, Severity }
+export type {
+  AffectedRange,
+  Finding,
+  FindingLocation,
+  PackageIdentity,
+  RangeEvent,
+  Scope,
+  Severity,
+}

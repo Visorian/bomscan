@@ -1,10 +1,10 @@
+import type { FindingLocation, Severity } from '../../packages/matching/src/osv-findings.ts'
 /*
  * Each filter in Findings counts the results left by the other filters. Options keep their
  * order and stay visible even when their count drops to zero.
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
 import { importTargetName, isImportStorageKey } from '../../shared/import-keys.ts'
-import type { FindingLocation, Severity } from '../../shared/osv-findings.ts'
 import { releasedFix, severities } from './findings-order.ts'
 
 /**

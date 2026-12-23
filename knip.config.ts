@@ -10,9 +10,15 @@ export default defineKnipConfig({
         'scripts/record-*.ts',
         // Executed by scripts/release.sh during releases.
         'scripts/release.ts',
+        // Run in a project of its own by scripts/matching-package.test.ts.
+        'scripts/fixtures/matching-consumer.ts',
       ],
       // System and toolchain binaries invoked by engine builds, kernel locking, namespaces, and jq parity tests.
       ignoreBinaries: ['flock', 'go', 'jq', 'unshare'],
+    },
+    'packages/matching': {
+      // The entry's exports are the published API.
+      includeEntryExports: false,
     },
     browser: {
       // Loaded by `oxlint -c lint.config.ts` from browser/package.json.

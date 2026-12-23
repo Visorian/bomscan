@@ -4,10 +4,10 @@
  * dropped an image finding since that build, and CI's ignores. Reads only the database.
  */
 import type { Database } from '@tursodatabase/database'
+import { findingKey } from '@visorian/bomscan-matching'
 
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../shared/findings-model.ts'
 import { importTargetName, isImportStorageKey } from '../shared/import-keys.ts'
-import { findingKey } from '../shared/osv-findings.ts'
 import type { RepositorySelection } from '../shared/settings-model.ts'
 import { branchFix, branchLockfiles } from './branch-fixes.ts'
 import { engineLabel } from './computed-engine.ts'

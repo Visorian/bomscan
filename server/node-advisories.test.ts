@@ -1,17 +1,19 @@
 import { expect, it } from 'vitest'
 
-import { firstFix } from '../shared/fixed-versions.ts'
+import { firstFix } from '../packages/matching/src/fixed-versions.ts'
 import {
   compileNodeRange,
-  createNodeAdvisoryCache,
   extractNodeRuntimes,
-  fetchNodeAdvisories,
   matchNodeRuntimes,
-  MITRE_CVE_BASE_URL,
-  OPENJS_FEED_URL,
   parseMitreCve,
   parseOpenJsFeed,
   parseSecurityWgIndex,
+} from '../packages/matching/src/node-advisories.ts'
+import {
+  createNodeAdvisoryCache,
+  fetchNodeAdvisories,
+  MITRE_CVE_BASE_URL,
+  OPENJS_FEED_URL,
   SECURITY_WG_URL,
 } from './node-advisories.ts'
 

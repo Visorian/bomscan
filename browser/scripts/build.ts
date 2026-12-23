@@ -163,7 +163,7 @@ async function filesBelow(directory: string): Promise<string[]> {
 }
 
 /**
- * The dashboard runs server/ and shared/, executes the bundled engine, and serves dist/.
+ * The dashboard runs server/, shared/ and packages/, executes the bundled engine, and serves dist/.
  * Hash the paths and contents so a rebuild of the same sources keeps the version.
  */
 async function bundle(arch: 'amd64' | 'arm64'): Promise<{
@@ -182,6 +182,7 @@ async function bundle(arch: 'amd64' | 'arm64'): Promise<{
     ...(await filesBelow('dist')),
     ...(await filesBelow('server')),
     ...(await filesBelow('shared')),
+    ...(await filesBelow('packages')),
   ].toSorted()
   const files: Record<string, Uint8Array> = {}
   const listing = await Promise.all(

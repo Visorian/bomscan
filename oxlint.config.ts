@@ -1,6 +1,6 @@
 import { defineOxlintConfig } from '@visorian/code-standards/oxlint'
 
-// The regexes match any relative specifier with the directory in it, such as `../../server/x.ts`.
+// The regexes match any relative specifier of a root directory, such as `../../server/x.ts`.
 export default defineOxlintConfig({
   // The browser build lints itself with its own install (`bun run --cwd browser check`).
   ignore: ['browser/**'],
@@ -17,7 +17,7 @@ export default defineOxlintConfig({
                 allowTypeImports: true,
                 message:
                   'The client imports server/ only for types; shared runtime code is in shared/.',
-                regex: String.raw`^\.\.?/(?:.+/)?server/`,
+                regex: String.raw`^(?:\.\./)+server/`,
               },
             ],
           },
@@ -46,7 +46,26 @@ export default defineOxlintConfig({
               {
                 allowTypeImports: true,
                 message: 'shared/ imports server/ and src/ only for types.',
-                regex: String.raw`^\.\.?/(?:.+/)?(?:server|src)/`,
+                regex: String.raw`^(?:\.\./)+(?:server|src)/`,
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      // tsconfig.build.json also compiles the package without types for Node.js, Bun or the DOM.
+      excludeFiles: ['packages/matching/**/*.test.ts'],
+      files: ['packages/matching/**'],
+      rules: {
+        'eslint/no-restricted-imports': [
+          'error',
+          {
+            patterns: [
+              {
+                message:
+                  'The matching package has no dependencies and imports only its own modules.',
+                regex: String.raw`^(?:[^.]|\.[^/])`,
               },
             ],
           },
@@ -64,7 +83,7 @@ export default defineOxlintConfig({
             patterns: [
               {
                 message: 'The server does not import src/.',
-                regex: String.raw`^\.\.?/(?:.+/)?src/`,
+                regex: String.raw`^(?:\.\./)+src/`,
               },
             ],
           },

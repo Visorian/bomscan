@@ -1,8 +1,8 @@
 <script setup lang="ts" vapor>
 import { computed, onMounted, onScopeDispose, useTemplateRef, watch } from 'vue'
 
+import { compareVersions } from '../../../packages/matching/src/fixed-versions.ts'
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
-import { compareVersions } from '../../../shared/fixed-versions.ts'
 import { findingPrompt } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
 import { plural } from '../../utils/findings-order.ts'

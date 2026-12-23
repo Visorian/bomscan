@@ -6,11 +6,11 @@
 import { posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
+import type { Scope } from '@visorian/bomscan-matching'
 
 import { array, boolean, fields, number, string } from '../shared/json.ts'
 import { isWorkflow } from './audit-ignores.ts'
 import { workspaceScopes, lockLayout } from './bun-lock.ts'
-import type { Scope } from './bun-lock.ts'
 import { saveDockerfiles } from './dockerfiles.ts'
 import type { GitHubConnection } from './github-connect-data.ts'
 import { GitHubError } from './github-error.ts'

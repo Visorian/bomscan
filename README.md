@@ -99,6 +99,7 @@ The action also supports opt-in SARIF reporting to GitHub code scanning for high
 - [Findings report](docs/findings-report.md): Dependabot comparison rules, source evidence contract, publication gates, and worked example.
 - [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, caching, optional Syft fallback, and the `unkernel` runtime.
 - [CI integration](docs/ci.md): Running `bomscan-engine` on CI workers, cache policy, and scanner handoff.
+- [Matching package](packages/matching/README.md): Match an SBOM with OSV-Scanner output and Node.js advisories in your own software.
 - [Development](docs/development.md): Requirements, checks, test fixture recording, code standards, dependency updates, and repository structure.
 - [Releases](docs/releases.md): SemVer versioning, release workflow, and archive verification.
 - [Self-computed SBOMs decision record](docs/decisions/self-computed-sboms.md) and [Research record](docs/research.md): Public comparisons, methodology, and earlier benchmarks.

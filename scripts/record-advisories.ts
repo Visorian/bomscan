@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
+import { findingKey, findingsOf } from '../packages/matching/src/osv-findings.ts'
 import { openDatabase } from '../server/database.ts'
 import { matchInputs, storedRepositories } from '../server/findings.ts'
 import { parseRecordings, replayGitHub } from '../server/github-replay.ts'
@@ -24,7 +25,6 @@ import { refreshLockfiles } from '../server/lockfile-collector.ts'
 import { ecosystemsIn, recordsOf, writeAdvisoryDatabase } from '../server/osv-offline.ts'
 import { matchFiles, OSV_SCANNER, provideOsvScanner } from '../server/osv-scanner.ts'
 import { array, fields, parse } from '../shared/json.ts'
-import { findingKey, findingsOf } from '../shared/osv-findings.ts'
 
 /** What the tests store; keep in step with server/findings.test.ts and remediation.test.ts. */
 const sets = {

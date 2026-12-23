@@ -1,5 +1,5 @@
+import { parseRange, RangeSyntaxError } from '../../packages/matching/src/version-range.ts'
 import { fields, optional, parse, string } from '../../shared/json.ts'
-import { parseRange, RangeSyntaxError } from '../../shared/version-range.ts'
 import { download } from './inputs.ts'
 import { packageAt, registryPin } from './javascript-npm.ts'
 

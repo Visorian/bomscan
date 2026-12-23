@@ -66,6 +66,16 @@ with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.
 nix run nixpkgs#check-jsonschema -- --schemafile schemas/bomscan.sboms-v1.schema.json server/fixtures/artifacts/bomscan-sboms.json ...(glob server/fixtures/inventory/*/bomscan-sboms.json) out/bomscan-sboms.json
 ```
 
+## Matching package
+
+`packages/matching/` is a Bun workspace. The server imports its public API as `@visorian/bomscan-matching`, which resolves to the TypeScript source, so there is no build step during development. The action and the browser build run without the root install, so they import its modules by relative path. Server and client code does the same for helpers that are not part of the public API in `src/index.ts`.
+
+`bun run typecheck` also compiles the package without types for Node.js, Bun or the DOM. An import of server code, a Node.js module, `fetch` or `process` fails there. To pack the tarball of a release locally:
+
+```nu
+bash scripts/matching-package.sh . 0.0.0 /tmp
+```
+
 ## Recording test fixtures
 
 Most Vitest suites replay recorded public responses so `bun run check` stays fast and offline:
@@ -81,7 +91,7 @@ Most Vitest suites replay recorded public responses so `bun run check` stays fas
 
 Lint, format, commit message, and TypeScript settings extend [`@visorian/code-standards`](https://www.npmjs.com/package/@visorian/code-standards) for a Vue project without Nuxt:
 
-- `oxlint.config.ts` and `eslint.config.mjs`: oxlint type-checks and lints TypeScript files and Vue `<script>` blocks; ESLint covers Vue templates. Warnings fail the run. oxlint enforces import boundaries: `src/` imports `server/` only for types, `shared/` imports no runtime from `src/`, `server/`, Node, Bun, Turso, or Vite, and `server/` does not import `src/`.
+- `oxlint.config.ts` and `eslint.config.mjs`: oxlint type-checks and lints TypeScript files and Vue `<script>` blocks; ESLint covers Vue templates. Warnings fail the run. oxlint enforces import boundaries: `src/` imports `server/` only for types, `shared/` imports no runtime from `src/`, `server/`, Node, Bun, Turso, or Vite, and `server/` does not import `src/`. `packages/matching/` imports only its own modules.
 - `oxfmt.config.ts`: formatting.
 - `tsconfig.json`: extends the shared strict configuration across all source, test, and config files.
 - `commitlint.config.ts`: [Conventional Commits](https://www.conventionalcommits.org/) with scopes `client`, `server`, `engine`, `action`, `deps`, `ci`, `docs`, or `config`.
@@ -123,19 +133,17 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `server/bun-audit*.ts`           | `bun audit fix --dry-run` plan for each stored `bun.lock`                           |
 | `server/security-fixes.ts`       | Detection of shared Bun security-fix workflows and `security-fixes/bun` branches    |
 | `server/audit-ignores.ts`        | `bun audit --ignore` advisories parsed from repository workflows                    |
+| `server/node-advisories.ts`      | Downloads and caches the Node.js core advisories                                    |
 | `server/osv-offline.ts`          | Writes recorded OSV advisories as offline `osv-scanner` databases for tests         |
 | `server/bun-lock.ts`             | `bun.lock` dependency graph: runtime or dev per workspace, chains to a package      |
 | `server/pnpm-lock.ts`            | `pnpm-lock.yaml` importer graph: runtime or dev per package                         |
 | `server/inventory*.ts`           | Inventory comparison, service mappings, package search, and their API               |
-| `server/package-identity.ts`     | Shared package identity for lockfile packages and image purls                       |
 | `server/engine.ts`               | Runs `bomscan-engine` for one inventory and checks its receipt and SBOM             |
 | `shared/`                        | Code shared with the client; imports no runtime from server, client, Node, or Bun   |
-| `shared/json.ts`                 | Typed JSON field reader with structured diagnostics                                 |
+| `shared/json.ts`                 | Typed JSON field reader, defined in the matching package                            |
 | `shared/*-model.ts`              | API findings, remediation, settings, and computed-SBOM models and parsers           |
-| `shared/osv-findings.ts`         | Findings from `osv-scanner` output: grouping, severity, fixed versions, filters     |
 | `shared/sbom-source.ts`          | Source codes of `bomscan.sboms/v1` images and the browser's earlier labels          |
-| `shared/fixed-versions.ts`       | First version fixing a finding, shared by Remediation and Findings                  |
-| `shared/version-range.ts`        | SemVer ordering and package search range syntax                                     |
+| `packages/matching/`             | Matching code, also published as `@visorian/bomscan-matching`                       |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
 | `schemas/`                       | JSON Schema of the `bomscan.sboms/v1` bundle                                        |
 | `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |

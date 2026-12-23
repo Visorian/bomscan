@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url'
 import type { Database } from '@tursodatabase/database'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { fixedIn } from '../packages/matching/src/fixed-versions.ts'
+import { findingsOf } from '../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../shared/findings-model.ts'
 import { parseFindingsFeed } from '../shared/findings-model.ts'
-import { fixedIn } from '../shared/fixed-versions.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
-import { findingsOf } from '../shared/osv-findings.ts'
 import { groupFindings } from '../src/utils/finding-groups.ts'
 import { investigationPrompt } from '../src/utils/finding-prompt.ts'
 import {

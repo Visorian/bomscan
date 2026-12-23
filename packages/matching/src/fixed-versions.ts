@@ -1,9 +1,8 @@
 /*
  * Which version OSV lists as fixing a finding, and the version order that decides it. The server's
- * remediation steps and the Findings page both answer it, so it lives here.
+ * remediation steps and the Findings page both answer it with this code.
  */
-import type { FeedFinding } from './findings-model.ts'
-import type { AffectedRange } from './osv-findings.ts'
+import type { AffectedRange, Finding } from './osv-findings.ts'
 import { compareVersions as compareSemver } from './version-range.ts'
 
 const numbers = new Intl.Collator('en', { numeric: true })
@@ -26,7 +25,7 @@ function compareVersions(left: string, right: string, ecosystem = ''): number {
   return semver ?? numbers.compare(left.replace(LEADING_V, ''), right.replace(LEADING_V, ''))
 }
 
-type FixFields = Pick<FeedFinding, 'ecosystem' | 'fixed' | 'soleFix' | 'version'>
+type FixFields = Pick<Finding, 'ecosystem' | 'fixed' | 'soleFix' | 'version'>
 
 /**
  * The first version OSV lists as fixed after the affected one; older ones fix another range. SemVer
@@ -114,7 +113,7 @@ function rangeHolds(range: AffectedRange, version: string): boolean | null {
     }, false)
 }
 
-type RangeFields = Pick<FeedFinding, 'ecosystem' | 'ranges'>
+type RangeFields = Pick<Finding, 'ecosystem' | 'ranges'>
 
 /**
  * Whether OSV's ranges of a finding hold a version: in an ecosystem that follows SemVer, when any

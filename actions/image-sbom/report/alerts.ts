@@ -1,4 +1,5 @@
-import { family, packageKey } from '../../../server/package-identity.ts'
+import { family, packageKey } from '../../../packages/matching/src/package-identity.ts'
+import { parseRange } from '../../../packages/matching/src/version-range.ts'
 /*
  * Dependabot alerts as the comparison reads them, and whether one covers a group of image
  * findings. An alert matches only when it names one of the group's advisories for the same
@@ -6,7 +7,6 @@ import { family, packageKey } from '../../../server/package-identity.ts'
  * holds every installed version. A shared CVE alone never matches.
  */
 import { array, fields, nullable, number, oneOf, optional, string } from '../../../shared/json.ts'
-import { parseRange } from '../../../shared/version-range.ts'
 
 type AlertState = 'open' | 'dismissed' | 'auto_dismissed' | 'fixed'
 

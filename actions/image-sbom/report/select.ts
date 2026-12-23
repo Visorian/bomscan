@@ -1,4 +1,3 @@
-import { family, normalizedName, packageKey } from '../../../server/package-identity.ts'
 /*
  * Selects the results a report would publish from scanner results the caller supplied for the
  * bundle's images. Nothing here runs a scanner or calls GitHub: it takes the scanner's output, the
@@ -12,8 +11,13 @@ import { family, normalizedName, packageKey } from '../../../server/package-iden
  * but never published, and it withholds the whole report, so a snapshot never drops a result it
  * can't account for.
  */
-import { findingsOf } from '../../../shared/osv-findings.ts'
-import type { Finding, Severity } from '../../../shared/osv-findings.ts'
+import { findingsOf } from '../../../packages/matching/src/osv-findings.ts'
+import type { Finding, Severity } from '../../../packages/matching/src/osv-findings.ts'
+import {
+  family,
+  normalizedName,
+  packageKey,
+} from '../../../packages/matching/src/package-identity.ts'
 import { dependabotCovers, matchAlert } from './alerts.ts'
 import type { DependabotAlert } from './alerts.ts'
 import { versionKey } from './contract.ts'

@@ -4,9 +4,9 @@
  * repository path and the lockfiles of the build CI scanned refer to them by blob SHA.
  */
 import type { Database } from '@tursodatabase/database'
+import type { Scope } from '@visorian/bomscan-matching'
 
 import { array, fields, nullable, number, oneOf, optional, parse, string } from '../shared/json.ts'
-import type { Scope } from './bun-lock.ts'
 import { inventoryInserts } from './database.ts'
 
 /** One package a lockfile installs. */

@@ -1,3 +1,4 @@
+import { nodeRuntimeVersion } from '../packages/matching/src/package-identity.ts'
 /*
  * Finds the newest `bomscan-sboms.json` artifact a repository's default branch published, and
  * reads it.
@@ -6,7 +7,6 @@ import { array, fields, number, parse, string, timestamp } from '../shared/json.
 import { sbomSource } from '../shared/sbom-source.ts'
 import type { InventorySource } from '../shared/sbom-source.ts'
 import type { GitHub } from './github.ts'
-import { nodeRuntimeVersion } from './package-identity.ts'
 import { buildOf, time } from './scanned-build.ts'
 import type { ScanBuild } from './scanned-build.ts'
 

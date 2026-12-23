@@ -1,3 +1,9 @@
+import { parseRanges } from '../packages/matching/src/osv-findings.ts'
+import type {
+  AffectedRange,
+  FindingLocation,
+  Severity,
+} from '../packages/matching/src/osv-findings.ts'
 /*
  * The Findings tab's data as `GET /api/findings` answers it, and its parser. The server builds it
  * from the stored findings; the page reads it back through `parseFindingsFeed`, so a changed
@@ -9,8 +15,6 @@ import type { ImportKind } from '../server/import-targets.ts'
 import type { CoveredLockfile, LockfileCoverage } from '../server/lockfile-coverage.ts'
 import type { ScannedBuild } from '../server/scanned-build.ts'
 import { array, boolean, fields, number, oneOf, optional, string } from './json.ts'
-import { parseRanges } from './osv-findings.ts'
-import type { AffectedRange, FindingLocation, Severity } from './osv-findings.ts'
 import { parseRemediation } from './remediation-model.ts'
 import type { Remediation } from './remediation-model.ts'
 import { repositoryFailures } from './repository-problem.ts'

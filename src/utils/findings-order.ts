@@ -1,3 +1,6 @@
+import { compareVersions, firstFix } from '../../packages/matching/src/fixed-versions.ts'
+import type { FixedIn, FixFields, RangeFields } from '../../packages/matching/src/fixed-versions.ts'
+import type { Severity } from '../../packages/matching/src/osv-findings.ts'
 /*
  * How exposed a finding is and the table's order: what an image of the scanned build ships first,
  * then what a lockfile declares for runtime without the image inventory showing it, then what only
@@ -5,9 +8,6 @@
  * image" unknown, and even a read one can't prove absence: bundles can lose package identities.
  */
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
-import { compareVersions, firstFix } from '../../shared/fixed-versions.ts'
-import type { FixedIn, FixFields, RangeFields } from '../../shared/fixed-versions.ts'
-import type { Severity } from '../../shared/osv-findings.ts'
 import { isRelease } from './releases.ts'
 
 type Tier = 'image' | 'runtime' | 'dev'

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 import { normalizeSbomForOsv } from './osv-sbom.ts'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
+const root = fileURLToPath(new URL('../../..', import.meta.url))
 const jqFilter = join(root, 'actions/image-sbom/osv-sbom.jq')
 
 describe('normalizeSbomForOsv', () => {

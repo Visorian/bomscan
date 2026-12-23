@@ -1,4 +1,4 @@
-import type { FindingLocation } from '../../shared/osv-findings.ts'
+import type { FindingLocation } from '../../packages/matching/src/osv-findings.ts'
 import { extractLockfile } from '../loader/repository.ts'
 import { lockInventory } from './lock-inventory.ts'
 import type { Inventory } from './messages.ts'

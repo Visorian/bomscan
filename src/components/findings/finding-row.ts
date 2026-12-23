@@ -1,6 +1,6 @@
+import type { Severity } from '../../../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
 import { importTargetName, isImportStorageKey } from '../../../shared/import-keys.ts'
-import type { Severity } from '../../../shared/osv-findings.ts'
 import type { RemediationState } from '../../../shared/remediation-model.ts'
 import { exposure, releasedFix } from '../../utils/findings-order.ts'
 import type { Exposure, ReleasedFix } from '../../utils/findings-order.ts'

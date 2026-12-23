@@ -3,7 +3,7 @@
  * Without one, both keep the exposure-first order. A key the current view lacks falls back to it,
  * so switching views never shows a sort that isn't applied.
  */
-import { compareVersions } from '../../shared/fixed-versions.ts'
+import { compareVersions } from '../../packages/matching/src/fixed-versions.ts'
 import { remediationRank } from '../components/findings/finding-row.ts'
 import type { FindingGroup } from './finding-groups.ts'
 import { severityRank, tierRank } from './findings-order.ts'

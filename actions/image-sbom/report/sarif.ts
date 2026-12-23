@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 
-import { family, normalizedName } from '../../../server/package-identity.ts'
+import { family, normalizedName } from '../../../packages/matching/src/package-identity.ts'
 import { plainText } from './contract.ts'
 import type { Group } from './select.ts'
 

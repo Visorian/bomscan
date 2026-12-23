@@ -1,9 +1,9 @@
+import type { Severity } from '../../packages/matching/src/osv-findings.ts'
 /*
  * The investigation prompt describes the filters, then lists each package version, where it
  * occurs, its advisories, what fixes it and what the default branch already changed.
  */
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
-import type { Severity } from '../../shared/osv-findings.ts'
 import { groupFix, groupKey } from './finding-groups.ts'
 import type { GroupFix } from './finding-groups.ts'
 import { dependencyLabel, fixLabels, scopeLabels } from './findings-filters.ts'

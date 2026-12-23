@@ -8,10 +8,19 @@
 import { posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
+import { firstFix } from '@visorian/bomscan-matching'
+import type {
+  AffectedRange,
+  FindingLocation,
+  FixedIn,
+  PackageIdentity,
+} from '@visorian/bomscan-matching'
 
-import { firstFix } from '../shared/fixed-versions.ts'
-import type { FixedIn } from '../shared/fixed-versions.ts'
-import type { AffectedRange, FindingLocation, PackageIdentity } from '../shared/osv-findings.ts'
+import {
+  isOsEcosystem,
+  normalizedVersion,
+  packageKey,
+} from '../packages/matching/src/package-identity.ts'
 import type {
   Remediation,
   RemediationBranch,
@@ -27,7 +36,6 @@ import { imageInventory, storedComponents } from './image-inventory.ts'
 import { identityOf, originOf, pathsOf } from './inventory.ts'
 import type { Origin } from './inventory.ts'
 import { blobText, repositorySnapshots } from './lockfile-store.ts'
-import { isOsEcosystem, normalizedVersion, packageKey } from './package-identity.ts'
 import { storedAudits, storedSecurityBranches } from './remediation-store.ts'
 import type { SecurityBranch, StoredAudit } from './remediation-store.ts'
 import type { ScannedBuild } from './scanned-build.ts'

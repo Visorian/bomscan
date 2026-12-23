@@ -2,11 +2,15 @@ import { posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
 
+import {
+  identityOfPurl,
+  normalizedVersion,
+  packageKey,
+} from '../packages/matching/src/package-identity.ts'
 import { array, fields, string } from '../shared/json.ts'
 import { filterCandidates, hitsOf, parseQuery } from './inventory-query.ts'
 import type { Candidate, SearchResult } from './inventory-query.ts'
 import { advisoryIndex } from './inventory.ts'
-import { identityOfPurl, normalizedVersion, packageKey } from './package-identity.ts'
 
 const NAME_SEPARATORS = /[-_.]/gu
 

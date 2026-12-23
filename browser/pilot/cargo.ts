@@ -1,5 +1,5 @@
+import { parseRange } from '../../packages/matching/src/version-range.ts'
 import { array, fields, optional, string } from '../../shared/json.ts'
-import { parseRange } from '../../shared/version-range.ts'
 import type { PackageSet } from './lock-inventory.ts'
 
 const NAME = /^[\w-]+$/u
