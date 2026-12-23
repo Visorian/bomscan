@@ -144,16 +144,18 @@ For a standalone library that exports a generated file such as `dist/module.mjs`
 
 ### Libraries built by a compiler
 
-**Automatic** bundles a library from its source entry when the `build` script only calls compilers. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
+**Automatic** bundles a library from its source entry when the `build` script only compiles and packages it. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
 
 Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they call through `npm run` or `pnpm run`. It skips them if all of these are true:
 
 - `package.json` declares `exports`, `module` or `main`, and Bomscan finds a source entry outside `dist` and the workspace packages.
-- Each command up to the last compiler is `tsc`, `tshy`, `tsdown`, `tsup`, `unbuild`, `obuild`, `rollup`, `esbuild`, `ts-scripts build`, `automd`, `rm` or `rimraf`.
-- Commands after the last compiler only copy, move or delete files, or edit them with inline `node -e` or `json -e` code.
+- The scripts call at least one of these compilers: `tsc`, `tshy`, `tsdown`, `tsup`, `unbuild`, `obuild`, `rollup`, `esbuild` or `ts-scripts build`.
+- Other commands only delete files in `dist` with `rm` or `rimraf`, or update the documentation with `automd`.
+- After the last compiler, commands can also package `dist`. They can copy files within it, add `package.json`, `README.md` or `LICENSE`, create empty `.d.ts` files and clear fields in `dist/package.json` with `json`. An inline `node -e` loop can edit or rename the `.d.ts` files with ShellJS.
+- The scripts expand to at most 100 commands and script calls.
 - The project has no root Dockerfile, `go.mod` or `start` script. Those can need the generated files.
 
-Any other command, quoted compiler argument or shell operator except `&&` makes Bomscan run the script. If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
+Any other command, such as a copy from outside `dist` or inline code that loads a project file, makes Bomscan run the script. So does a quoted compiler argument or a shell operator except `&&`. If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
 
 Choose **Run project scripts** to scan the files that the script generates.
 

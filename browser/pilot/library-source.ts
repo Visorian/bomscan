@@ -11,39 +11,65 @@ type Scripts = ReadonlyMap<string, unknown>
 // never match, so the project's own script runs.
 const COMPILE =
   /^(?:tsc|tshy|tsdown|tsup|unbuild|obuild|rollup|esbuild|ts-scripts build)(?: +[\w@./:=*,-]+)*$/u
-// These remove old output or update the documentation.
-const PREPARE = /^(?:(?:shx )?rm|rimraf|automd)(?: +[\w@./:=*,-]+)*$/u
-// These may only follow the last compiler, where they can no longer change its input.
-const FINISH =
-  /^(?:(?:shx )?(?:cp|mv|rm|mkdir|touch|chmod)(?: +[\w@./:=*,{}-]+)+|(?:node(?: --input-type=module)?|json -I -f [\w./-]+) -e "(?:[^"\\]|\\.)*")$/u
+const CLEAN = /^(?:(?:shx )?rm(?: -rf?)?|rimraf)(?: dist(?:\/[\w.*{},-]+)*\/?)+$/u
+// Only rearrange compiler output, add package metadata or drop fields from its copy.
+const PACKAGE =
+  /^(?:(?:shx )?cp(?: -r)?(?: (?:dist(?:\/[\w.*{},-]+)*\/?|package\.json|README\.md|LICENSE))+ dist(?:\/[\w.*{},-]+)*\/?|(?:shx )?touch dist\/[\w.-]+\.d\.ts|json -I -f dist\/package\.json -e "(?:this\.\w+=(?:false|undefined);? ?)+")$/u
+// An inline loop over the type declarations in dist. It may load the Rollup config,
+// which the compiler already ran, but no other project file.
+const DECLARATIONS =
+  /^node(?: --input-type=module)? -e "(?:import (?:\{ \w+ \}|\w+) from '(?:shelljs|\.\/rollup\.config\.mjs)'; |const \{ find, sed \} = shelljs; )*(?:require\('shelljs'\)\.)?find\('dist\/[\w*/]*\.d\.ts'\)\.forEach\((?<edit>[^"`]*)\);?"$/u
+const EDIT_CALL =
+  /\b(?:forEach|sed|RegExp|slice|replace|renameSync|require(?=\('(?:shelljs|fs)'\)))\(/gu
+const OTHER_CALL = /[\w$)\]]\s*\(|\.[cm]?js'/u
 const RUN = /^p?npm run (?:(?<single>[\w:-]+)|"\/\^(?<prefix>[\w:-]+)\.\*\/")$/u
 const NOT_SOURCE = /^(?:dist|apps|packages)\//u
+const MAX_STEPS = 100
 
-/** The commands a package script runs. An empty command stands for one that cannot be resolved. */
-function commands(scripts: Scripts, name: string, active: readonly string[] = []): string[] {
-  if (active.includes(name)) {
-    return ['']
-  }
-  return [`pre${name}`, name, `post${name}`].flatMap((event) => {
-    const script = scripts.get(event)
-    if (typeof script !== 'string') {
-      return event === name ? [''] : []
+/** The commands a package script runs, or none if a script is missing or there are too many. */
+function commands(scripts: Scripts, name: string): string[] {
+  const steps: string[] = []
+  let queue = [`npm run ${name}`]
+  // The limit also ends scripts that call themselves.
+  for (let count = 0; queue.length > 0; count++) {
+    const [command = '', ...rest] = queue
+    const { single, prefix } = RUN.exec(command)?.groups ?? {}
+    if (single === undefined && prefix === undefined) {
+      steps.push(command)
+      queue = rest
+    } else {
+      const names =
+        prefix === undefined
+          ? [single ?? '']
+          : [...scripts.keys()].filter((key) => key.startsWith(prefix))
+      const texts = names.flatMap((key) => [
+        scripts.get(`pre${key}`) ?? [],
+        scripts.get(key),
+        scripts.get(`post${key}`) ?? [],
+      ])
+      const next = texts.flat().map((text) => (typeof text === 'string' ? text.split('&&') : ['']))
+      queue = [...next.flat().map((part) => part.trim()), ...rest]
     }
-    return script.split('&&').flatMap((part) => {
-      const command = part.trim()
-      const { single, prefix } = RUN.exec(command)?.groups ?? {}
-      const names = [...scripts.keys()].filter((key) =>
-        prefix === undefined ? key === single : key.startsWith(prefix),
-      )
-      return names.length > 0
-        ? names.flatMap((key) => commands(scripts, key, [...active, name]))
-        : [command]
-    })
-  })
+    if (count + queue.length > MAX_STEPS) {
+      return []
+    }
+  }
+  return steps
+}
+
+function cleans(step: string) {
+  return step === 'automd' || (CLEAN.test(step) && !step.includes('..'))
+}
+
+function packages(step: string) {
+  const edit = DECLARATIONS.exec(step)?.groups?.['edit']
+  return edit === undefined
+    ? PACKAGE.test(step) && !step.includes('..')
+    : !OTHER_CALL.test(edit.replaceAll(EDIT_CALL, ''))
 }
 
 /**
- * The source entries of a library whose build script only calls compilers.
+ * The source entries of a library whose build script only compiles and packages it.
  * Empty if the script must run. A Dockerfile, a Go build or a server that a `start` script
  * launches can need the generated files. The caller reports the first two as a `consumer`.
  */
@@ -64,9 +90,7 @@ export function librarySource(
   const last = steps.findLastIndex((step) => COMPILE.test(step))
   if (
     last === -1 ||
-    !steps.every((step, i) =>
-      i > last ? FINISH.test(step) : COMPILE.test(step) || PREPARE.test(step),
-    )
+    !steps.every((step, i) => cleans(step) || (i > last ? packages(step) : COMPILE.test(step)))
   ) {
     return []
   }
