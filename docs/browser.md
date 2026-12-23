@@ -246,7 +246,7 @@ The browser loads only the selected SDK. It reads a Go builder tag from the Dock
 
 The built site lives in `browser/dist/`.
 
-- `index.html`, `landing.css`, and `landing.js` show the scan simulation, benchmarks, and install commands. The charts compare [Bomscan and Syft on local images](../validation/public/catalog-comparison.json) and [Bomscan and Docker plus Syft starting from source](../validation/public/source-comparison.json) on Linux.
+- `index.html`, `landing.css`, and `landing.js` show the scan simulation, benchmarks, and install commands. The charts compare [Bomscan and Syft on local images](../validation/public/catalog-comparison.json) and [Bomscan and Docker plus Syft starting from source](../validation/public/source-comparison.json) on Linux. A third chart shows [cold browser builds of three public projects](../validation/public/browser-builds.json) on the deployed site.
 - `demo.html` and `assets/` serve the Vue dashboard. Older `scan.html` links redirect to Findings. Only an image archive scan loads `archive.js`, `wasm_exec.js`, and `catalog.wasm`.
 - `pilot/` contains the workers, Go driver and runtime files that **Direct browser build** loads on demand.
 - `loader.js` and `sw.js` start the optional Tailscale guest.

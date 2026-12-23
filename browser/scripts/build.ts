@@ -364,12 +364,14 @@ await Promise.all(
 // The demo imports this sample as a CoreDNS inventory. Keep its public filename.
 await copyFile(join(browser, 'fixtures', 'coredns.cdx.json.fixture'), join(out, 'coredns.cdx.json'))
 await Promise.all(
-  ['catalog-comparison', 'source-comparison', 'mailpit', 'umami'].map(async (name) => {
-    await copyFile(
-      join(repository, 'validation', 'public', `${name}.json`),
-      join(out, `${name}.json`),
-    )
-  }),
+  ['browser-builds', 'catalog-comparison', 'source-comparison', 'mailpit', 'umami'].map(
+    async (name) => {
+      await copyFile(
+        join(repository, 'validation', 'public', `${name}.json`),
+        join(out, `${name}.json`),
+      )
+    },
+  ),
 )
 await place(
   'licenses/smol-toml.txt',

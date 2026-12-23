@@ -1,3 +1,4 @@
+import browser from '../../validation/public/browser-builds.json'
 import catalog from '../../validation/public/catalog-comparison.json'
 import source from '../../validation/public/source-comparison.json'
 import { element, route } from './ui.ts'
@@ -65,86 +66,133 @@ element('restart', HTMLButtonElement).addEventListener('click', () => {
   play(true)
 })
 
+type View = 'catalog' | 'cold' | 'browser'
+
+interface Bar {
+  label: string
+  time: number
+  text: string
+}
+
+interface Chart {
+  name: string
+  note: string
+  /** Green marks a lead over the other tool. */
+  leads?: boolean
+  bars: Bar[]
+  details: string[]
+}
+
 const charts = element('charts', HTMLElement)
 element('catalog-tools', HTMLElement).textContent = `Syft v${catalog.syft.version}`
 element('cold-tools', HTMLElement).textContent =
   `Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
+element('browser-tools', HTMLElement).textContent = `Chrome ${browser.chrome}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
 element('cold-trials', HTMLElement).textContent = String(source.method.trials)
-const template = element('chart', HTMLTemplateElement)
-const nativeButton = element('catalog', HTMLButtonElement)
-const coldButton = element('cold', HTMLButtonElement)
+element('browser-trials', HTMLElement).textContent = String(browser.method.trials)
+const chartTemplate = element('chart', HTMLTemplateElement)
+const barTemplate = element('bar', HTMLTemplateElement)
 
 function timeRange(samples: number[]): string {
   return `${Math.min(...samples).toFixed(1)}–${Math.max(...samples).toFixed(1)} s`
 }
 
-function plot(cold: boolean): void {
-  nativeButton.setAttribute('aria-pressed', String(!cold))
-  coldButton.setAttribute('aria-pressed', String(cold))
-  element('catalog-detail', HTMLElement).hidden = cold
-  element('cold-detail', HTMLElement).hidden = !cold
-  element('cold-results', HTMLElement).hidden = !cold
-  const cases = cold
-    ? source.cases.map((item) => ({
-        name: item.name,
-        version: source.tools.bomscan.version,
-        build: item,
-        times: [item.bomscan.wallSeconds, item.dockerSyft.wallSeconds] as const,
-      }))
-    : catalog.cases.map((item) => ({
-        name: item.name,
-        version: catalog.engine.version,
-        build: null,
-        times: [item.auto.medianMs, item.syft.medianMs] as const,
-      }))
-  const labels = ['Bomscan', cold ? 'Docker + Syft' : 'Syft']
-  const max = Math.max(...cases.flatMap((item) => item.times))
-  charts.replaceChildren()
-  for (const { name, version, times, build } of cases) {
-    const chart = document.importNode(template.content, true)
-    const speed = document.createElement('span')
-    if (cold) {
-      const saved = Math.round(100 * (1 - times[0] / times[1]))
-      speed.textContent =
-        saved === 0 ? 'Within 1%' : `${Math.abs(saved)}% ${saved > 0 ? 'less' : 'more'} time`
-      speed.classList.toggle('neutral', saved <= 0)
-    } else {
-      speed.textContent = `${(times[1] / times[0]).toFixed(2)}× faster`
-    }
-    chart.querySelector('h3')?.append(name, speed)
-    const rows = chart.querySelectorAll('.bar')
-    for (const [index, time] of times.entries()) {
-      const row = rows.item(index)
-      row.querySelector('span')?.append(labels[index] ?? '')
-      row.querySelector('b')?.append(cold ? `${time.toFixed(1)} s` : `${Math.round(time)} ms`)
-      row.querySelector('i')?.style.setProperty('--width', `${(100 * time) / max}%`)
-    }
-    const detail = document.createElement('small')
-    detail.append(`Bomscan v${version}`)
-    if (build !== null) {
-      const { bomscan, dockerSyft, packages } = build
-      const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
-      detail.append(
-        ` · ${timeRange(bomscan.samplesSeconds)}`,
-        document.createElement('br'),
-        `Docker + Syft · ${timeRange(dockerSyft.samplesSeconds)}`,
-        document.createElement('br'),
-        `${packages.shared} of ${total} package IDs matched`,
-      )
-    }
-    chart.querySelector('.chart')?.append(detail)
-    charts.append(chart)
+function milliseconds(label: string, time: number): Bar {
+  return { label, time, text: `${Math.round(time)} ms` }
+}
+
+function seconds(label: string, time: number): Bar {
+  return { label, time, text: `${time.toFixed(1)} s` }
+}
+
+function catalogChart({ name, auto, syft }: (typeof catalog.cases)[number]): Chart {
+  return {
+    name,
+    note: `${(syft.medianMs / auto.medianMs).toFixed(2)}× faster`,
+    leads: true,
+    bars: [milliseconds('Bomscan', auto.medianMs), milliseconds('Syft', syft.medianMs)],
+    details: [`Bomscan v${catalog.engine.version}`],
   }
 }
 
-nativeButton.addEventListener('click', () => {
-  plot(false)
-})
-coldButton.addEventListener('click', () => {
-  plot(true)
-})
-plot(false)
+function coldChart({ name, bomscan, dockerSyft, packages }: (typeof source.cases)[number]): Chart {
+  const saved = Math.round(100 * (1 - bomscan.wallSeconds / dockerSyft.wallSeconds))
+  const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
+  return {
+    name,
+    note: saved === 0 ? 'Within 1%' : `${Math.abs(saved)}% ${saved > 0 ? 'less' : 'more'} time`,
+    leads: saved > 0,
+    bars: [
+      seconds('Bomscan', bomscan.wallSeconds),
+      seconds('Docker + Syft', dockerSyft.wallSeconds),
+    ],
+    details: [
+      `Bomscan v${source.tools.bomscan.version} · ${timeRange(bomscan.samplesSeconds)}`,
+      `Docker + Syft · ${timeRange(dockerSyft.samplesSeconds)}`,
+      `${packages.shared} of ${total} package IDs matched`,
+    ],
+  }
+}
+
+function browserChart(item: (typeof browser.cases)[number]): Chart {
+  return {
+    name: item.name,
+    note: item.note,
+    bars: [seconds('Browser', item.wallSeconds)],
+    details: [
+      `${item.tag} · ${timeRange(item.samplesSeconds)}`,
+      item.coverage,
+      `${Math.round(item.downloadedBytes / 1e6)} MB downloaded in total`,
+    ],
+  }
+}
+
+const views: Record<View, Chart[]> = {
+  catalog: catalog.cases.map((item) => catalogChart(item)),
+  cold: source.cases.map((item) => coldChart(item)),
+  browser: browser.cases.map((item) => browserChart(item)),
+}
+
+function renderChart({ name, note, leads, bars, details }: Chart, max: number): DocumentFragment {
+  const chart = document.importNode(chartTemplate.content, true)
+  const label = document.createElement('span')
+  label.textContent = note
+  label.classList.toggle('neutral', leads !== true)
+  chart.querySelector('h3')?.append(name, label)
+  const body = chart.querySelector('.chart')
+  for (const { label: tool, time, text } of bars) {
+    const row = document.importNode(barTemplate.content, true)
+    row.querySelector('span')?.append(tool)
+    row.querySelector('b')?.append(text)
+    row.querySelector('i')?.style.setProperty('--width', `${(100 * time) / max}%`)
+    body?.append(row)
+  }
+  const small = document.createElement('small')
+  small.textContent = details.join('\n')
+  body?.append(small)
+  return chart
+}
+
+const benchmarks = document.querySelectorAll<HTMLButtonElement>('button[data-view]')
+function plot(view: View): void {
+  for (const button of benchmarks) {
+    button.setAttribute('aria-pressed', String(button.dataset['view'] === view))
+  }
+  for (const text of document.querySelectorAll<HTMLElement>('p[data-view]')) {
+    text.hidden = text.dataset['view'] !== view
+  }
+  charts.dataset['view'] = view
+  const max = Math.max(...views[view].flatMap(({ bars }) => bars.map(({ time }) => time)))
+  charts.replaceChildren(...views[view].map((chart) => renderChart(chart, max)))
+}
+
+for (const view of ['catalog', 'cold', 'browser'] as const) {
+  element(view, HTMLButtonElement).addEventListener('click', () => {
+    plot(view)
+  })
+}
+plot('catalog')
 const observer = new IntersectionObserver((entries) => {
   if (entries.some((entry) => entry.isIntersecting)) {
     charts.classList.add('visible')

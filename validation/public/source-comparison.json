@@ -1,17 +1,17 @@
 {
   "schemaVersion": "bomscan.source-comparison/v1",
-  "date": "2026-12-20",
+  "date": "2026-12-23",
   "platform": "linux/amd64",
   "cpu": "AMD Ryzen AI 9 HX 370",
   "cpus": 24,
   "tools": {
     "bomscan": {
-      "version": "0.7.0",
-      "revision": "a90d9821ec64bb4090add0468835d03a0b28e9aa",
-      "sha256": "8b8238cb28d1e9df97c2befaad1236eb130bf999379693cd26f485639d10c724"
+      "version": "0.9.0",
+      "revision": "d34ab8e98950bf227f2d3ec32611931176fcdc97",
+      "sha256": "8351b63fbb216863c04b38e9f5ca1f0f1d1dfe75e7c010b0c6032958dc5a3229"
     },
-    "docker": "29.10.1",
-    "buildx": "0.38.1",
+    "docker": "29.10.2",
+    "buildx": "0.39.1",
     "syft": {
       "version": "1.57.2",
       "sha256": "17cc40c1e40dbfdeb8c84b6d9928909bceb793f22e8a8023ef408625f1d96ec5"
@@ -21,10 +21,9 @@
     "trials": 3,
     "scope": "Measure wall time from command launch until the CycloneDX SBOM is written and the command exits. Include base image and dependency downloads. Exclude source checkout, prebuilt inputs, Docker daemon startup and tool installation.",
     "inputs": "Check out each release tag at depth 1 and verify the revision, Dockerfile and .dockerignore against Git. Use the original base references. Apply the same target and release arguments to both tools where listed. For CoreDNS, run make coredns before timing either tool and give both tools the same executable. Check the Dockerfile SHA-256 against the native receipt.",
-    "environment": "In each round, test CoreDNS, Mailpit and Umami in that order on the same shared Linux host. For each project, run Bomscan first, then Docker and Syft. Give every Bomscan run a fresh cache and every Docker run a new rootless daemon with empty storage. Docker uses BuildKit, overlay2 and RootlessKit with slirp4netns. Bomscan uses host networking. Keep the host page cache between runs.",
+    "environment": "In each round, test CoreDNS, Mailpit and Umami in that order on the same shared Linux host. For each project, run Bomscan first, then Docker and Syft. Give every Bomscan run a fresh cache and every Docker run a new rootless daemon with empty storage. Docker uses its default containerd image store with overlayfs and RootlessKit with slirp4netns. Bomscan uses host networking. Keep the host page cache between runs. Before each run, wait for two samples in a row with at most 5 busy logical CPUs and then for a test download of at least 9 MB/s. Load can rise again before the run starts. Repeat the run if other sessions and containers used more than 6 CPUs on average during it or if a test download afterwards stays below 9 MB/s. The test downloads around the accepted runs reached 9 to 12 MB/s.",
     "bomscan": "bomscan-engine build --platform linux/amd64 --cache CACHE --output OUT --syft .tools/syft [OPTIONS] SOURCE",
     "dockerSyft": "docker build --network=host --no-cache --platform linux/amd64 --progress=plain -t bench:PROJECT [OPTIONS] SOURCE && SYFT_CHECK_FOR_APP_UPDATE=false syft scan docker:bench:PROJECT -o cyclonedx-json=OUT/sbom.cdx.json",
-    "memory": "Read cgroup v2 memory.peak for each run, including page cache. Use a fresh systemd scope for Bomscan and its children and a separate one for Docker, BuildKit workers and Syft together.",
     "packages": "Compare unique CycloneDX component package URLs including the version when available. Count matches with no version separately in sharedWithoutVersion. Remove qualifiers and subpaths, then percent-decode. Exclude components without package URLs, including individual files. Hash the sorted UTF-8 package list with LF after each line.",
     "limits": "Network speed, mutable tags, unlocked dependencies and other work on the host can change the results. Only Docker produces an image. Package ID overlap does not establish equality of CycloneDX documents.",
     "timing": "Report the median wall time of three cold runs per tool and project. The samples appear in run order. For each tool, the other measurements and checksums come from the run with the median wall time."
@@ -39,34 +38,32 @@
         "path": "coredns",
         "command": "make coredns",
         "goVersion": "1.27.3",
-        "sha256": "c445797972481af10a9aa4ea47eaee60a20782550798f7268c92d0ce8c617aae"
+        "sha256": "49674badfb13b7d4700f71c3f83ff300401e43cf16835f497d954b7a083bb1be"
       },
       "dockerfileSha256": "b8da0c899ba195f843edc67ec344bcdea9cb3e1f068aad140ec04bd00f548cc4",
       "dockerignoreSha256": "c498a1076df5177e18ec2fd37bf93bc08f2f1fdfc73fd3e1fecd32743a015047",
       "bomscan": {
-        "wallSeconds": 7.465,
-        "cgroupPeakBytes": 358285312,
+        "wallSeconds": 7.551,
         "cataloger": "bomscan-engine",
         "baseManifests": {
           "debian:stable-slim": "sha256:23d55159e10b337e3352380d69221a01f79c3949be72d3be1b9feb08d922d803",
           "gcr.io/distroless/static-debian12:nonroot": "sha256:52dcfbabb7457ea47c82f6e13af8c8a4a1d9f7b0145142b3ecab20f2b888411d"
         },
-        "sbomSha256": "795b59a5bca2341324420cc8c9f4042205e3e71804c8b4fea8b52c6f9d8d9cc5",
+        "sbomSha256": "c9deed1e6df1b20f82c93d1890c133fb84425f8f24c48f59a35a84a6692b92c3",
         "packagesSha256": "a6d13920f8771af02a88069d11d4ef5ffe4d21b43a3deda648c234ed9d38c362",
-        "samplesSeconds": [7.465, 9.204, 7.225]
+        "samplesSeconds": [7.899, 7.551, 7.227]
       },
       "dockerSyft": {
-        "wallSeconds": 13.397,
-        "buildSeconds": 12.176,
-        "syftSeconds": 1.221,
-        "cgroupPeakBytes": 780075008,
+        "wallSeconds": 13.446,
+        "buildSeconds": 11.721,
+        "syftSeconds": 1.724,
         "baseReferences": [
-          "docker.io/library/debian:stable-slim@sha256:cca278b81870b7181a348383880667206bd348c46de2d4aca3db9eb0ca94f873",
+          "docker.io/library/debian:stable-slim@sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db",
           "gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab"
         ],
-        "sbomSha256": "f8d61622ff80abc48ef11787c443a82f74673e9cddc4eaddce5c1663d875d0fe",
+        "sbomSha256": "edaabde2451ddc4ce63d355005b8f04753e545e05ad6b21ca3884edc63dc1f51",
         "packagesSha256": "a6d13920f8771af02a88069d11d4ef5ffe4d21b43a3deda648c234ed9d38c362",
-        "samplesSeconds": [11.014, 15.506, 13.397]
+        "samplesSeconds": [16.569, 13.352, 13.446]
       },
       "packages": {
         "shared": 202,
@@ -86,29 +83,27 @@
       "dockerfileSha256": "e13f1453f8ad25efb62bb487fc00b89a85e208a25cd8ebeafe7363b7354ef8b6",
       "dockerignoreSha256": "314f478298d2767528027017a3fbb28cf8c5bc5f73375717fdf1fd1249da806a",
       "bomscan": {
-        "wallSeconds": 41.665,
-        "cgroupPeakBytes": 1971298304,
+        "wallSeconds": 39.919,
         "cataloger": "bomscan-engine",
         "baseManifests": {
           "alpine:latest": "sha256:4982316723c1242097cdb63f1362899011d8f95168da8a619a774453b7d9e1c1",
           "golang:alpine": "sha256:bb0124fdd77229d64a02467c0767f5b4f5909e3a16698c50044e5c9c972eddc5"
         },
-        "sbomSha256": "f890a5c0d3af18989f24d782edbafc8d631372ad3dd5b8671d21015a8ee0386a",
-        "packagesSha256": "e00087615fe95861a3b44d90e1419a872ba80ecd0ef1c3fbce1dd0d07f14a9ae",
-        "samplesSeconds": [41.244, 41.665, 41.994]
+        "sbomSha256": "9448b5730d0eae1d059c2fb50bb392cead1f4985e55a72190e771ff610481823",
+        "packagesSha256": "59bf5857c4b9043c8530b09b72612931c113eec4afcf99f75703f30dbdb60e27",
+        "samplesSeconds": [38.839, 39.919, 48.446]
       },
       "dockerSyft": {
-        "wallSeconds": 57.005,
-        "buildSeconds": 55.779,
-        "syftSeconds": 1.225,
-        "cgroupPeakBytes": 783265792,
+        "wallSeconds": 57.234,
+        "buildSeconds": 55.945,
+        "syftSeconds": 1.288,
         "baseReferences": [
           "docker.io/library/alpine:latest@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
           "docker.io/library/golang:alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa"
         ],
-        "sbomSha256": "5fe431fd13f5ca5507d4519c792c9644399b5fc11f82a25544ffd7f81f78a5c5",
-        "packagesSha256": "e00087615fe95861a3b44d90e1419a872ba80ecd0ef1c3fbce1dd0d07f14a9ae",
-        "samplesSeconds": [67.129, 56.206, 57.005]
+        "sbomSha256": "29315388cefb83dd32880099ae53efb20a5def9e6309bef4354769d926b8a4b4",
+        "packagesSha256": "59bf5857c4b9043c8530b09b72612931c113eec4afcf99f75703f30dbdb60e27",
+        "samplesSeconds": [57.234, 63.844, 56.108]
       },
       "packages": {
         "shared": 70,
@@ -126,27 +121,25 @@
       "dockerfileSha256": "849ab769c52b8cb926992519cda26bc72b57fd866da15e0b4912ed864b99d5d3",
       "dockerignoreSha256": "5db80d881847aaaf187b95b13e13b48c1d44eb1152c979ca1b274ee835d186b9",
       "bomscan": {
-        "wallSeconds": 110.972,
-        "cgroupPeakBytes": 11752333312,
+        "wallSeconds": 120.203,
         "cataloger": "bomscan-engine",
         "baseManifests": {
           "node:22.23.4-alpine": "sha256:947e5454e08bfe0b8ddda604915ad76275276c774f47da90d0137252c793a778"
         },
-        "sbomSha256": "ee6af135a9f64236fd59c434be6ada7e8cabaaaf57cf6d270ecf5fc3ebb72690",
+        "sbomSha256": "080d48fc286546c947990883e118fd62d6d1895967b1d0008a05259e21aa56c5",
         "packagesSha256": "0e727f3a438ee27d3d521d5e89d96a184ce19717ffe8ac7d448e61073c0e5767",
-        "samplesSeconds": [110.972, 137.691, 99.226]
+        "samplesSeconds": [125.814, 98.262, 120.203]
       },
       "dockerSyft": {
-        "wallSeconds": 126.325,
-        "buildSeconds": 118.132,
-        "syftSeconds": 8.193,
-        "cgroupPeakBytes": 5592739840,
+        "wallSeconds": 150.392,
+        "buildSeconds": 140.54,
+        "syftSeconds": 9.852,
         "baseReferences": [
           "docker.io/library/node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202"
         ],
-        "sbomSha256": "fb1c8a0fc223ecd921a36fd81d7894192f4cdd818937269255c8b470e0121907",
+        "sbomSha256": "2788563bb929fa84b0ca375e85dce1b020a50712f878e6c3f23f4ea34ad04dc5",
         "packagesSha256": "0e727f3a438ee27d3d521d5e89d96a184ce19717ffe8ac7d448e61073c0e5767",
-        "samplesSeconds": [126.325, 122.29, 130.986]
+        "samplesSeconds": [152.381, 150.044, 150.392]
       },
       "packages": {
         "shared": 429,

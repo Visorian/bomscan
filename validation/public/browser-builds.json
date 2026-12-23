@@ -1,0 +1,66 @@
+{
+  "schemaVersion": "bomscan.browser-builds/v1",
+  "date": "2026-12-23",
+  "site": "https://visorian.github.io/bomscan/",
+  "siteRevision": "c2dc64acecd593cc9660aa839d7c47a469e430e3",
+  "platform": "linux/amd64",
+  "cpu": "AMD Ryzen AI 9 HX 370",
+  "cpus": 24,
+  "chrome": "158.0.8127.107",
+  "method": {
+    "trials": 3,
+    "scope": "Open the site, then measure from choosing Build and scan until the CycloneDX SBOM is ready to download. Include the downloads of the build tools, the source and the dependencies. Exclude loading the page. savedSeconds also includes the OSV check and saving the scan.",
+    "environment": "In each round, build Express, Umami and Hugo in that order on the deployed site. Start a new headless Chrome process with an empty profile for every run. Use Automatic mode without a GitHub token. Before each run, wait for two samples in a row with at most 5 busy logical CPUs and then for a test download of at least 9 MB/s. Load can rise again before the run starts. Repeat the run if other sessions and containers used more than 6 CPUs on average during it or if a test download afterwards stays below 9 MB/s. The test downloads around the accepted runs reached 9 to 12 MB/s.",
+    "packages": "All three runs of a project list the same packages. Take the unique package URLs, remove qualifiers and subpaths, then percent-decode. Hash the sorted UTF-8 list with LF after each line. The Umami hash equals both hashes in source-comparison.json.",
+    "downloads": "downloadedBytes and requests cover the whole session, including the page and the OSV check. They count response bodies as transferred.",
+    "timing": "Report the median of three cold runs per project. The samples appear in run order. The other measurements come from the run with the median time.",
+    "limits": "Network speed and other work on the host can change the results. The scope of each case says what the SBOM covers."
+  },
+  "cases": [
+    {
+      "name": "Express · Node.js",
+      "note": "No Dockerfile",
+      "repository": "https://github.com/expressjs/express",
+      "tag": "v5.3.0",
+      "revision": "cf6722bf89a86905281d9160b6482e08166b5ef0",
+      "coverage": "67 npm packages",
+      "scope": "Scanned the selected bundles only. No project build script ran.",
+      "wallSeconds": 8.441,
+      "samplesSeconds": [8.441, 23.893, 7.942],
+      "savedSeconds": 8.903,
+      "downloadedBytes": 14360530,
+      "requests": 429,
+      "packagesSha256": "3c18c3cd39e9a7dfb21d8eda0d351d1c478b449e9773a8c51f8acd79cc000d14"
+    },
+    {
+      "name": "Umami · Node.js",
+      "note": "Dockerfile",
+      "repository": "https://github.com/umami-software/umami",
+      "tag": "v3.5.0",
+      "revision": "d3c62a805beda8643cb468924dda38617fb4c286",
+      "coverage": "429 packages, same list as the CLI",
+      "scope": "Partial runner scan of installed manifests and traced assets. Package lifecycle scripts and full application output are excluded. Includes Node and Alpine files reconstructed from node:22.23.4-alpine.",
+      "wallSeconds": 221.161,
+      "samplesSeconds": [221.161, 225.493, 166.96],
+      "savedSeconds": 223.328,
+      "downloadedBytes": 426780833,
+      "requests": 2982,
+      "packagesSha256": "0e727f3a438ee27d3d521d5e89d96a184ce19717ffe8ac7d448e61073c0e5767"
+    },
+    {
+      "name": "Hugo · Go",
+      "note": "91k GitHub stars",
+      "repository": "https://github.com/gohugoio/hugo",
+      "tag": "v0.173.0",
+      "revision": "25edd77351ed79b7d1d576d192f449f2f7d6bd59",
+      "coverage": "101 Go modules",
+      "scope": "Scanned Go build information only. The ELF is not runnable. Excluded Dockerfile images: tonistiigi/xx:1.5.0, golang:1.27-alpine3.24, alpine:3.24.",
+      "wallSeconds": 29.189,
+      "samplesSeconds": [29.843, 29.189, 21.726],
+      "savedSeconds": 29.68,
+      "downloadedBytes": 127545075,
+      "requests": 3307,
+      "packagesSha256": "c0440aef571e2de776f2a55e1221d5a89072d4e67c36a3673d5b734c5837f6dd"
+    }
+  ]
+}
