@@ -260,7 +260,8 @@ func TestRestrictedBuilds(t *testing.T) {
 	// registries limit.
 	first := w.build(t, nil, "FROM "+alpine+"\n")
 	first.succeeded(t, kernel.MapHelpers, kernel.NetworkHost)
-	repository, _, _ := strings.Cut(alpine[len(mirror):], ":")
+	repository, _, _ := strings.Cut(alpine[len(mirror):], "@")
+	repository, _, _ = strings.Cut(repository, ":")
 	alpine = mirror + repository + "@" + first.receipt.Build.Bases[alpine]
 	single := func(t *testing.T, dockerfile string, options ...string) isolatedBuild {
 		t.Helper()
