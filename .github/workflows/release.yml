@@ -145,7 +145,7 @@ jobs:
         with:
           node-version: '26'
 
-      - name: Build static engine archives, the matching package and release notes
+      - name: Build static engine archives, the WASI module, the matching package and release notes
         id: build
         env:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}

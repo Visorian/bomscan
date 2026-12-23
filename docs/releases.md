@@ -1,6 +1,6 @@
 # Releases
 
-One `vX.Y.Z` tag versions the engine, action, dashboard and matching package. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
+One `vX.Y.Z` tag versions the engine, its WASI module, the action, the dashboard and the matching package. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
 
 ## Review a release
 
@@ -21,7 +21,7 @@ If `Quality` fails because the PR is behind `main`, or if the pin commit stopped
 ## Verify and publish
 
 1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
-2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the matching package. A dry run writes no tag, release or label.
+2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives, the WASI module and the matching package. A dry run writes no tag, release or label.
 3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
 4. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
 5. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
@@ -31,6 +31,8 @@ The selector requires exactly one merged, pending PR from `bomscan-release[bot]`
 The latest `CI` push run on that commit must succeed. The same applies to `Engine` and `Image artifacts` when their path filters trigger them. A queued, running or failed rerun blocks publication. The build archives the selected commit, cross-compiles static Linux amd64 and arm64 binaries with `main.version` set to `X.Y.Z` and runs `bomscan-engine version` on the host architecture.
 
 [engine-archives.sh](../scripts/engine-archives.sh) builds the archives with the exact Go version in the `toolchain` line of [go.mod](../engine/go.mod) and a fixed timestamp. Each build uses the script and the `toolchain` line of the commit it builds. Use the Go distribution from go.dev to reproduce a checksum. A distribution package of the same version, such as the one in Nixpkgs, can produce other bytes.
+
+The build runs [engine-module.sh](../scripts/engine-module.sh) of the selected commit to pack the [WASI module](engine.md#wasi-module) as `bomscan-engine_X.Y.Z_wasip1_wasm.tar.gz`. Two builds of a commit are identical. The Engine workflow checks that and runs the module. `SHA256SUMS` covers the module. `engine.sha256` does not, because the action never installs it. A commit without the script has no module, and a retry of its release verifies the assets without it.
 
 The build also packs `@visorian/bomscan-matching` as `visorian-bomscan-matching-X.Y.Z.tgz`. It installs the locked dependencies of the selected commit and runs that commit's [matching-package.sh](../scripts/matching-package.sh). `SHA256SUMS` covers this tarball too, while `engine.sha256` covers only the engine archives. Releases of commits without `packages/matching/` have no tarball, and a retry verifies them without it.
 

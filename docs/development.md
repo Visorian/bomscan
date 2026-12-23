@@ -43,11 +43,15 @@ bun run check
 bun run tools:install
 bun run build:engine
 with-env { BOMSCAN_E2E_SYFT: ($env.PWD | path join .tools syft) } { bun run check:engine }
+bash scripts/engine-module.sh . dev .tools
+tar -xzf .tools/bomscan-engine_dev_wasip1_wasm.tar.gz -C .tools
+with-env { BOMSCAN_E2E_WASI: ($env.PWD | path join .tools bomscan-engine.wasm) } { bun run check:engine }
 with-env { BOMSCAN_E2E: "1" } { bun run test server/engine.test.ts server/computed-sboms.test.ts }
 with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.ts }
 ```
 
 - `check:engine` runs `go vet` for Linux and the Go tests with `CGO_ENABLED=0`. On non-Linux hosts it runs only `go vet`. Native build tests skip unless `BOMSCAN_E2E_SYFT` points to the pinned Syft binary.
+- `BOMSCAN_E2E_WASI` is the path of a [WASI module](engine.md#wasi-module) built with version `dev`. With it, `TestScanArchive` runs the module in Node.js and compares it with the native command. The Engine workflow sets it.
 - `engine/cmd/bomscan-engine/testdata/syntax/Dockerfile` checks the supported Dockerfile syntax in its own `RUN` steps. When you change it, build it with BuildKit as well, so that the expectations stay BuildKit's. Create `archive.tar.gz` and set the directory modes as `syntax_test.go` does, serve it over HTTP, and pass the server as the build argument `URL` and the archive's checksum as `SHA256`.
 - `BOMSCAN_E2E=1` runs the engine adapter and a full computed refresh against the real engine without requiring Syft (checking out a tagged local repo, building, storing, matching, reusing at the same commit, retaining stale results on failure, and verifying timeouts and cancellation cleanup).
 - `BOMSCAN_E2E_PUBLIC=1` computes the public fixtures in [the decision record](decisions/self-computed-sboms.md) (Umami v3.5.0 and Mailpit v1.34.0) through Bomscan's server path and checks package identity, version, and location parity; Umami takes roughly 10 minutes and 10 GiB of memory, so it stays manual.
@@ -148,6 +152,7 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `schemas/`                       | JSON Schema of the `bomscan.sboms/v1` bundle                                        |
 | `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |
 | `scripts/engine-pins.sh`         | Keeps the engine archives the action installs equal to the released ones            |
+| `scripts/engine-module.sh`       | Packs the WASI module of the engine for a release                                   |
 | `tools/`                         | Builds `bomscan-engine` and optional pinned Syft                                    |
 | `src/App.vue`                    | Page shell with hash navigation between tabs                                        |
 | `src/components/`                | Findings, Inventory, and Settings pages and section navigation                      |

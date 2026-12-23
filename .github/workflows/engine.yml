@@ -1,7 +1,8 @@
 name: Engine
 
 # Builds the Go engine, installs the lazy-license Syft with native Go, and runs `go vet`,
-# Go tests (including native build tests via `BOMSCAN_E2E_SYFT`), and Bun-to-Go-to-Syft E2E tests
+# Go tests (including native build tests via `BOMSCAN_E2E_SYFT` and the WASI module via
+# `BOMSCAN_E2E_WASI`), and Bun-to-Go-to-Syft E2E tests
 # (`BOMSCAN_E2E=1`) against local fixtures. Public repository builds stay manual.
 
 on:
@@ -9,6 +10,7 @@ on:
     paths: &engine-inputs
       - .github/workflows/engine.yml
       - engine/**
+      - scripts/engine-module.sh
       - browser/scripts/check-pilot.ts
       - browser/scripts/pilot-wasm.ts
       - tools/**
@@ -59,6 +61,11 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
+      - name: Set up Node.js to run the WASI module
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
       - name: Install JavaScript dependencies
         run: bun install --frozen-lockfile
 
@@ -85,8 +92,21 @@ jobs:
         if: github.event_name == 'pull_request'
         run: GOOS=js GOARCH=wasm CGO_ENABLED=0 go -C engine build -trimpath -buildvcs=false -o /dev/null ./cmd/bomscan-browser
 
-      - name: Vet and test engine (including native builds)
+      # The second build has another path and an empty Go cache, so it compiles everything again.
+      - name: Build the WASI module twice
         env:
+          BUILDS: ${{ runner.temp }}/wasi
+        run: |
+          mkdir -p "$BUILDS"/{first,second,source}
+          git archive HEAD | tar -x -C "$BUILDS/source"
+          bash scripts/engine-module.sh . dev "$BUILDS/first"
+          GOCACHE="$BUILDS/cache" bash "$BUILDS/source/scripts/engine-module.sh" "$BUILDS/source" dev "$BUILDS/second"
+          cmp "$BUILDS"/{first,second}/bomscan-engine_dev_wasip1_wasm.tar.gz
+          tar -xzf "$BUILDS/first/bomscan-engine_dev_wasip1_wasm.tar.gz" -C "$BUILDS"
+
+      - name: Vet and test engine (including native builds and the WASI module)
+        env:
+          BOMSCAN_E2E_WASI: ${{ runner.temp }}/wasi/bomscan-engine.wasm
           BOMSCAN_E2E_SYFT: ${{ github.workspace }}/.tools/syft
         run: bun run check:engine
 
