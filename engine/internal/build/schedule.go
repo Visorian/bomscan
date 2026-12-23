@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
 	"runtime"
 	"slices"
 	"strings"
@@ -90,7 +91,7 @@ func scheduleStages(r *recipe.Recipe, plan *recipe.StagePlan) ([]stageTask, []in
 				}
 				id := m.CacheID
 				if id == "" {
-					id = m.Target
+					id = path.Clean(m.Target)
 				}
 				cacheIDs = append(cacheIDs, id)
 			}

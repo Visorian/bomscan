@@ -54,6 +54,15 @@ RUN <<SCRIPT
 test -f /wrapped
 SCRIPT
 
+FROM base AS variables
+ENV FIRST=env INHERITED=env FLAVOR=env
+ARG FIRST=arg
+ARG LAST=arg
+ARG DERIVED=$INHERITED
+ARG FLAVOR
+ENV LAST=env
+RUN test "$FIRST $LAST $DERIVED $FLAVOR" = 'arg env env triggered' && touch /variables
+
 FROM base AS add
 ARG URL
 ARG SHA256
@@ -91,6 +100,8 @@ COPY triggered.txt docs/guide.* missing* /work
 COPY missing* /nowhere/
 COPY docs/ /tmp/
 COPY --chown=1234 docs/guide.md /new/parent/
+RUN mkdir /target; ln -s /target /link
+COPY --from=alpine:3.22 /etc/apk /link
 COPY --exclude=web --exclude=!web/src --chown=1234 apps /reincluded
 COPY --from=alpine:3.22 /etc/alpine-release /
 RUN test -f all/apps/web/src/page.txt; \
@@ -109,7 +120,9 @@ RUN test -f all/apps/web/src/page.txt; \
     test "$(stat -c '%a %u %g' /new /new/parent | xargs)" = '755 1234 1234 755 1234 1234'; \
     test "$(stat -c '%a %u' /reincluded/web all/apps | xargs)" = '750 1234 711 0'; \
     test ! -e /reincluded/web/package.json; \
-    test -s /alpine-release
+    test -s /alpine-release; \
+    test -d /target/keys; \
+    test -L /link
 
 FROM base AS mounts
 ARG OWNER=1234
@@ -138,15 +151,21 @@ RUN --mount=type=cache,target=/tree/cache,uid=$OWNER,gid=1234,mode=0750,sharing=
 RUN --mount=type=tmpfs,target=/tree,ro if touch /tree/file 2>/dev/null; then exit 1; fi
 RUN --mount=type=tmpfs,target=/tree,size=64m df -m /tree | grep -q ' 64 '
 RUN --mount=type=cache,id=shared,target=/cache touch /cache/root
+RUN --mount=type=cache,target=cached touch cached/file
+RUN --mount=type=cache,target=./cached/ test -f cached/file
+RUN ln -s /absent /alias
+RUN --mount=type=tmpfs,target=/alias touch /alias/file
 USER app
 RUN --mount=type=cache,id=shared,uid=1234,target=/cache touch /cache/app; test ! -e /cache/root
 USER root
 RUN test -z "$(ls -A /work)"; \
     test ! -e /copy; \
+    test ! -e /absent; \
     test ! -e /tree
 
 FROM base
 COPY --from=heredocs /files /files
+COPY --from=variables /variables /
 COPY --from=add /work /add
 COPY --from=copy /work /copy
 COPY --from=mounts /work /mounts

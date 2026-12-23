@@ -141,28 +141,27 @@ func copySelected(ctx context.Context, source, dest *FS, selected []selection, d
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// BuildKit creates destination directories separately from the source
-	// tree. Apply ownership and modes only to new parents, after copying so
-	// even a restrictive --chmod leaves them traversable during the copy.
+	// BuildKit writes to the target of a link at the destination. It creates
+	// destination directories separately from the source tree. Apply ownership and
+	// modes only to new parents, after copying so even a restrictive --chmod leaves
+	// them traversable during the copy.
 	var parents []string
 	unpacked := false
-	if opts.Mode != nil || opts.Link || opts.UID >= 0 {
-		destination = resolved
-		parent := path.Dir(resolved)
-		if directory || selected[0].info.IsDir() {
-			parent = resolved
-		}
-		for ; parent != "."; parent = path.Dir(parent) {
-			if info, err := dest.Root.Lstat(parent); err == nil {
-				if !info.IsDir() {
-					return fmt.Errorf("COPY destination %q is not a directory", parent)
-				}
-				break
-			} else if !errors.Is(err, fs.ErrNotExist) {
-				return err
+	destination = resolved
+	parent := path.Dir(resolved)
+	if directory || selected[0].info.IsDir() {
+		parent = resolved
+	}
+	for ; parent != "."; parent = path.Dir(parent) {
+		if info, err := dest.Root.Lstat(parent); err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("COPY destination %q is not a directory", parent)
 			}
-			parents = append(parents, parent)
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
 		}
+		parents = append(parents, parent)
 	}
 	dstRC := newResolveCache(dest)
 	links := make(map[fileIdentity]string)

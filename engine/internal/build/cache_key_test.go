@@ -119,6 +119,27 @@ RUN make check
 	}
 }
 
+// `ADD file /\$NAME` writes another file with another escape character, although the
+// text of the instruction and all variables are the same.
+func TestCacheKeysDependOnTheEscapeCharacter(t *testing.T) {
+	keys := make(map[string]bool)
+	for _, directive := range []string{"", "# escape=`\n"} {
+		parsed, err := recipe.Parse(strings.NewReader(directive + "FROM scratch\nENV NAME=value\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := &engine{recipe: parsed}
+		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[s.Key] = true
+	}
+	if len(keys) != 2 {
+		t.Error("the same instruction has one key with different escape characters")
+	}
+}
+
 func TestGoStubCachePathAcrossLayers(t *testing.T) {
 	upper, lower := t.TempDir(), t.TempDir()
 	s := state{Layers: []string{upper, lower}}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -32,6 +33,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 	"github.com/moby/patternmatcher"
 	"golang.org/x/sys/unix"
@@ -56,6 +58,9 @@ const (
 	// userPrimaryGroupMarker is in the key of every step that runs as a USER
 	// without a group. Bump it when resolving that user's primary group changes.
 	userPrimaryGroupMarker = "user-primary-group-v2"
+	// argOverEnvMarker is in the key of every step where an ARG replaces an ENV
+	// declared before it. Bump it when the value that such a step sees changes.
+	argOverEnvMarker = "arg-over-env-v1"
 	// copyTrailingNoChownMarker is in the key of a trailing COPY --chown whose
 	// ownership SBOM mode ignores. Bump it when that COPY's ownership handling
 	// changes.
@@ -405,7 +410,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	parseLex := shell.NewLex(r.EscapeToken)
 	e.global = map[string]string{"TARGETOS": "linux", "TARGETARCH": runtime.GOARCH, "TARGETPLATFORM": options.Platform.String(), "BUILDPLATFORM": "linux/" + runtime.GOARCH, "BUILDOS": "linux", "BUILDARCH": runtime.GOARCH, "TARGETVARIANT": options.Platform.Variant}
 	for _, command := range r.MetaArgs {
-		if err := e.applyArgs(parseLex, e.global, &command); err != nil {
+		if err := e.applyArgs(parseLex, nil, e.global, &command); err != nil {
 			return nil, err
 		}
 	}
@@ -989,13 +994,16 @@ func cloneMap(m map[string]string) map[string]string {
 	return result
 }
 
-func (e *engine) env(s state) map[string]string {
-	env := cloneMap(s.Args)
-	for _, item := range s.Config.Env {
+// environment merges ENV and ARG. An argument is only in args if it was declared
+// after an ENV of the same name, since the later of the two counts.
+func environment(env []string, args map[string]string) map[string]string {
+	result := make(map[string]string, len(env)+len(args))
+	for _, item := range env {
 		key, value, _ := strings.Cut(item, "=")
-		env[key] = value
+		result[key] = value
 	}
-	return env
+	maps.Copy(result, args)
+	return result
 }
 
 func expandWord(lex *shell.Lex, value string, env map[string]string) (string, error) {
@@ -1014,22 +1022,18 @@ func (m mapEnv) Keys() []string {
 	return keys
 }
 
-func (e *engine) applyArgs(lex *shell.Lex, env map[string]string, command *instructions.ArgCommand) error {
+func (e *engine) applyArgs(lex *shell.Lex, env []string, args map[string]string, command *instructions.ArgCommand) error {
 	for _, arg := range command.Args {
 		if value, ok := e.options.Args[arg.Key]; ok {
-			env[arg.Key] = value
-			continue
-		}
-		if arg.Value != nil {
-			value, err := expandWord(lex, *arg.Value, env)
+			args[arg.Key] = value
+		} else if arg.Value != nil {
+			value, err := expandWord(lex, *arg.Value, environment(env, args))
 			if err != nil {
 				return err
 			}
-			env[arg.Key] = value
-		} else if _, ok := env[arg.Key]; !ok {
-			if value, ok := e.global[arg.Key]; ok {
-				env[arg.Key] = value
-			}
+			args[arg.Key] = value
+		} else if value, ok := e.global[arg.Key]; ok {
+			args[arg.Key] = value
 		}
 	}
 	return nil
@@ -1044,7 +1048,7 @@ func pathsOverlap(a, b string) bool {
 
 func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
-	expand := func(value string) (string, error) { return expandWord(lex, value, e.env(s)) }
+	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
 		if _, isArg := command.(*instructions.ArgCommand); !isArg {
 			if err := expandable.Expand(expand); err != nil {
@@ -1056,27 +1060,37 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		// Heredoc contents keep their quotes.
 		raw := shell.NewLex('\\')
 		raw.SkipProcessQuotes = true
-		if err := expandable.ExpandRaw(func(value string) (string, error) { return expandWord(raw, value, e.env(s)) }); err != nil {
+		if err := expandable.ExpandRaw(func(value string) (string, error) { return expandWord(raw, value, environment(s.Config.Env, s.Args)) }); err != nil {
 			return s, false, err
 		}
 	}
 	keyData := s.Key + "\n" + fmt.Sprint(command)
+	if e.recipe.EscapeToken != parser.DefaultEscapeToken {
+		keyData += "\nescape:" + string(e.recipe.EscapeToken)
+	}
 	if s.CommitID != "" {
 		keyData += "\nparent-commit:" + s.CommitID
 	}
 	if s.Config.User != "" && !strings.Contains(s.Config.User, ":") {
 		keyData += "\n" + userPrimaryGroupMarker
 	}
+	for key := range s.Args {
+		if hasEnv(s.Config.Env, key) {
+			keyData += "\n" + argOverEnvMarker
+			break
+		}
+	}
 	var mutate func(string) error
 	var directUpper func(string) error
 	switch c := command.(type) {
 	case *instructions.ArgCommand:
-		if err := e.applyArgs(lex, s.Args, c); err != nil {
+		if err := e.applyArgs(lex, s.Config.Env, s.Args, c); err != nil {
 			return s, false, err
 		}
 	case *instructions.EnvCommand:
 		for _, pair := range c.Env {
 			s.Config.Env = setEnv(s.Config.Env, pair.Key, pair.Value, c.Unset)
+			delete(s.Args, pair.Key)
 		}
 	case *instructions.LabelCommand:
 		if s.Config.Labels == nil {
@@ -1221,7 +1235,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				continue // Never mounted, so neither needs a target.
 			}
 			if m.CacheID == "" {
-				m.CacheID = m.Target
+				m.CacheID = path.Clean(m.Target)
 			}
 			if m.Mode != nil || m.UID != nil || m.GID != nil {
 				// BuildKit keeps a separate cache for each owner and mode.
@@ -1491,9 +1505,7 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		StrictSync: e.options.Strict,
 	}
 	for key, value := range s.Args {
-		if !hasEnv(spec.Env, key) {
-			spec.Env = append(spec.Env, key+"="+value)
-		}
+		spec.Env = setEnv(spec.Env, key, value, false)
 	}
 	if !e.options.Strict && !e.options.NoShims {
 		hasGo, hasCargo := detectImageToolchains(root, spec.Env)
@@ -1604,11 +1616,11 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 	defer fs.Close()
 	var missing []string
 	for _, target := range append([]string{"/proc", "/dev", "/etc/resolv.conf"}, mountTargets(spec.Mounts)...) {
-		for p := path.Clean(target); p != "/" && p != "."; p = path.Dir(p) {
-			rel, err := fs.Resolve(p, false)
-			if err != nil {
-				return err
-			}
+		rel, err := fs.Resolve(target, true)
+		if err != nil {
+			return err
+		}
+		for ; rel != "."; rel = path.Dir(rel) {
 			if _, err := fs.Root.Lstat(rel); errors.Is(err, os.ErrNotExist) {
 				missing = append(missing, rel)
 			} else if err != nil {
