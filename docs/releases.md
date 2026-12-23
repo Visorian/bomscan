@@ -18,6 +18,7 @@ Review the root version in [the manifest](../.release-please-manifest.json), [ve
 2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and both Linux archive checksums. A dry run writes no tag, release or label.
 3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
 4. After publication, update `engine_version` and both checksums in [image-sbom.sh](../actions/image-sbom/image-sbom.sh) in a separate PR. Use the published `SHA256SUMS`. The action at the release tag still uses the preceding pin.
+5. Once that PR merges, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to its full merge SHA. Update the CLI download links and verify them against the published assets.
 
 The selector requires exactly one merged, pending PR from `bomscan-release[bot]` in this repository. The title, manifest, version file and changelog must agree. The merge must advance the previous release on the first-parent history of `main`, and the version must increase. A later push cannot redirect the build. There are no version or SHA inputs.
 
@@ -35,7 +36,7 @@ To verify a download on Linux amd64, put both archives and `SHA256SUMS` in the s
 
 ```nu
 sha256sum --check SHA256SUMS
-tar -xzf bomscan-engine_0.7.0_linux_amd64.tar.gz
+tar -xzf bomscan-engine_0.8.0_linux_amd64.tar.gz
 ./bomscan-engine version
 ```
 
