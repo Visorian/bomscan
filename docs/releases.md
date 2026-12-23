@@ -1,146 +1,55 @@
 # Releases
 
-`Visorian/bomscan` releases directly from `main`'s first-parent history using strict SemVer tags (`vX.Y.Z`). There is no separate `develop` branch.
+One `vX.Y.Z` tag versions the engine, action and dashboard. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
 
-## How versioning works
+## Review a release
 
-`scripts/release.ts plan` inspects `refs/heads/main`'s first-parent history and existing `vX.Y.Z` tags (ignoring unrelated tags):
+On each push to `main`, [Release](../.github/workflows/release.yml) checks for a merged release PR with `autorelease: pending`. While one awaits publication, preparation stops. Otherwise Release Please can open or update a PR from `release-please--branches--main` with a title such as `chore(release): release v0.8.0`.
 
-- **First release:** defaults to `0.1.0` unless an explicit `version` (`X.Y.Z`) is provided.
-- **Subsequent releases:** scans conventional-commit squash subjects (and `BREAKING CHANGE:` footers) since the previous `vX.Y.Z` release on `main`:
-  - `!` or `BREAKING CHANGE:` → major bump (`X+1.0.0`)
-  - `feat` → minor bump (`X.Y+1.0`)
-  - any other commit → patch bump (`X.Y.Z+1`)
-- **Explicit override:** pass `version` (`X.Y.Z`, strictly greater than any existing release on `main`).
-- **Historical commits:** an optional `sha` input may target an earlier commit on `main`'s first-parent history, provided that an untagged commit strictly advances the last released commit on `main`.
+Review the root version in [the manifest](../.release-please-manifest.json), [version.txt](../version.txt) and the top entry in [the changelog](../CHANGELOG.md). Check for repeated entries when a merge message repeats a child commit. The first comparison starts at `v0.7.0` (`a90d9821ec64bb4090add0468835d03a0b28e9aa`).
 
-## Build versions
+[Release Please](../release-please-config.json) reads conventional commits, including changes inside merges. A breaking change (`!` or a `BREAKING CHANGE:` footer) bumps the major version even before 1.0. A feature bumps the minor version. Fixes and performance improvements bump the patch version. The old planner proposed a patch for any change. Documentation or CI changes alone no longer trigger a release.
 
-A `vX.Y.Z` tag versions the whole repository: the engine binaries, the action at that tag and the dashboard. The `package.json` files carry no version.
+**Approve the final PR revision before merging.** A reviewer with write access or higher must approve the current head. Review again after the bot updates it. The publisher rejects missing, stale or dismissed approvals even if branch rules allowed the merge.
 
-The release workflow stamps the engine with the tag's version through `-ldflags`. `bun run build:engine` stamps a local build with a version that describes `engine/` only, in the form of `git describe`:
+## Verify and publish
 
-- It starts with the nearest `vX.Y.Z` tag in the checkout's history without the leading `v`. A build at `v0.4.0` reports `0.4.0`, and so does a build after commits that change nothing under `engine/`.
-- When `n` commits since that tag changed `engine/`, it adds `-<n>-g<commit>`, where `<commit>` is the abbreviated hash of the last of them, as long as `git describe` would make it. Three such commits give `0.4.0-3-g<commit>`.
-- When `engine/` has a change Git does not ignore, tracked or untracked, it adds `-dirty`. Build output under `engine/bin/` is ignored and does not count.
-- A source tree without Git metadata or without a matching tag reports `0.0.0-dev`.
+1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
+2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and both Linux archive checksums. A dry run writes no tag, release or label.
+3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
+4. After publication, update `engine_version` and both checksums in [image-sbom.sh](../actions/image-sbom/image-sbom.sh) in a separate PR. Use the published `SHA256SUMS`. The action at the release tag still uses the preceding pin.
 
-The version follows `engine/` and not the whole repository because identical engine sources must give an identical binary. The server reuses a stored computed inventory only while the engine's SHA-256 is unchanged, and the engine's layer cache is keyed on the same hash, so a version that changed with every docs or dashboard commit would recompute every inventory after each rebuild.
+The selector requires exactly one merged, pending PR from `bomscan-release[bot]` in this repository. The title, manifest, version file and changelog must agree. The merge must advance the previous release on the first-parent history of `main`, and the version must increase. A later push cannot redirect the build. There are no version or SHA inputs.
 
-The `image-sbom` action pins the last released engine in `actions/image-sbom/image-sbom.sh`, not the release that contains the pin, because the archive checksums it verifies exist only after a release is published. A follow-up commit bumps `engine_version` and its checksums after each release.
+The latest `CI` push run on that commit must succeed. The same applies to `Engine` and `Image artifacts` when their path filters trigger them. A queued, running or failed rerun blocks publication. The build archives the selected commit, cross-compiles static Linux amd64 and arm64 binaries with `main.version` set to `X.Y.Z` and runs `bomscan-engine version` on the host architecture.
 
-## Release verification and artifacts
+Before writing, the publisher rechecks the selection, approval, CI, notes and archive digests. It creates an annotated tag, uploads the archives and `SHA256SUMS` to a draft, downloads and verifies them, then publishes. Only then does it add `autorelease: tagged` and remove `autorelease: pending` from that PR. GitHub locks immutable releases and their assets. Publish a new version for corrections.
 
-Every release dispatch runs three jobs in `.github/workflows/release.yml` (serialized under concurrency group `bomscan-release`):
+## Recover a release
 
-1. **`verify` (`contents: read`, `actions: read`):** validates `refs/heads/main` and strict `version`/`sha` dispatch inputs before writing any workflow output, fetches live `origin/main` and tags, runs `scripts/release.ts plan`, and checks GitHub Actions `push` runs on `main` at the exact target SHA. `CI` must have a completed `success` run (inspecting the current attempt so pending or failed reruns are rejected); `Engine` and `Image artifacts` must also succeed whenever path filters triggered them for that SHA.
-2. **`build` (`contents: read`):** archives the exact verified target SHA with `git archive`, cross-compiles static `bomscan-engine` binaries (`CGO_ENABLED=0 -trimpath -buildvcs=false -ldflags "-s -w -X main.version=<version>"`) for `linux/amd64` and `linux/arm64`, verifies `bomscan-engine version` on the runner architecture, packages `bomscan-engine_<version>_linux_<arch>.tar.gz` and `SHA256SUMS`, writes `SOURCE_SHA`, renders `RELEASE_NOTES.md`, writes `$GITHUB_STEP_SUMMARY`, and uploads the verified bundle as a workflow artifact.
-3. **`publish` (`contents: write`, gated directly on `inputs.dry_run == false` and `github.ref == 'refs/heads/main'`):** downloads the verified bundle from `build`, requires `SOURCE_SHA` and `SHA256SUMS` to match the verified commit, refreshes live `origin/main` and tags before tagging and publishing (so retried jobs evaluate advancement and Latest eligibility against current repository state), idempotently creates the annotated `vX.Y.Z` tag on the verified commit, creates/updates a **draft** GitHub Release, uploads and verifies every asset on the draft byte-for-byte before promoting it to published (`--latest` only when live `isLatest` is `true`, preserving the current Latest release if resuming an older tag).
+- **No tag yet** — fix the failed check and run the workflow again with `retry_tag` empty.
+- **Tag exists** — enter that exact `vX.Y.Z` as `retry_tag`. Check the dry run first, then uncheck `dry_run` to resume. A retry resolves the existing annotated tag. It cannot create or move a tag. The four original tags from `v0.5.0` through `v0.7.0` predate the manifest and are recognized by tag object ID. Later tags still require the reviewed release PR.
+- **Already published** — a retry verifies the published archives against their own `SHA256SUMS` and completes any missed label update. It leaves released assets, a newer Latest release and any newer pending PR alone.
 
-## Running a dry run
+To verify a download on Linux amd64, put both archives and `SHA256SUMS` in the same directory and substitute the release version.
 
-Dispatch the `Release` workflow on `main` with `dry_run: true` (the default):
-
-```bash
-gh workflow run release.yml --repo Visorian/bomscan --ref main -f dry_run=true
-```
-
-To dry-run an explicit version or historical commit SHA:
-
-```bash
-gh workflow run release.yml --repo Visorian/bomscan --ref main \
-  -f dry_run=true -f version=0.2.0 -f sha=<40-char-sha>
-```
-
-No git tag or GitHub Release is created. Review the rendered release notes in the `build` job summary and inspect the uploaded `release-bundle` workflow artifact.
-
-## Running a real release
-
-```bash
-gh workflow run release.yml --repo Visorian/bomscan --ref main -f dry_run=false
-```
-
-## Reruns and resuming an interrupted release
-
-- If a run fails after tagging or while the release is still a draft, re-dispatching with the same `sha` (and `version`, if explicit) resumes idempotently: `scripts/release.ts plan` recognizes the existing tag on that commit, `scripts/release.sh tag` verifies the tag points to the exact commit, and `scripts/release.sh publish` finishes uploading/verifying the draft assets and promotes it.
-- If a release is already published, `scripts/release.sh publish` verifies completeness using the published release's own `SHA256SUMS` and archives rather than mutating the published release, so reruns remain compatible with GitHub immutable releases and unaffected by tarball timestamps.
-- Resuming an older published tag (`v0.1.0` when `v0.2.0` already exists) sets `isLatest: false` so the current Latest release is preserved.
-
-## Verifying downloaded engine archives
-
-```bash
+```nu
 sha256sum --check SHA256SUMS
-tar -xzf bomscan-engine_<version>_linux_amd64.tar.gz
+tar -xzf bomscan-engine_0.7.0_linux_amd64.tar.gz
 ./bomscan-engine version
 ```
 
-## Repository settings for releases
+## Repository setup
 
-Repository admins manage these settings separately from the release workflow.
+Install the `bomscan-release` GitHub App on `Visorian/bomscan`. Set the Actions variable `RELEASE_APP_CLIENT_ID` and repository secret `BOMSCAN_RELEASE_APP_PRIVATE_KEY`. The workflow passes the key as the named secret `RELEASE_APP_PRIVATE_KEY` to the shared preparation workflow. Its token is limited to this repository with contents, issues and pull requests write access. Confirm the bot login, branch and both labels above before the first merge. Preparation uses `create-release: false`.
 
-### 1. Immutable releases
+Publication uses the job token by default. If a `v*` tag ruleset requires an App, allow that publisher to create tags and configure its separate `RELEASE_APP_ID` variable and `RELEASE_APP_PRIVATE_KEY` secret. The publisher requests only contents write access for that App. The job token checks reviews and runs and updates PR labels. For an additional gate, attach a protected `release` environment to the `publish` job and restrict it to `main`.
 
-Bomscan has immutable releases enabled. When the workflow publishes a draft, GitHub locks the tag and release assets and generates a release attestation. If an archive needs a correction, publish a new version.
+## Local engine versions
 
-Releases through `v0.6.1` predate this setting and remain unchanged.
+`bun run build:engine` derives a version from changes under `engine/`. An unchanged engine keeps the same binary hash, so a dashboard or docs change alone won’t invalidate the layer cache or stored inventories.
 
-### 2. Optional tag protection ruleset for `v*`
-
-Restrict creation, update, and deletion of `v*` tags to repository admins (`RepositoryRole` ID `5`) and, if configured, the dedicated Release GitHub App (`Integration` with your App's numeric ID):
-
-```bash
-gh api --method POST repos/Visorian/bomscan/rulesets --input - <<'JSON'
-{
-  "name": "Protect release tags",
-  "target": "tag",
-  "enforcement": "active",
-  "bypass_actors": [
-    {
-      "actor_id": 5,
-      "actor_type": "RepositoryRole",
-      "bypass_mode": "always"
-    },
-    {
-      "actor_id": 123456,
-      "actor_type": "Integration",
-      "bypass_mode": "always"
-    }
-  ],
-  "conditions": {
-    "ref_name": {
-      "include": ["refs/tags/v*"],
-      "exclude": []
-    }
-  },
-  "rules": [
-    { "type": "creation" },
-    { "type": "deletion" },
-    { "type": "non_fast_forward" },
-    { "type": "update" }
-  ]
-}
-JSON
-```
-
-Replace `123456` with the numeric GitHub App ID of your Release App (or remove the `Integration` entry if only repository admins should bypass tag rules).
-
-### 3. Optional Release App credentials
-
-If a tag ruleset restricts `v*` tag creation to a dedicated GitHub App (with `contents: write` on `Visorian/bomscan`), configure:
-
-- Repository variable `RELEASE_APP_ID`
-- Repository secret `RELEASE_APP_PRIVATE_KEY`
-
-When `vars.RELEASE_APP_ID` is unset, the `publish` job automatically uses `github.token`.
-
-### 4. Optional protected release environment
-
-To require manual reviewer approval before tagging and publishing a release, create a GitHub Actions environment named `release` restricted to the `main` branch (with required reviewers configured in **Settings → Environments → `release`**), and attach it to the `publish` job in `.github/workflows/release.yml`:
-
-```yaml
-publish:
-  name: Tag and publish GitHub Release
-  environment: release
-```
-
-Because `publish` is skipped on `dry_run: true`, dry runs continue to complete without waiting for environment approval.
+- Start with the nearest release tag without the `v` prefix.
+- Append the number of commits touching `engine/` since that tag and the abbreviated hash of the last one, as in `0.7.0-3-g<commit>`.
+- Append `-dirty` for uncommitted changes under `engine/`, including untracked files. Git ignores `engine/bin/`.
+- Without Git metadata or a matching tag, the version is `0.0.0-dev`.
