@@ -1,4 +1,4 @@
-/* A program outside this repository, which matching-package.test.ts runs against the packed tarball. */
+/* matching-package.test.ts copies this program to a project outside the repository and runs it there. */
 import { readFileSync } from 'node:fs'
 
 import {
@@ -8,8 +8,8 @@ import {
   matchPackages,
   normalizeSbomForOsv,
   parseMitreCve,
-} from '@visorian/bomscan-matching'
-import type { ImageInput, MatchResult, NodeAdvisory } from '@visorian/bomscan-matching'
+} from '../../packages/matching/src/index.ts'
+import type { ImageInput, MatchResult, NodeAdvisory } from '../../packages/matching/src/index.ts'
 
 interface Input {
   readonly images: readonly ImageInput[]

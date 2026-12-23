@@ -1,6 +1,6 @@
 # Releases
 
-One `vX.Y.Z` tag versions the engine, its WASI module, the action, the dashboard and the matching package. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
+One `vX.Y.Z` tag versions the engine, its WASI module, the action and the dashboard. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
 
 ## Review a release
 
@@ -21,7 +21,7 @@ If `Quality` fails because the PR is behind `main`, or if the pin commit stopped
 ## Verify and publish
 
 1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
-2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives, the WASI module and the matching package. A dry run writes no tag, release or label.
+2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the WASI module. A dry run writes no tag, release or label.
 3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
 4. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
 5. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
@@ -34,17 +34,9 @@ The latest `CI` push run on that commit must succeed. The same applies to `Engin
 
 The build runs [engine-module.sh](../scripts/engine-module.sh) of the selected commit to pack the [WASI module](engine.md#wasi-module) as `bomscan-engine_X.Y.Z_wasip1_wasm.tar.gz`. Two builds of a commit are identical. The Engine workflow checks that and runs the module. `SHA256SUMS` covers the module. `engine.sha256` does not, because the action never installs it. A commit without the script has no module, and a retry of its release verifies the assets without it.
 
-The build also packs `@visorian/bomscan-matching` as `visorian-bomscan-matching-X.Y.Z.tgz`. It installs the locked dependencies of the selected commit and runs that commit's [matching-package.sh](../scripts/matching-package.sh). `SHA256SUMS` covers this tarball too, while `engine.sha256` covers only the engine archives. Releases of commits without `packages/matching/` have no tarball, and a retry verifies them without it.
-
 `Image artifacts` runs the action before its engine is published, on the release PR and on the merge. It builds the archives from the commit that set the pins and puts them in the runner's tool cache, where the action checks them against the pinned checksum. For a published version, the action downloads the archive.
 
 Before writing, the publisher rechecks the selection, approval, CI, notes and archive digests. It creates an annotated tag, uploads the assets and `SHA256SUMS` to a draft, downloads and verifies them, then publishes. Only then does it add `autorelease: tagged` and remove `autorelease: pending` from that PR. GitHub locks immutable releases and their assets. Publish a new version for corrections.
-
-## Publish the matching package to npm
-
-The `npm` job is off. It runs only when the Actions variable `PUBLISH_NPM` is `true`, after the `publish` job succeeds. Before you set the variable, create `@visorian/bomscan-matching` on npmjs.com and add a trusted publisher for the repository `Visorian/bomscan` and the workflow `release.yml`. The job authenticates with its OIDC token and needs no npm secret.
-
-The job downloads the tarball from the GitHub Release, checks it against `SHA256SUMS` and publishes it with provenance. It skips a release without the tarball and a version that npm already has. To publish a release from before you set the variable, run the workflow with its tag as `retry_tag` and `dry_run` unchecked. The `package.json` in the repository is private and has no version, so `npm publish` refuses to run in `packages/matching/`.
 
 ## Recover a release
 

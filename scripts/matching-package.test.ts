@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { cpSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,12 +16,11 @@ import { matchFiles, provideOsvScanner } from '../server/osv-scanner.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
 
 /*
- * The tarball a release publishes, installed in projects outside the repository. Its findings must
- * equal those the server stores for the same recorded SBOMs and advisories.
+ * A project outside the repository that imports the package's source from a checkout, with nothing
+ * installed. Its findings must equal those the server stores for the same recorded SBOMs and
+ * advisories.
  */
 const root = fileURLToPath(new URL('..', import.meta.url))
-const tarball = 'visorian-bomscan-matching-1.2.3.tgz'
-const DEPENDENCIES = /dependencies/iu
 const timeout = 120_000
 let dir = ''
 
@@ -29,17 +28,23 @@ function run(command: string, args: readonly string[], cwd: string, input?: stri
   return execFileSync(command, args, {
     cwd,
     encoding: 'utf8',
-    env: { ...process.env, npm_config_cache: join(dir, 'npm') },
     input,
     maxBuffer: 64 * 1024 * 1024,
   })
 }
 
-function project(name: string): string {
-  const path = join(dir, name)
-  mkdirSync(path)
+/** A project with only the package and the root configuration of a checkout in `vendor/bomscan`. */
+function project(): string {
+  const path = join(dir, 'app')
+  for (const file of ['package.json', 'tsconfig.json', 'packages/matching']) {
+    cpSync(join(root, file), join(path, 'vendor/bomscan', file), { recursive: true })
+  }
   writeFileSync(join(path, 'package.json'), '{"private":true,"type":"module"}')
-  copyFileSync(join(root, 'scripts/fixtures/matching-consumer.ts'), join(path, 'consumer.ts'))
+  const consumer = readFileSync(join(root, 'scripts/fixtures/matching-consumer.ts'), 'utf8')
+  writeFileSync(
+    join(path, 'consumer.ts'),
+    consumer.replaceAll('../../packages/', './vendor/bomscan/packages/'),
+  )
   return path
 }
 
@@ -58,43 +63,16 @@ beforeAll(() => {
   dir = execFileSync('mktemp', ['-d', '-p', '/tmp', 'bomscan-matching-test.XXXXXX'], {
     encoding: 'utf8',
   }).trim()
-  run('bash', [join(root, 'scripts/matching-package.sh'), root, '1.2.3', dir], root)
-}, timeout)
+})
 
 afterAll(async () => {
   await rm(dir, { force: true, recursive: true })
 })
 
 it(
-  'packs only the compiled package and its manifest, and the same bytes each time',
-  () => {
-    const files = run('tar', ['-tzf', tarball], dir)
-      .split('\n')
-      .filter((path) => path !== '' && !path.endsWith('/'))
-    expect(files.filter((path) => !path.startsWith('package/dist/'))).toStrictEqual([
-      'package/LICENSE',
-      'package/README.md',
-      'package/package.json',
-    ])
-    expect(files).toContain('package/dist/index.d.ts')
-    expect(files.filter((path) => path.includes('test'))).toStrictEqual([])
-    const manifest = fields(parse(run('tar', ['-xzOf', tarball, 'package/package.json'], dir)))
-    expect(manifest.get('version')).toBe('1.2.3')
-    expect(
-      [...manifest.keys()].filter((key) => key === 'private' || DEPENDENCIES.test(key)),
-    ).toStrictEqual([])
-
-    const packed = readFileSync(join(dir, tarball))
-    run('bash', [join(root, 'scripts/matching-package.sh'), root, '1.2.3', dir], root)
-    expect(readFileSync(join(dir, tarball)).equals(packed)).toBe(true)
-  },
-  timeout,
-)
-
-it(
-  'gives the findings of the server in a new project under Bun and Node.js, with types',
+  'gives the findings of the server from a checkout under Bun and Node.js, with types',
   async () => {
-    const repository = 'example/packed'
+    const repository = 'example/checkout'
     const advisories = fields(recorded('osv/advisories.json'))
     const cve = {
       containers: {
@@ -124,11 +102,15 @@ it(
     }
     const database = await openDatabase(join(dir, 'bomscan.db'))
     try {
-      await saveInventory(
-        database,
-        { branch: 'main', repository },
-        parseArtifact(repository, 1, recorded('artifacts/bomscan-sboms.json')),
-      )
+      const artifact = parseArtifact(repository, 1, recorded('artifacts/bomscan-sboms.json'))
+      // OSV has no ecosystem for this component. The recorded SBOMs hold none that stay unmatched.
+      array(fields(artifact.images[0]?.sbom).get('components')).push({
+        name: 'busybox',
+        purl: 'pkg:generic/busybox@1.37.0',
+        type: 'application',
+        version: '1.37.0',
+      })
+      await saveInventory(database, { branch: 'main', repository }, artifact)
       const state = await matchRepository(database, scanner, repository)
       expect(state.error).toBeNull()
       const { findings } = await repositoryFindings(database, repository)
@@ -143,19 +125,16 @@ it(
       )
       const input = JSON.stringify({ cve, images, osv: await matchFiles(scanner, files) })
 
-      const bun = project('bun')
-      run('bun', ['add', `../${tarball}`], bun)
-      const npm = project('npm')
-      run('npm', ['install', '--offline', '--no-audit', '--no-fund', `../${tarball}`], npm)
-      const output = run('node', ['consumer.ts'], npm, input)
-      expect(run('bun', ['consumer.ts'], bun, input)).toBe(output)
+      const app = project()
+      const output = run('node', ['consumer.ts'], app, input)
+      expect(run('bun', ['consumer.ts'], app, input)).toBe(output)
 
       const result = fields(parse(output))
-      const packed = array(result.get('findings')).map((value) => {
+      const matched = array(result.get('findings')).map((value) => {
         const finding = fields(value)
         return `${string(finding.get('key'))} ${string(finding.get('severity'))} ${locations(finding.get('locations'))}`
       })
-      expect(packed.toSorted()).toStrictEqual(
+      expect(matched.toSorted()).toStrictEqual(
         findings
           .map(
             (finding) =>
@@ -163,12 +142,13 @@ it(
           )
           .toSorted(),
       )
-      expect(packed).toContain('CVE-2026-143945 Node.js node 24.22.3 unknown node')
+      expect(matched).toContain('CVE-2026-143945 Node.js node 24.22.3 unknown node')
+      expect(array(result.get('unmatched'))).toHaveLength(1)
       expect(result.get('unmatched')).toStrictEqual(state.summary?.unresolved)
       expect(result.get('normalized')).toStrictEqual(files.map(({ content }) => parse(content)))
       expect(array(result.get('runtimes'))).toHaveLength(extractNodeRuntimes(images).length)
 
-      // The types compile for a strict project that checks its libraries too.
+      // The source compiles in a strict project that has only the types of Node.js.
       run(
         join(root, 'node_modules/.bin/tsc'),
         [
@@ -176,8 +156,7 @@ it(
           '--noEmit',
           '--strict',
           '--exactOptionalPropertyTypes',
-          '--skipLibCheck',
-          'false',
+          '--allowImportingTsExtensions',
           '--target',
           'ES2023',
           '--lib',
@@ -190,7 +169,7 @@ it(
           join(root, 'node_modules/@types'),
           'consumer.ts',
         ],
-        npm,
+        app,
       )
     } finally {
       await database.close()

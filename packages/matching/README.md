@@ -1,8 +1,22 @@
-# @visorian/bomscan-matching
+# Matching package
 
-Bomscan's matching code as a library. It turns a CycloneDX SBOM, the output of OSV-Scanner and Node.js advisories into findings, and lists the components it could not match.
+Bomscan's matching code as a library that other projects import from a checkout of this repository. It turns a CycloneDX SBOM, the output of OSV-Scanner and Node.js advisories into findings, and lists the components it could not match.
 
 The package reads no files, opens no connections and starts no processes. You run OSV-Scanner and pass its output. It has no dependencies and runs in Bun and in Node.js 24.24.0 or newer.
+
+## Import it from a checkout
+
+The package is not on npm. Add this repository as a Git submodule, which records the exact commit in your project:
+
+```sh
+git submodule add https://github.com/Visorian/bomscan.git vendor/bomscan
+git -C vendor/bomscan checkout <commit>
+git add vendor/bomscan
+```
+
+After you commit this, `git submodule update --init` checks out the same commit in every clone.
+
+Import `packages/matching/src/index.ts` by its path. Bun and Node.js run the TypeScript source, so you need no build and no `bun install` in the checkout. Keep the checkout outside `node_modules`, because Node.js does not strip types there. To type-check your project with `tsc`, set `allowImportingTsExtensions` and `noEmit`.
 
 ## Match an SBOM
 
@@ -11,7 +25,7 @@ Normalize the SBOM before the scan. OSV lists Debian advisories by source packag
 ```ts
 import { readFile, writeFile } from 'node:fs/promises'
 
-import { normalizeSbomForOsv } from '@visorian/bomscan-matching'
+import { normalizeSbomForOsv } from './vendor/bomscan/packages/matching/src/index.ts'
 
 const sbom = JSON.parse(await readFile('app.cdx.json', 'utf8'))
 await writeFile('/tmp/scan/app.cdx.json', JSON.stringify(normalizeSbomForOsv(sbom)))
@@ -27,7 +41,7 @@ osv-scanner scan source --format=json --all-packages --no-resolve \
 Pass the path as OSV-Scanner's output names it. Results for any other path are left out.
 
 ```ts
-import { matchPackages } from '@visorian/bomscan-matching'
+import { matchPackages } from './vendor/bomscan/packages/matching/src/index.ts'
 
 const { findings, unmatched } = matchPackages({
   images: [{ path: '/tmp/scan/app.cdx.json', sbom, service: 'app' }],

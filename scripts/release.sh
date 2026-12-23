@@ -104,19 +104,11 @@ has_module() {
   git -C "$REPO_ROOT" cat-file -e "$target_sha:scripts/engine-module.sh" 2>/dev/null
 }
 
-# Releases from before the matching package existed have no tarball of it.
-has_matching() {
-  git -C "$REPO_ROOT" cat-file -e "$target_sha:packages/matching" 2>/dev/null
-}
-
 # The files of the selected release, in the order of its SHA256SUMS.
 release_assets() {
   printf 'bomscan-engine_%s_linux_%s.tar.gz\n' "$version" amd64 "$version" arm64
   if has_module; then
     printf 'bomscan-engine_%s_wasip1_wasm.tar.gz\n' "$version"
-  fi
-  if has_matching; then
-    printf 'visorian-bomscan-matching-%s.tgz\n' "$version"
   fi
 }
 
@@ -150,20 +142,14 @@ check_pins() {
   fi
 }
 
-# Builds the assets the pins do not cover, with the scripts and the locked compiler of the selected commit.
-build_unpinned() {
+# Builds the module with the script of the selected commit. The pins do not cover it.
+build_module() {
   (
     local tree
     tree="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-tree.XXXXXX")"
     trap 'rm -rf -- "$tree"' EXIT
     git -C "$REPO_ROOT" archive "$target_sha" | tar -x -C "$tree"
-    if has_module; then
-      bash "$tree/scripts/engine-module.sh" "$tree" "$version" "$1"
-    fi
-    if has_matching; then
-      (cd "$tree" && bun install --frozen-lockfile --ignore-scripts)
-      bash "$tree/scripts/matching-package.sh" "$tree" "$version" "$1"
-    fi
+    bash "$tree/scripts/engine-module.sh" "$tree" "$version" "$1"
   )
 }
 
@@ -177,7 +163,9 @@ cmd_build() {
   bash "$SCRIPT_DIR/engine-pins.sh" archives "$target_sha" "$version" "$out_dir"
   (cd "$out_dir" && sha256sum --check SHA256SUMS)
   check_pins "$out_dir"
-  build_unpinned "$out_dir"
+  if has_module; then
+    build_module "$out_dir"
+  fi
   checksums "$out_dir" > "$out_dir/SHA256SUMS"
   printf '%s\n' "$target_sha" > "$out_dir/SOURCE_SHA"
   printf '%s\n' "$RELEASE_PLAN" > "$out_dir/plan.json"
@@ -199,22 +187,17 @@ cmd_build() {
   fi
 }
 
-# Downloads the published release to a directory and checks that it is complete.
-download_published() {
-  local name
-  download_assets "$1"
-  while read -r name; do
-    [[ -f "$1/$name" ]] || die "Published release ${tag} is missing ${name}."
-  done < <(release_assets; echo SHA256SUMS)
-  checksums "$1" | cmp - "$1/SHA256SUMS" || die 'Published archive checksums disagree.'
-}
-
+# Downloads the published release and checks that it is complete.
 verify_published_release_assets() {
   (
-    local tmp_verify
+    local tmp_verify name
     tmp_verify="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-verify.XXXXXX")"
     trap 'rm -rf -- "$tmp_verify"' EXIT
-    download_published "$tmp_verify"
+    download_assets "$tmp_verify"
+    while read -r name; do
+      [[ -f "$tmp_verify/$name" ]] || die "Published release ${tag} is missing ${name}."
+    done < <(release_assets; echo SHA256SUMS)
+    checksums "$tmp_verify" | cmp - "$tmp_verify/SHA256SUMS" || die 'Published archive checksums disagree.'
   )
 }
 
@@ -320,35 +303,11 @@ cmd_publish() {
   fi
 }
 
-# Publishes the tarball of the GitHub Release, so npm gets the bytes that release has.
-cmd_npm() {
-  [[ "${INPUT_DRY_RUN:-true}" == false ]] || die 'Publication requires dry_run=false.'
-  local target_sha version tag
-  load_plan
-  git -C "$REPO_ROOT" cat-file -e "$target_sha^{commit}" || die "Commit ${target_sha} is missing."
-  if ! has_matching; then
-    echo "Release $tag has no matching package."
-    return
-  fi
-  if npm view "@visorian/bomscan-matching@$version" version >/dev/null 2>&1; then
-    echo "npm already has @visorian/bomscan-matching@$version."
-    return
-  fi
-  (
-    local release
-    release="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-npm.XXXXXX")"
-    trap 'rm -rf -- "$release"' EXIT
-    download_published "$release"
-    npm publish "$release/visorian-bomscan-matching-${version}.tgz" --access public --provenance
-  )
-}
-
-[[ $# == 1 ]] || die 'Usage: scripts/release.sh verify|build|publish|npm. No version or SHA overrides.'
+[[ $# == 1 ]] || die 'Usage: scripts/release.sh verify|build|publish. No version or SHA overrides.'
 check_dispatch
 case "$1" in
   verify) cmd_verify ;;
   build) cmd_build ;;
   publish) cmd_publish ;;
-  npm) cmd_npm ;;
   *) die "Unknown release command: $1" ;;
 esac

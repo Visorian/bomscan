@@ -17,7 +17,7 @@ export default defineKnipConfig({
       ignoreBinaries: ['flock', 'go', 'jq', 'unshare'],
     },
     'packages/matching': {
-      // The entry's exports are the published API.
+      // The entry's exports are the public API.
       includeEntryExports: false,
     },
     browser: {
