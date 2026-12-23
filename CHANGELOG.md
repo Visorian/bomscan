@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.9.0](https://github.com/Visorian/bomscan/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **engine:** build without ID helpers and isolate RUN networking ([#67](https://github.com/Visorian/bomscan/issues/67)) ([9a2499a](https://github.com/Visorian/bomscan/commit/9a2499a98b9df221331ce269d6efe57ec424e74d)), closes [#61](https://github.com/Visorian/bomscan/issues/61)
+* **engine:** record SBOM provenance and merge bundles ([#68](https://github.com/Visorian/bomscan/issues/68)) ([61ca155](https://github.com/Visorian/bomscan/commit/61ca155d34e10ba1bad8117b315a3d56582319db)), closes [#57](https://github.com/Visorian/bomscan/issues/57)
+* **engine:** report inventory gaps and structured errors ([#70](https://github.com/Visorian/bomscan/issues/70)) ([9b58057](https://github.com/Visorian/bomscan/commit/9b58057818d662f3de2bdf3c0dac2436063d592a)), closes [#58](https://github.com/Visorian/bomscan/issues/58)
+* **engine:** scan Docker and OCI archives natively and in WASI ([#71](https://github.com/Visorian/bomscan/issues/71)) ([2783877](https://github.com/Visorian/bomscan/commit/27838771656af50af6d13ab7d6bf7c149ae17492)), closes [#59](https://github.com/Visorian/bomscan/issues/59)
+* **engine:** support the Dockerfile syntax of popular projects ([48341ec](https://github.com/Visorian/bomscan/commit/48341ec8eca8ab3c183a669640c439eccc2873e5))
+* **server:** package SBOM and advisory matching ([#69](https://github.com/Visorian/bomscan/issues/69)) ([cfaa1ea](https://github.com/Visorian/bomscan/commit/cfaa1ea57cdaf1439aeadd1be97bcbf5c9882241)), closes [#60](https://github.com/Visorian/bomscan/issues/60)
+
+
+### Bug Fixes
+
+* **action:** install the engine from the same release ([#66](https://github.com/Visorian/bomscan/issues/66)) ([4d5f627](https://github.com/Visorian/bomscan/commit/4d5f627f5c1e457a7f2b235489e5e3a197c45c14)), closes [#56](https://github.com/Visorian/bomscan/issues/56)
+* **engine:** follow BuildKit for ARG, links and cache mounts ([ebd0cdf](https://github.com/Visorian/bomscan/commit/ebd0cdfe42e4fa442ee571b6bbdc21bf09e5f919))
+* **engine:** keep the mode and owner of a COPY destination ([d3e27b2](https://github.com/Visorian/bomscan/commit/d3e27b2bbabb7432e058995eb57c0218b29f0478))
+
+
+### Performance Improvements
+
+* **client:** speed up the first direct browser build ([c987838](https://github.com/Visorian/bomscan/commit/c9878380d02470f0977204b07a9d7b5feeff275d))
+* **engine:** speed up cold CLI and browser scans ([191a2f9](https://github.com/Visorian/bomscan/commit/191a2f97af55eb18da2086d5484454eb769b99e7))
+* **engine:** speed up the first build of an image ([a7e3b5d](https://github.com/Visorian/bomscan/commit/a7e3b5d762839d6873f79696ff73093282e7f82f))
+
 ## [0.8.0](https://github.com/Visorian/bomscan/compare/v0.7.0...v0.8.0) (2026-12-23)
 
 
