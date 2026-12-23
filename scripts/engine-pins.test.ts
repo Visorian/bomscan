@@ -163,6 +163,7 @@ if [[ "\\$1" == version ]]; then echo \${BASH_REMATCH[1]}; exit; fi
 while [[ "\\$1" != --output ]]; do shift; done
 mkdir -p "\\$2"
 echo '{"bomFormat":"CycloneDX","components":[{"type":"library","name":"$source"}]}' > "\\$2/sbom.cdx.json"
+echo '{"platform":{"os":"linux","architecture":"amd64"}}' > "\\$2/receipt.json"
 END
 chmod +x "$2"
 `,

@@ -87,6 +87,8 @@ jobs:
             and (.scannedAt | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T"))
             and .build.sha == $sha and .build.runId == $run
             and ([.images[] | [.service, .source]] == [["docker-cli", "engine"], ["hardened-base", "attestation"]])
+            and ([.images[] | [.platform.architecture, .verification.signature, .verification.transparencyLog]]
+              == [["amd64", "not-checked", "not-checked"], [null, "verified", "verified"]])
             and all(.images[]; .digest == (.reference | split("@")[1])
               and .sbom.bomFormat == "CycloneDX" and (.sbom.components | length) > 0)
             and any(.images[0].sbom.components[]; (.evidence.occurrences // [] | length) > 1)

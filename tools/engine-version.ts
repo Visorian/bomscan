@@ -10,6 +10,11 @@ import { dirname } from 'node:path'
  * binary, whose SHA-256 keys stored computed inventories and the layer cache.
  */
 export function engineVersion(root: string): string {
+  return sourceVersion(root, 'engine')
+}
+
+/** The same description limited to `path` instead of `engine/`. */
+export function sourceVersion(root: string, path: string): string {
   const git = (...args: readonly string[]): string | undefined => {
     const result = spawnSync('git', args, {
       cwd: root,
@@ -25,11 +30,11 @@ export function engineVersion(root: string): string {
     return '0.0.0-dev'
   }
   const since = `${tag}..HEAD`
-  const changes = Number(git('rev-list', '--count', since, '--', 'engine'))
+  const changes = Number(git('rev-list', '--count', since, '--', path))
   // %h abbreviates like git describe does: core.abbrev, or by default as long as the repository needs.
   const last =
-    changes > 0 ? `-${changes}-g${git('log', '-1', '--format=%h', since, '--', 'engine')}` : ''
-  const dirty = (git('status', '--porcelain', '--', 'engine') ?? '') === '' ? '' : '-dirty'
+    changes > 0 ? `-${changes}-g${git('log', '-1', '--format=%h', since, '--', path)}` : ''
+  const dirty = (git('status', '--porcelain', '--', path) ?? '') === '' ? '' : '-dirty'
   // --match guarantees the leading v.
   return `${tag.slice(1)}${last}${dirty}`
 }

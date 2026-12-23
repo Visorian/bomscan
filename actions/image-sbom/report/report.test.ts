@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -510,6 +510,49 @@ describe('source evidence', () => {
     await expect(
       run(prepare({ evidence: evidenceWith('lodash', { services: ['billing'] }) })),
     ).rejects.toThrow('report-services')
+  })
+})
+
+/** Rewrites the bundle and each of its images. */
+function rewriteBundle(
+  input: Built,
+  bundle: Record<string, unknown>,
+  image: Record<string, unknown> = {},
+): void {
+  const document = Object.fromEntries(fields(parse(readFileSync(input.bundle, 'utf8'))))
+  const images = array(document['images']).map((entry) =>
+    Object.assign(Object.fromEntries(fields(entry)), image),
+  )
+  writeFileSync(input.bundle, JSON.stringify({ ...document, images, ...bundle }))
+}
+
+describe('image bundle', () => {
+  it('reads a bundle with a generator, platform and verification like an earlier one', async () => {
+    const input = prepare()
+    const earlier = await run(input)
+    const generator = { name: 'bomscan-image-sbom', version: '0.9.0' }
+    rewriteBundle(
+      input,
+      { generator },
+      {
+        generator,
+        platform: { architecture: 'amd64', os: 'linux' },
+        verification: { signature: 'verified', transparencyLog: 'not-checked' },
+      },
+    )
+    const current = await run(input)
+    expect(earlier.outputs['report-complete']).toBe('true')
+    expect(current.sarif).not.toBeNull()
+    expect(current.sarif).toBe(earlier.sarif)
+  })
+
+  it('rejects a bundle without a build commit or with an image not pinned by digest', async () => {
+    const unknownBuild = prepare()
+    rewriteBundle(unknownBuild, { build: null })
+    await expect(run(unknownBuild)).rejects.toThrow(ContractError)
+    const tagged = prepare()
+    rewriteBundle(tagged, {}, { reference: 'registry.example/api:latest' })
+    await expect(run(tagged)).rejects.toThrow(ContractError)
   })
 })
 

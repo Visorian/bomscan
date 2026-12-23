@@ -1,9 +1,17 @@
 import type { FeedRepository, FeedImage } from '../../shared/findings-model.ts'
 import { importStorageKey } from '../../shared/import-keys.ts'
 import { array, fields, parse, string } from '../../shared/json.ts'
+import { sbomSource } from '../../shared/sbom-source.ts'
 import type { BuildResult, Inventory } from '../pilot/messages.ts'
 import { inventory } from './scan.ts'
 import type { LocatedPackage } from './scan.ts'
+
+declare const BOMSCAN_VERSION: string | undefined
+
+// Bun's tests run without Vite's definitions.
+const version = typeof BOMSCAN_VERSION === 'string' ? BOMSCAN_VERSION : '0.0.0-dev'
+const generator = { name: 'bomscan-browser', version }
+const verification = { signature: 'not-checked', transparencyLog: 'not-checked' }
 
 const TARGET = /^[a-z0-9][a-z0-9._/-]{0,199}$/u
 
@@ -33,6 +41,33 @@ function blank(repository: string): FeedRepository {
   }
 }
 
+/** A bundle's image, and what the dashboard shows as its source. */
+interface Entry {
+  readonly record: unknown
+  readonly label: string
+}
+
+/** Keeps what a supplied bundle says of an image, marking checks this scan didn't repeat. */
+function suppliedEntry(value: unknown): Entry {
+  const image = fields(value)
+  const source = image.get('source')
+  const checks = image.get('verification')
+  return {
+    label: string(source ?? 'file'),
+    record: {
+      ...Object.fromEntries(image),
+      ...(source === undefined ? {} : { source: sbomSource(source, 'file') }),
+      ...(checks === undefined
+        ? {}
+        : { verification: { ...Object.fromEntries(fields(checks)), supplied: true } }),
+    },
+  }
+}
+
+function bundle(images: readonly unknown[]) {
+  return { schema: 'bomscan.sboms/v1', generator, build: null, images }
+}
+
 interface ScanInput {
   repository: FeedRepository
   document: unknown
@@ -50,25 +85,33 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
   const items = array(input.get('items'))
   const images: FeedImage[] = []
   const packages = new Map<string, LocatedPackage>()
-  const entries = items.flatMap((item) => {
+  const entries = items.flatMap((item): Entry[] => {
     const data = fields(item)
     const document = data.get('document')
     const sbom = fields(document)
     if (sbom.get('schema') === 'bomscan.sboms/v1') {
-      return array(sbom.get('images'))
+      return array(sbom.get('images')).map((image) => suppliedEntry(image))
     }
     const service = string(data.get('service') ?? name)
+    const archive = data.get('source') === 'archive'
+    const platform = data.get('platform') ?? undefined
     return [
       {
-        service,
-        reference: service,
-        source: data.get('source') === 'archive' ? 'bomscan Wasm' : 'file',
-        sbom: document,
+        label: archive ? 'bomscan Wasm' : 'file',
+        record: {
+          service,
+          reference: service,
+          source: archive ? 'engine' : 'file',
+          generator,
+          ...(platform === undefined ? {} : { platform }),
+          verification,
+          sbom: document,
+        },
       },
     ]
   })
-  for (const entry of entries) {
-    const image = fields(entry)
+  for (const { record, label } of entries) {
+    const image = fields(record)
     const service = string(image.get('service'))
     if (images.some((existing) => existing.service === service)) {
       throw new Error(`Duplicate service “${service}”. Choose unique filenames.`)
@@ -91,7 +134,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
     }
     images.push({
       service,
-      source: string(image.get('source') ?? 'file'),
+      source: label,
       reference: string(image.get('reference') ?? service),
       components: info.components,
       unmatched: info.skipped,
@@ -101,7 +144,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
   const document =
     items.length === 1
       ? fields(items[0]).get('document')
-      : { schema: 'bomscan.sboms/v1', images: entries }
+      : bundle(entries.map(({ record }) => record))
   return {
     repository: {
       ...blank(importStorageKey(name)),
@@ -144,18 +187,20 @@ async function buildTarget(
         ]
           .filter(Boolean)
           .join(' · '),
-        source: 'Direct browser build',
+        source: 'engine',
+        generator,
+        verification,
         sbom: parse(await sbom.text()),
       })),
   )
   if (images.length === 0) {
     throw new Error('No SBOM was generated. Vulnerability status is unknown.')
   }
-  const document = { schema: 'bomscan.sboms/v1', images }
-  const input = localTarget({ target, items: [{ document }] }, declared)
+  const input = localTarget({ target, items: [{ document: bundle(images) }] }, declared)
   const { repository } = input
   input.repository = {
     ...repository,
+    images: repository.images.map((image) => ({ ...image, source: 'Direct browser build' })),
     imageError: missing.length > 0 ? missing.join(' ') : null,
     lockfiles: declared
       ? {

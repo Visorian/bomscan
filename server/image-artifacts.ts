@@ -3,6 +3,8 @@
  * reads it.
  */
 import { array, fields, number, parse, string, timestamp } from '../shared/json.ts'
+import { sbomSource } from '../shared/sbom-source.ts'
+import type { InventorySource } from '../shared/sbom-source.ts'
 import type { GitHub } from './github.ts'
 import { nodeRuntimeVersion } from './package-identity.ts'
 import { buildOf, time } from './scanned-build.ts'
@@ -41,8 +43,6 @@ const PURL = /^pkg:(?<type>[a-z][a-z0-9.+-]*)\/(?<path>[^?#]+)/u
 
 /** Where a stored inventory came from: CI's artifact, bomscan's computation, or a direct import. */
 type Contract = typeof SBOMS | typeof COMPUTED | typeof IMPORTED
-/** How an image's SBOM was obtained. */
-type InventorySource = 'attestation' | 'syft' | 'oci' | 'file' | 'engine'
 
 /** An artifact on the default branch, as the artifact list names it. */
 interface Artifact {
@@ -259,19 +259,6 @@ function components(value: unknown): Component[] {
   })
 }
 
-function sbomSource(value: unknown, fallback: InventorySource = 'syft'): InventorySource {
-  if (
-    value === 'attestation' ||
-    value === 'syft' ||
-    value === 'oci' ||
-    value === 'file' ||
-    value === 'engine'
-  ) {
-    return value
-  }
-  return fallback
-}
-
 /** An image's embedded SBOM as a reader of `bomscan.sboms/v1` keeps it, with its components. */
 interface SbomDocument {
   readonly document: unknown
@@ -415,5 +402,4 @@ export type {
   Contract,
   ImageInventory,
   InventoryImage,
-  InventorySource,
 }

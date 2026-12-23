@@ -91,6 +91,7 @@ The action uploads one unarchived file, so the artifact takes its name: `bomscan
 ```json
 {
   "schema": "bomscan.sboms/v1",
+  "generator": { "name": "bomscan-image-sbom", "version": "<version>" },
   "scannedAt": "2026-11-17T09:57:13Z",
   "build": {
     "sha": "<commit>",
@@ -103,13 +104,70 @@ The action uploads one unarchived file, so the artifact takes its name: `bomscan
       "reference": "registry.example.com/api@sha256:…",
       "digest": "sha256:…",
       "source": "attestation",
+      "generator": { "name": "bomscan-image-sbom", "version": "<version>" },
+      "verification": { "signature": "verified", "transparencyLog": "verified" },
       "sbom": { "bomFormat": "CycloneDX", "components": [] }
     }
   ]
 }
 ```
 
-`source` is `attestation`, `engine`, or `syft`, and `sbom` is that image's normalized CycloneDX document.
+The action, `bomscan-engine sbom` and the browser write this format. [bomscan.sboms-v1.schema.json](../schemas/bomscan.sboms-v1.schema.json) is its JSON Schema (draft 2020-12). Readers must ignore fields they do not know.
+
+Only `schema` and `images` are required, and in each image `service`, `reference` and `sbom`. Service names are unique within a bundle, which the schema cannot check. A missing field means unknown. For example, an image without `verification` is neither verified nor known to be unverified. `build` can also be `null`. The dashboard needs `scannedAt` in a CI artifact, and the findings report needs `build.sha` and references pinned by digest.
+
+### Sources
+
+`source` says how the tool that wrote the image's record got the SBOM.
+
+| Source        | Meaning                                                                   | Written by              |
+| ------------- | ------------------------------------------------------------------------- | ----------------------- |
+| `attestation` | From a CycloneDX attestation whose signature a given public key verified  | Action, engine          |
+| `engine`      | Cataloged by Bomscan, in `bomscan-engine` or in the browser               | Action, engine, browser |
+| `syft`        | Cataloged by Syft                                                         | Action, engine          |
+| `oci`         | From an SBOM or attestation in a registry whose signature was not checked | Engine                  |
+| `file`        | From an SBOM file the user supplied                                       | Browser                 |
+
+Direct browser scans up to v0.8.0 wrote the labels `Direct browser build` and `bomscan Wasm` as the source. Bomscan reads both as `engine`.
+
+### Generator
+
+The `generator` of the bundle is the tool that wrote the file. The `generator` of an image is the tool that first wrote its record, and tools that copy the record keep it. If an image has none, its writer is unknown, whatever the bundle's own `generator` says. The SBOM's metadata names the tool that cataloged the packages. The names are `bomscan-image-sbom`, `bomscan-engine` and `bomscan-browser`. The action's version is the release its checkout is based on.
+
+### Platform
+
+`platform` has `os`, `architecture` and an optional `variant`. It comes from the image's index or config. The action sets it for generated SBOMs only, because `cosign` does not report the platform of an attested image. The engine leaves it out for an attestation given with `--sbom-ref`, and the browser leaves it out for builds and SBOM files.
+
+### Verification
+
+`verification` has a result for the `signature` and one for the `transparencyLog`: `verified`, `failed` or `not-checked`. The action and the engine stop when a check fails, so they never write `failed`.
+
+| Writer                                                   | `signature`   | `transparencyLog` |
+| -------------------------------------------------------- | ------------- | ----------------- |
+| Action, attested image                                   | `verified`    | `verified`        |
+| Action, attested image, `insecure-ignore-tlog` is `true` | `verified`    | `not-checked`     |
+| Engine with `--public-key`                               | `verified`    | `not-checked`     |
+| Everything else                                          | `not-checked` | `not-checked`     |
+
+When the engine or the browser copies an image from a bundle it was given, it adds `"supplied": true` to the results. They are then the claims of whoever wrote that bundle. The `source`, `generator` and `platform` of such an image are claims too, except that the engine corrects a platform that contradicts the image it resolved.
+
+## Merge bundles
+
+If parallel jobs scan the images of one build, combine their bundles with `bomscan-engine merge`:
+
+```nu
+bomscan-engine merge --output bomscan-sboms.json api/bomscan-sboms.json web/bomscan-sboms.json
+```
+
+The result does not depend on the order of the inputs. The command never replaces an existing file.
+
+- Images are sorted by service.
+- Identical records become one. If two records for a service differ in any field, the command names the service and the fields and fails. The order of JSON object keys does not count as a difference.
+- Bundles from different builds are rejected. The result has the build only if every input names it, and otherwise has `"build": null`.
+- `scannedAt` is the oldest scan. If an input has no time, the result has none.
+- Records keep their `generator` and all other fields, including ones the engine does not know. The browser's earlier source labels become `engine`. The bundle's `generator` is the merging engine.
+- The command checks no signature. It copies `verification` as it is, so merge only bundles you trust.
+- A result above the 64 MiB that Bomscan reads is rejected.
 
 ## How Bomscan reads it
 

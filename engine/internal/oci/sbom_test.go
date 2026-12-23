@@ -377,6 +377,7 @@ func TestReferrersBundlesAttestationsAndSBOMRepo(t *testing.T) {
 			"reference": host + "/apps/b@" + digB.String(),
 			"digest":    digB.String(),
 			"source":    "syft",
+			"platform":  map[string]any{"os": "linux", "architecture": "arm64", "variant": "v8"},
 			"sbom":      json.RawMessage(sampleCycloneDX("example.com/worker-dep", "2.0.0")),
 		},
 	)
@@ -396,6 +397,9 @@ func TestReferrersBundlesAttestationsAndSBOMRepo(t *testing.T) {
 	if len(allBundleItems) != 2 || allBundleItems[0].Service != "api" || allBundleItems[1].Service != "worker" || allBundleItems[0].Source != "oci" || allBundleItems[1].Source != "syft" {
 		t.Fatalf("direct multi-image bundle mismatch: %+v", allBundleItems)
 	}
+	if worker := allBundleItems[1].Platform; allBundleItems[0].Platform != nil || worker == nil || worker.Architecture != "arm64" || worker.Variant != "v8" {
+		t.Fatalf("expected each entry to keep its own platform, got %+v and %+v", allBundleItems[0].Platform, worker)
+	}
 
 	// Attach same multi-image bundle as an OCI 1.1 referrer on imgA; image lookup selects ONLY digA.
 	subjA := imageDescriptor(t, imgA)
@@ -414,6 +418,9 @@ func TestReferrersBundlesAttestationsAndSBOMRepo(t *testing.T) {
 	}
 	if len(selectedItems) != 1 || selectedItems[0].Digest != digA.String() || selectedItems[0].Service != "api-override" {
 		t.Fatalf("expected single matching digest entry from referrer bundle, got: %+v", selectedItems)
+	}
+	if platform := selectedItems[0].Platform; platform == nil || platform.Architecture != "amd64" {
+		t.Fatalf("expected the image's own platform, got %+v", platform)
 	}
 
 	// 2. Sigstore DSSE attestations: ECDSA P-256, RSA, Ed25519 + SLSA skip + wrong key + tamper + wrong subject.
@@ -722,8 +729,8 @@ func TestMultiPlatformIndexAttestationAndSBOMRepoBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected amd64 platform-bound attestation on index to verify: %v", err)
 	}
-	if gotAmdDig != digAmd64 || len(gotAmd) != 1 || gotAmd[0].SubjectDigest != digAmd64.String() || !strings.Contains(string(gotAmd[0].SBOM), "amd64-signed") {
-		t.Fatalf("unexpected amd64 result: dig=%s items=%+v", gotAmdDig, gotAmd)
+	if gotAmdDig.Digest != digAmd64 || len(gotAmd) != 1 || gotAmd[0].SubjectDigest != digAmd64.String() || !strings.Contains(string(gotAmd[0].SBOM), "amd64-signed") {
+		t.Fatalf("unexpected amd64 result: dig=%s items=%+v", gotAmdDig.Digest, gotAmd)
 	}
 	gotArm, gotArmDig, err := ResolveImageSBOM(ctx, "app", tagRef.Name(), SBOMResolveOptions{
 		CacheRoot:      t.TempDir(),
@@ -734,8 +741,14 @@ func TestMultiPlatformIndexAttestationAndSBOMRepoBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected arm64 platform-bound attestation on index to verify: %v", err)
 	}
-	if gotArmDig != digArm64 || len(gotArm) != 1 || gotArm[0].SubjectDigest != digArm64.String() || !strings.Contains(string(gotArm[0].SBOM), "arm64-signed") {
-		t.Fatalf("unexpected arm64 result: dig=%s items=%+v", gotArmDig, gotArm)
+	if gotArmDig.Digest != digArm64 || len(gotArm) != 1 || gotArm[0].SubjectDigest != digArm64.String() || !strings.Contains(string(gotArm[0].SBOM), "arm64-signed") {
+		t.Fatalf("unexpected arm64 result: dig=%s items=%+v", gotArmDig.Digest, gotArm)
+	}
+
+	for arch, got := range map[string]ResolvedSBOM{"amd64": gotAmd[0], "arm64": gotArm[0]} {
+		if got.Platform == nil || got.Platform.OS != "linux" || got.Platform.Architecture != arch {
+			t.Errorf("expected linux/%s from the index, got %+v", arch, got.Platform)
+		}
 	}
 
 	// 3. Same strict selected-manifest binding for --sbom-repo index tags.

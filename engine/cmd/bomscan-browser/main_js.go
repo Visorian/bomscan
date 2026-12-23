@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"runtime/debug"
 	"syscall/js"
 
 	"github.com/Visorian/bomscan/engine/internal/imagearchive"
+	"github.com/Visorian/bomscan/engine/internal/sboms"
 )
 
 var version = "dev"
@@ -30,7 +32,7 @@ func (f browserFile) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func scan() (result []byte, err error) {
+func scan() (result []byte, platform *sboms.Platform, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			err = fmt.Errorf("cannot read the image archive: %v", e)
@@ -47,10 +49,14 @@ func scan() (result []byte, err error) {
 
 func main() {
 	debug.SetMemoryLimit(192 << 20)
-	output, err := scan()
+	output, platform, err := scan()
 	if err != nil {
-		js.Global().Call("scanResult", "", err.Error())
+		js.Global().Call("scanResult", "", "null", err.Error())
 		return
 	}
-	js.Global().Call("scanResult", string(output), "")
+	encoded, err := json.Marshal(platform)
+	if err != nil {
+		panic(err)
+	}
+	js.Global().Call("scanResult", string(output), string(encoded), "")
 }
