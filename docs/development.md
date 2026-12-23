@@ -74,11 +74,9 @@ nix run nixpkgs#check-jsonschema -- --schemafile schemas/bomscan.sboms-v1.schema
 
 `packages/matching/` is a Bun workspace. The server imports its public API as `@visorian/bomscan-matching`, which resolves to the TypeScript source, so there is no build step during development. The action and the browser build run without the root install, so they import its modules by relative path. Server and client code does the same for helpers that are not part of the public API in `src/index.ts`.
 
-`bun run typecheck` also compiles the package without types for Node.js, Bun or the DOM. An import of server code, a Node.js module, `fetch` or `process` fails there. To pack the tarball of a release locally:
+`bun run typecheck` also compiles the package without types for Node.js, Bun or the DOM. An import of server code, a Node.js module, `fetch` or `process` fails there.
 
-```nu
-bash scripts/matching-package.sh . 0.0.0 /tmp
-```
+Other projects import `src/index.ts` [from a checkout](../packages/matching/README.md#import-it-from-a-checkout). `scripts/matching-package.test.ts` does this in a project outside the repository with Bun, Node.js and `tsc`, and compares the results with the server's.
 
 ## Recording test fixtures
 
@@ -147,7 +145,7 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `shared/json.ts`                 | Typed JSON field reader, defined in the matching package                            |
 | `shared/*-model.ts`              | API findings, remediation, settings, and computed-SBOM models and parsers           |
 | `shared/sbom-source.ts`          | Source codes of `bomscan.sboms/v1` images and the browser's earlier labels          |
-| `packages/matching/`             | Matching code, also published as `@visorian/bomscan-matching`                       |
+| `packages/matching/`             | Matching code, which other projects can import from a checkout                      |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
 | `schemas/`                       | JSON Schema of the `bomscan.sboms/v1` bundle                                        |
 | `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |

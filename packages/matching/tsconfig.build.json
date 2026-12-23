@@ -9,11 +9,7 @@
     "types": [],
     "allowJs": false,
     "checkJs": false,
-    "noEmit": false,
-    "declaration": true,
-    "rewriteRelativeImportExtensions": true,
-    "rootDir": "src",
-    "outDir": "dist"
+    "rootDir": "src"
   },
   "include": ["src"],
   "exclude": ["src/**/*.test.ts"]
