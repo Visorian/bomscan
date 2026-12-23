@@ -307,7 +307,7 @@ cmd_publish() {
   checksums "$assets_dir" "$version" | cmp - "$assets_dir/SHA256SUMS" || die 'Archive checksums disagree.'
   notes "$assets_dir" | cmp - "$assets_dir/RELEASE_NOTES.md" || die 'Release notes changed after build.'
 
-  # Recheck reviews, CI attempts and live tag objects before the first write.
+  # Recheck approval, CI attempts and live tag objects before the first write.
   # A newer release can change Latest, but never the target of an older retry.
   live="$(live_plan)"
   jq -e --argjson planned "$RELEASE_PLAN" \

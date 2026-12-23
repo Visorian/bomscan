@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { array, fields, number, parse, string, timestamp } from '../shared/json.ts'
+import { array, fields, number, optional, parse, string, timestamp } from '../shared/json.ts'
 
 const RELEASE_TAG = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u
 const SHA = /^[a-f0-9]{40}$/u
@@ -145,9 +145,30 @@ function changelog(sha: string, version: string): string {
   return notes
 }
 
-// Reviews are chronological. A comment does not revoke an approval, but a dismissal
-// or a later request for changes by that reviewer does.
-function checkApproval(repository: string, pr: number, head: string, merged: number): void {
+function hasWriteAccess(repository: string, login: string): boolean {
+  const access = fields(api(repository, `collaborators/${encodeURIComponent(login)}/permission`))
+  return ['admin', 'maintain', 'write'].includes(string(access.get('permission')))
+}
+
+function checkApproval(repository: string, pr: number, head: string, sha: string): void {
+  // The commit's list of PRs omits merged_by. Check the full PR before trusting the actor.
+  const pull = fields(api(repository, `pulls/${pr}`))
+  if (
+    pull.get('number') !== pr ||
+    pull.get('merged') !== true ||
+    pull.get('merge_commit_sha') !== sha ||
+    fields(pull.get('head')).get('sha') !== head
+  ) {
+    throw new Error(`Merge of #${pr} does not match the selected release.`)
+  }
+  const actor = optional(pull.get('merged_by'), fields)
+  if (actor?.get('type') === 'User' && hasWriteAccess(repository, string(actor.get('login')))) {
+    return
+  }
+
+  // Reviews are chronological. A comment does not revoke an approval, but a dismissal
+  // or a later request for changes by that reviewer does.
+  const merged = timestamp(pull.get('merged_at'))
   const reviews = array(api(repository, `pulls/${pr}/reviews?per_page=100`, true))
   const approvals = new Set<string>()
   for (const review of reviews.map((item) => fields(item))) {
@@ -169,8 +190,7 @@ function checkApproval(repository: string, pr: number, head: string, merged: num
     }
   }
   for (const login of approvals) {
-    const access = fields(api(repository, `collaborators/${encodeURIComponent(login)}/permission`))
-    if (['admin', 'maintain', 'write'].includes(string(access.get('permission')))) {
+    if (hasWriteAccess(repository, login)) {
       return
     }
   }
@@ -217,7 +237,7 @@ function verifyPullRequest(repository: string, selection: Selection, env: NodeJS
   ) {
     throw new Error('Release PR number, revision or labels do not match the candidate.')
   }
-  checkApproval(repository, pullRequest, head, timestamp(pull.get('merged_at')))
+  checkApproval(repository, pullRequest, head, sha)
   return { head, pending, pullRequest }
 }
 

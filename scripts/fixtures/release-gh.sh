@@ -6,6 +6,7 @@ if [[ $1 == api ]]; then
   base="repos/$GITHUB_REPOSITORY"
   case "$2" in
     "$base/commits/$MERGE/pulls?per_page=100") cat "$STATE/pulls" ;;
+    "$base/pulls/47") cat "$STATE/pull" ;;
     "$base/pulls/47/reviews?per_page=100") cat "$STATE/reviews" ;;
     "$base/collaborators/maintainer/permission") cat "$STATE/permission" ;;
     "$base/actions/runs?head_sha=$MERGE&event=push&branch=main&per_page=100") cat "$STATE/runs" ;;

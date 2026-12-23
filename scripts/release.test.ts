@@ -174,6 +174,7 @@ chmod +x "$2"
     { mode: 0o755 },
   )
   fixture('pulls', [[], [pull()]])
+  fixture('pull', { ...pull(), merged: true, merged_by: { login: 'merge[bot]', type: 'Bot' } })
   fixture('reviews', [[approval], [{ ...approval, state: 'COMMENTED' }]])
   fixture('permission', { permission: 'write' })
   fixture('runs', [{ workflow_runs: [ci()] }])
@@ -249,7 +250,37 @@ it(
 )
 
 it(
-  'requires maintainer approval of the final PR head before merge',
+  'accepts a maintainer merge without a separate review and rechecks access before tagging',
+  () => {
+    fixture('reviews', [[]])
+    fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
+    const env = bundle()
+    fixture('permission', { permission: 'read' })
+    expect(release('publish', env).stderr).toContain('No valid maintainer approval')
+    expect(git('ls-remote', '--tags', 'origin', tag)).toBe('')
+  },
+  timeout,
+)
+
+it(
+  'binds the merge decision to the selected PR, merge commit and final head',
+  () => {
+    fixture('reviews', [[]])
+    for (const mismatch of [
+      { number: 48 },
+      { merged: false },
+      { merge_commit_sha: previous },
+      { head: { ...pull().head, sha: previous } },
+    ]) {
+      fixture('pull', { ...pull(), merged: true, merged_by: approval.user, ...mismatch })
+      expect(release('verify').stderr).toContain('does not match the selected release')
+    }
+  },
+  timeout,
+)
+
+it(
+  'requires a valid final-head review when a bot merges the release PR',
   () => {
     for (const reviews of [
       [],
@@ -261,6 +292,9 @@ it(
       fixture('reviews', [reviews])
       expect(release('verify').stderr).toContain('No valid maintainer approval')
     }
+    fixture('pull', { ...pull(), merged: true, merged_by: null })
+    fixture('reviews', [[]])
+    expect(release('verify').stderr).toContain('No valid maintainer approval')
     fixture('reviews', [[approval]])
     fixture('permission', { permission: 'read' })
     expect(release('verify').stderr).toContain('No valid maintainer approval')

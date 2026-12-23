@@ -10,7 +10,7 @@ Review the root version in [the manifest](../.release-please-manifest.json), [ve
 
 [Release Please](../release-please-config.json) reads conventional commits, including changes inside merges. A breaking change (`!` or a `BREAKING CHANGE:` footer) bumps the major version even before 1.0. A feature bumps the minor version. Fixes and performance improvements bump the patch version. The old planner proposed a patch for any change. Documentation or CI changes alone no longer trigger a release.
 
-**Approve the final PR revision before merging.** A reviewer with write access or higher must approve the current head. Review again after the bot updates it. The publisher rejects missing, stale or dismissed approvals even if branch rules allowed the merge.
+**Merging the release PR yourself counts as approval** if you have write access or higher. If a bot will merge it, approve the final revision on GitHub first. Review again after the bot updates the PR. The publisher checks the merge or review against the exact revision and verifies that the maintainer still has write access.
 
 ## Verify and publish
 
