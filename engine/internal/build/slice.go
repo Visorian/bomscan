@@ -2,6 +2,7 @@ package build
 
 import (
 	"path"
+	"slices"
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/recipe"
@@ -12,7 +13,7 @@ import (
 // sliceAnalysis captures static backward-slicing facts over the reachable
 // Dockerfile stage DAG so SBOM-mode builds can elide runtime-only work
 // (trailing chmod/chown RUNs, trailing COPY --chown) and safely enable
-// Go compiler stubs only when no subsequent RUN can execute the output.
+// compiler stubs only when no subsequent RUN can execute the output.
 type sliceAnalysis struct {
 	// stageHasDownstreamRun is true if any reachable consumer stage (via FROM,
 	// COPY --from, or RUN --mount=from) executes a non-skipped RUN after
@@ -21,6 +22,9 @@ type sliceAnalysis struct {
 	// cmdAllowGoStub[stageIdx][cmdIdx] is true when Go build stubbing is safe
 	// for that specific RUN command.
 	cmdAllowGoStub [][]bool
+	// cargoUses[stageIdx][cmdIdx] says what the recipe takes from the stage when
+	// that RUN may stub `cargo build`, and is nil when Cargo has to compile.
+	cargoUses [][]*shim.CargoUses
 	// skipCmd[stageIdx][cmdIdx] marks a command as safely skippable in SBOM mode.
 	skipCmd [][]bool
 	// trailingCopy[stageIdx][cmdIdx] marks a COPY with no subsequent non-skipped RUN.
@@ -32,6 +36,7 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 	a := &sliceAnalysis{
 		stageHasDownstreamRun: make([]bool, n),
 		cmdAllowGoStub:        make([][]bool, n),
+		cargoUses:             make([][]*shim.CargoUses, n),
 		skipCmd:               make([][]bool, n),
 		trailingCopy:          make([][]bool, n),
 	}
@@ -40,6 +45,7 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 		reachable[idx] = true
 		m := len(r.Stages[idx].Commands)
 		a.cmdAllowGoStub[idx] = make([]bool, m)
+		a.cargoUses[idx] = make([]*shim.CargoUses, m)
 		a.skipCmd[idx] = make([]bool, m)
 		a.trailingCopy[idx] = make([]bool, m)
 	}
@@ -124,11 +130,89 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 				// Only the final non-skipped RUN in this stage may emit stubs;
 				// any earlier RUN in the same stage may be executed by this one.
 				a.cmdAllowGoStub[idx][j] = true
+				if endsWithCargoBuild(cmds[j].(*instructions.RunCommand)) {
+					a.cargoUses[idx][j] = stageUses(r, plan, idx)
+				}
 				break
 			}
 		}
 	}
 	return a
+}
+
+// stageUses lists what the recipe copies from a stage, directly or through a
+// stage built FROM it. It returns nil if a source path is not literal.
+func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx int) *shim.CargoUses {
+	inherits := func(stage int) bool {
+		ok := true
+		for ok && stage != idx {
+			stage, ok = r.BaseStage(stage)
+		}
+		return ok
+	}
+	uses := &shim.CargoUses{Shipped: inherits(plan.Order[len(plan.Order)-1])}
+	for _, consumer := range plan.Order {
+		for _, command := range r.Stages[consumer].Commands {
+			c, ok := command.(*instructions.CopyCommand)
+			if !ok || c.From == "" {
+				continue
+			}
+			if from, ok := r.StageIndex(c.From); !ok || !inherits(from) {
+				continue
+			}
+			for _, source := range c.SourcePaths {
+				if strings.ContainsAny(source, "$*?[\\") {
+					return nil
+				}
+				uses.Copies = append(uses.Copies, path.Clean("/"+source))
+			}
+		}
+	}
+	slices.Sort(uses.Copies)
+	uses.Copies = slices.Compact(uses.Copies)
+	return uses
+}
+
+// endsWithCargoBuild reports whether a shell RUN only prepares the system and
+// then runs `cargo build` as its last command, so nothing in the RUN can use
+// the build output.
+func endsWithCargoBuild(c *instructions.RunCommand) bool {
+	script := strings.TrimSpace(strings.Join(c.CmdLine, " "))
+	if !c.PrependShell || len(c.Files) > 0 || strings.ContainsAny(script, "|><`\n") || strings.Contains(script, "$(") {
+		return false
+	}
+	built := false
+	for _, segment := range splitShellAndOrSemi(script) {
+		words := commandWords(segment)
+		if len(words) == 0 {
+			continue
+		}
+		if built {
+			return false
+		}
+		switch words[0] {
+		case "cargo":
+			if len(words) < 2 || words[1] != "build" {
+				return false
+			}
+			built = true
+		case "cd", "export", "rustup":
+		default:
+			if !isPackageOrMetadataCommand(words[0]) {
+				return false
+			}
+		}
+	}
+	return built
+}
+
+// commandWords splits a simple command and drops leading KEY=VAL assignments.
+func commandWords(segment string) []string {
+	words := strings.Fields(segment)
+	for len(words) > 0 && strings.Contains(words[0], "=") && !strings.HasPrefix(words[0], "-") {
+		words = words[1:]
+	}
+	return words
 }
 
 // isOwnershipOnlyRun reports whether a shell RUN command consists exclusively
@@ -201,26 +285,20 @@ func runIsPurePackageOrMetadata(c *instructions.RunCommand) bool {
 			return false
 		}
 		for _, seg := range parts {
-			fields := strings.Fields(seg)
-			if len(fields) == 0 {
-				continue
-			}
-			// Skip leading KEY=VAL env assignments.
-			idx := 0
-			for idx < len(fields) && strings.Contains(fields[idx], "=") && !strings.HasPrefix(fields[idx], "-") {
-				idx++
-			}
-			if idx >= len(fields) {
-				continue
-			}
-			switch path.Base(fields[idx]) {
-			case "apk", "apt", "apt-get", "dpkg", "ln", "chmod", "chown", "chgrp",
-				"mkdir", "rm", "cp", "mv", "touch", "true", "echo", "printf", "set",
-				"install", "adduser", "addgroup", "useradd", "groupadd", "update-ca-certificates":
-			default:
+			if words := commandWords(seg); len(words) > 0 && !isPackageOrMetadataCommand(words[0]) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+func isPackageOrMetadataCommand(name string) bool {
+	switch path.Base(name) {
+	case "apk", "apt", "apt-get", "dpkg", "ln", "chmod", "chown", "chgrp",
+		"mkdir", "rm", "cp", "mv", "touch", "true", "echo", "printf", "set",
+		"install", "adduser", "addgroup", "useradd", "groupadd", "update-ca-certificates":
+		return true
+	}
+	return false
 }

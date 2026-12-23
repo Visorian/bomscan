@@ -1,10 +1,12 @@
 package build
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/Visorian/bomscan/engine/internal/recipe"
+	"github.com/Visorian/bomscan/engine/internal/shim"
 )
 
 func TestSliceDisablesGoStubOnLaterSameStageOrInheritedRun(t *testing.T) {
@@ -189,5 +191,59 @@ RUN chown -R 1001:1001 /app
 	a3 := analyzeSlice(r3, plan3, false, false)
 	if !a3.skipCmd[0][0] {
 		t.Fatal("trailing pure chown with no downstream RUN should be skipped")
+	}
+}
+
+func TestSliceCargoUses(t *testing.T) {
+	const binary = "/src/target/release/app"
+	const final = "FROM scratch\nCOPY --from=builder " + binary + " /app\n"
+	copied := &shim.CargoUses{Copies: []string{binary}}
+	for _, tc := range []struct {
+		name, dockerfile string
+		strict, noShims  bool
+		want             *shim.CargoUses
+	}{
+		{name: "copied binary", dockerfile: "RUN cargo build --release\n" + final, want: copied},
+		{name: "setup in the same RUN", dockerfile: "RUN apk add musl-dev && cd /src && RUSTFLAGS=-g cargo build --release\n" + final, want: copied},
+		{name: "setup in an earlier RUN", dockerfile: "RUN ./configure\nRUN cargo build --release\n" + final, want: copied},
+		{name: "every copy counts", dockerfile: "RUN cargo build --release\nFROM builder AS mid\nFROM scratch\nCOPY --from=mid " + binary + " /src/assets/ /srv/\nCOPY --from=0 " + binary + " /app\n",
+			want: &shim.CargoUses{Copies: []string{"/src/assets", binary}}},
+		{name: "final stage", dockerfile: "RUN cargo build --release\n", want: &shim.CargoUses{Shipped: true}},
+		{name: "base of the final stage", dockerfile: "RUN cargo build --release\nFROM builder\nCMD [\"app\"]\n", want: &shim.CargoUses{Shipped: true}},
+
+		{name: "strict", dockerfile: "RUN cargo build --release\n" + final, strict: true},
+		{name: "no shims", dockerfile: "RUN cargo build --release\n" + final, noShims: true},
+		{name: "later command runs the binary", dockerfile: "RUN cargo build --release && target/release/app --version\n" + final},
+		{name: "later command copies output", dockerfile: "RUN cargo build --release; cp target/release/*.so /out\n" + final},
+		{name: "piped build", dockerfile: "RUN cargo build --release 2>&1 | tee log\n" + final},
+		{name: "background build", dockerfile: "RUN cargo build --release & wait\n" + final},
+		{name: "script before the build", dockerfile: "RUN ./generate.sh && cargo build --release\n" + final},
+		{name: "build inside a script", dockerfile: "RUN ./build.sh\n" + final},
+		{name: "here-document", dockerfile: "RUN <<EOF\ncargo build --release\nEOF\n" + final},
+		{name: "later RUN in the stage", dockerfile: "RUN cargo build --release\nRUN cp target/release/app /app\n" + final},
+		{name: "RUN in a consumer", dockerfile: "RUN cargo build --release\n" + final + "RUN /app --version\n"},
+		{name: "RUN that mounts the stage", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN --mount=from=builder,target=/b /b/src/target/release/app\n"},
+		{name: "wildcard copy", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder /src/target/release/a* /\n"},
+		{name: "variable copy", dockerfile: "RUN cargo build --release\nFROM scratch\nARG DIR=/src\nCOPY --from=builder $DIR/target/release/app /\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := recipe.Parse(strings.NewReader("FROM scratch AS builder\n" + tc.dockerfile))
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := r.PlanGraph("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got *shim.CargoUses
+			for _, uses := range analyzeSlice(r, plan, tc.strict, tc.noShims).cargoUses[0] {
+				if uses != nil {
+					got = uses
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Cargo stub uses = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

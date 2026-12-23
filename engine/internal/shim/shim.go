@@ -122,6 +122,9 @@ func execCargoShim(args []string) error {
 			}
 		}
 	}
+	if tryCargoStub(realCargo, args, env) {
+		return nil
+	}
 	return unix.Exec(realCargo, append([]string{realCargo}, args...), env)
 }
 

@@ -266,6 +266,55 @@ evidence from linked code, such as Syft's Go cryptography settings. If a
 Dockerfile copies an executable built outside the recipe, provide that file
 in the build context.
 
+For eligible Linux Rust builds, the engine can use `cargo build --unit-graph` to
+record crates without compiling them. It runs the project's own Cargo, which
+still resolves and downloads the crates, and writes a small ELF file with a
+`.dep-v0` section in place of the binary. `cargo-auditable` embeds crates in the
+same format. Build scripts, procedural macros and their dependencies are recorded
+as build dependencies. The unit graph is an unstable Cargo feature, so the engine
+sets `RUSTC_BOOTSTRAP=1` for that one Cargo call.
+
+A Rust build is eligible if it builds one binary and nothing else uses the build
+output:
+
+```dockerfile
+FROM rust:alpine AS builder
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked
+
+FROM scratch
+COPY --from=builder /src/target/release/app /app
+```
+
+Cargo compiles as usual in these cases:
+
+- The unit graph has an unknown version, or Cargo cannot print one.
+- The command builds a `cdylib`, more than one binary, or no binary. A library that
+  the binary links does not count.
+- The output file exists, for example from an earlier `RUN` that built the
+  dependencies.
+- The command has a flag that the engine does not recognize, such as
+  `--target-dir`, or targets another operating system or CPU.
+- `cargo build` is not the last command in the last `RUN` of its stage, or the
+  same `RUN` first runs anything other than package manager, file or environment
+  commands.
+- A later stage runs a command that could use the binary.
+- A later stage copies other files from the target directory, a file that does not
+  exist before the build, or a path with a wildcard or variable.
+- A build script of the project itself could have changed other files that a later
+  stage copies or the final image contains.
+- The `RUN` mounts the target directory, for example as a cache.
+
+`cargo install` always compiles. Without `--locked` it ignores `Cargo.lock`, so the
+unit graph can list other versions than it installs.
+
+The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
+because by default it includes crates that Cargo resolves but does not compile.
+The native cataloger lists build dependencies, and Syft leaves them out. As with
+Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
+binary.
+
 Unless the image sets them, the engine also passes `PIP_COMPILE=0` and
 `npm_config_audit=false` to `RUN`. An exported image then has no bytecode for
 packages that pip installed. `--no-shims` turns this off too.
