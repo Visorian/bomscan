@@ -387,6 +387,21 @@ func TestRestrictedBuilds(t *testing.T) {
 		}
 	})
 
+	t.Run("a cache mount that failed to set up fails again", func(t *testing.T) {
+		t.Parallel()
+		// No ID range includes this user. The second build must not use what the first left behind.
+		dockerfile := "FROM " + alpine + "\nRUN --mount=type=cache,target=/unmapped,uid=4294967294 true\n"
+		for idMap, worker := range map[kernel.IDMap][]string{kernel.MapHelpers: nil, kernel.MapDirect: w.ranged} {
+			for attempt := range 2 {
+				b := w.build(t, worker, dockerfile, "--id-map", string(idMap))
+				if b.err == nil || !strings.Contains(b.logs, "chown") {
+					t.Fatalf("%s attempt %d: %v\n%s", idMap, attempt+1, b.err, b.logs)
+				}
+				assertNoPublishedOutput(t, filepath.Dir(b.output), b.output)
+			}
+		}
+	})
+
 	t.Run("RUN network", func(t *testing.T) {
 		t.Parallel()
 		server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

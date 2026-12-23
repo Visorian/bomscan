@@ -1760,16 +1760,22 @@ func cacheMountOwner(m *instructions.Mount) (mode uint32, uid, gid int) {
 }
 
 func createCacheMount(directory string, m *instructions.Mount) error {
+	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(directory), 0755); err != nil {
 		return err
 	}
-	if err := os.Mkdir(directory, 0755); errors.Is(err, os.ErrExist) {
-		return nil
-	} else if err != nil {
+	// Later builds use the directory as it is, so it must not appear half set up.
+	tmp, err := os.MkdirTemp(filepath.Dir(directory), "pending-")
+	if err != nil {
 		return err
 	}
 	mode, uid, gid := cacheMountOwner(m)
-	return errors.Join(os.Chown(directory, uid, gid), unix.Chmod(directory, mode))
+	if err := errors.Join(os.Chown(tmp, uid, gid), unix.Chmod(tmp, mode)); err != nil {
+		return errors.Join(err, os.Remove(tmp))
+	}
+	return os.Rename(tmp, directory)
 }
 
 // bindSource returns the path of a bind mount's files. RUN never sees the build

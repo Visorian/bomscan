@@ -91,9 +91,9 @@ Match batch events by target index or ID, since targets can finish out of order.
 RUN receives the image's environment and user, private process/device mounts and
 declared cache mounts. Registry credentials remain outside the command's image
 environment. `RUN` uses the host network unless [`--run-network none`](#restricted-workers)
-turns it off. Stage inputs and bind
-mounts are read-only. Failed or cancelled instructions publish no successful
-snapshot or final artifact directory.
+turns it off. Bind mounts are read-only by default. What `RUN` writes to a writable
+one is discarded, so the build context and other stages stay unchanged. Failed or
+cancelled instructions publish no successful snapshot or final artifact directory.
 
 BuildKit is used for Dockerfile parsing and expansion, not its build engine or
 daemon. OCI/registry I/O uses go-containerregistry. Ignore matching uses Moby's
