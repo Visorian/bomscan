@@ -1,658 +1,328 @@
-/*
- * Minimal release planner, workflow-run verifier, and Markdown release-notes renderer for bomscan.
- * Operates on a single-branch `main` first-parent history with strict SemVer (`vX.Y.Z`) tags.
- */
+/* Resolve the publisher's immutable inputs. Release Please owns versioning and changelog generation. */
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
-import { array, fields, number, parse, string } from '../shared/json.ts'
+import { array, fields, number, parse, string, timestamp } from '../shared/json.ts'
 
-const SEMVER = /^(?<major>0|[1-9]\d*)\.(?<minor>0|[1-9]\d*)\.(?<patch>0|[1-9]\d*)$/u
-const RELEASE_TAG = /^v(?<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/u
-const CONVENTIONAL_SUBJECT =
-  /^(?<type>[a-z]+)(?:\((?<scope>[^)]+)\))?(?<breaking>!)?:\s*(?<description>.+)$/u
-const PR_SUFFIX = /\s*\(#(?<number>\d+)\)\s*$/u
-const BREAKING_FOOTER = /^BREAKING[ -]CHANGE:/mu
-const CHECKSUM_LINE = /^(?<sha256>[a-f0-9]{64})\s+\*?(?<name>.+)$/u
-const SHORT_SHA_LEN = 7
-const RECORD_SEPARATOR = '\u001E'
-const FIELD_SEPARATOR = '\u001F'
-const LEADING_NEWLINES = /^\n+/u
-const LABEL_COLLATOR = new Intl.Collator('en')
-const INITIAL_VERSION = '0.1.0'
-const REQUIRED_WORKFLOW = 'CI'
-const CONDITIONAL_WORKFLOWS: readonly string[] = ['Engine', 'Image artifacts']
+const RELEASE_TAG = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u
+const SHA = /^[a-f0-9]{40}$/u
+const CHECKSUM_LINE = /^(?<sha256>[a-f0-9]{64}) {2}(?<name>.+)$/u
+const SECTION = /^## /mu
+const NOTES_VERSION = /^\[(?<version>[\d.]+)\]\(/u
 
-interface SemVer {
-  readonly major: number
-  readonly minor: number
-  readonly patch: number
-}
+// Only these original annotated tag objects predate release PRs. Moving a tag or
+// adding one to an old, manifest-free commit cannot grant a new exemption.
+const LEGACY = new Map([
+  ['v0.5.0', '6bc1aae23e72e401f59567f45fd17bff84935d1a'],
+  ['v0.6.0', '8921424224ed1d53481e0da3b21b3f65badce17d'],
+  ['v0.6.1', 'd2fc1d9685e81b9d9cfa9d4f0700cb3bff7dee78'],
+  ['v0.7.0', 'fa6d6e8215ac50e2023c33a81443a624dd59ae2e'],
+])
 
-interface ReleaseCommit {
+interface Selection {
   readonly sha: string
-  readonly shortSha: string
-  readonly subject: string
-  readonly type: string | null
-  readonly scope: string | null
-  readonly description: string
-  readonly breaking: boolean
-  readonly prNumber: number | null
-}
-
-type BumpKind = 'initial' | 'major' | 'minor' | 'patch' | 'explicit' | 'resume'
-
-interface ReleasePlan {
-  readonly version: string
   readonly tag: string
-  readonly sha: string
-  readonly shortSha: string
+  readonly tagObject: string | null
   readonly previousTag: string | null
-  readonly previousSha: string | null
-  readonly alreadyTagged: boolean
   readonly isLatest: boolean
-  readonly bump: BumpKind
-  readonly commitCount: number
-  readonly commits: readonly ReleaseCommit[]
 }
 
-interface PlanOptions {
-  readonly cwd?: string
-  readonly mainRef?: string
-  readonly targetSha?: string
-  readonly requestedVersion?: string
-}
-
-interface ChecksumEntry {
-  readonly file: string
-  readonly sha256: string
-}
-
-interface NotesOptions {
-  readonly repository: string
-  readonly checksums?: readonly ChecksumEntry[]
-}
-
-interface WorkflowRunSummary {
-  readonly id: number
-  readonly name: string
-  readonly status: string
-  readonly conclusion: string | null
-  readonly runAttempt: number
-  readonly htmlUrl: string | null
-}
-
-interface WorkflowVerificationResult {
-  readonly ok: boolean
-  readonly verified: readonly {
-    readonly name: string
-    readonly runId: number
-    readonly runAttempt: number
-    readonly htmlUrl: string | null
-  }[]
-  readonly errors: readonly string[]
-}
-
-function parseSemVer(raw: string): SemVer | null {
-  const match = SEMVER.exec(raw)
-  if (match?.groups === undefined) {
-    return null
-  }
-  return {
-    major: Number(match.groups['major']),
-    minor: Number(match.groups['minor']),
-    patch: Number(match.groups['patch']),
-  }
-}
-
-function compareSemVer(left: string, right: string): number {
-  const a = parseSemVer(left)
-  const b = parseSemVer(right)
-  if (a === null || b === null) {
-    throw new Error(`Invalid SemVer comparison: "${left}" vs "${right}".`)
-  }
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch
-}
-
-function git(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
-}
-
-function parseCommitRecord(sha: string, subject: string, body: string): ReleaseCommit {
-  const trimmedSubject = subject.trim()
-  const prMatch = PR_SUFFIX.exec(trimmedSubject)
-  const prNumber =
-    prMatch?.groups?.['number'] === undefined ? null : Number(prMatch.groups['number'])
-  const subjectWithoutPr = trimmedSubject.replace(PR_SUFFIX, '').trim()
-  const conv = CONVENTIONAL_SUBJECT.exec(subjectWithoutPr)
-  const type = conv?.groups?.['type'] ?? null
-  const scope = conv?.groups?.['scope'] ?? null
-  const description = conv?.groups?.['description']?.trim() ?? subjectWithoutPr
-  const breaking = conv?.groups?.['breaking'] === '!' || BREAKING_FOOTER.test(body)
-  return {
-    breaking,
-    description,
-    prNumber,
-    scope,
-    sha,
-    shortSha: sha.slice(0, SHORT_SHA_LEN),
-    subject: trimmedSubject,
-    type,
-  }
-}
-
-function readFirstParentCommits(cwd: string, range: string): ReleaseCommit[] {
-  const format = `%H${FIELD_SEPARATOR}%s${FIELD_SEPARATOR}%b${RECORD_SEPARATOR}`
-  const raw = git(cwd, ['log', '--first-parent', `--format=${format}`, range])
-  const records = raw
-    .split(RECORD_SEPARATOR)
-    .map((entry) => entry.replace(LEADING_NEWLINES, ''))
-    .filter((entry) => entry.trim() !== '')
-  return records.map((record) => {
-    const [sha = '', subject = '', body = ''] = record.split(FIELD_SEPARATOR)
-    return parseCommitRecord(sha.trim(), subject, body)
-  })
-}
-
-interface TagEntry {
-  readonly tag: string
+interface ReleasePlan extends Selection {
   readonly version: string
-  readonly commitSha: string
+  readonly pullRequest: number | null
+  readonly head: string | null
+  readonly pending: boolean
 }
 
-function listReleaseTags(cwd: string): TagEntry[] {
-  const raw = git(cwd, [
+function git(...args: readonly string[]): string {
+  return execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim()
+}
+
+function api(repository: string, path: string, paginate = false): unknown {
+  const args = ['api', `repos/${repository}/${path}`]
+  if (paginate) {
+    args.push('--paginate', '--slurp')
+  }
+  const json = parse(execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }))
+  return paginate
+    ? array(json).flatMap((page) =>
+        Array.isArray(page) ? array(page) : array(fields(page).get('workflow_runs')),
+      )
+    : json
+}
+
+function compareTags(left: string, right: string): number {
+  const a = left.slice(1).split('.')
+  const b = right.slice(1).split('.')
+  for (const [index, part] of a.entries()) {
+    const other = b[index] ?? ''
+    if (part !== other) {
+      return part.length - other.length || part.localeCompare(other)
+    }
+  }
+  return 0
+}
+
+function selectRelease(env: NodeJS.ProcessEnv): Selection {
+  const retry = env['INPUT_RETRY_TAG'] ?? ''
+  const tag = retry || `v${env['CANDIDATE_VERSION'] ?? ''}`
+  if (!RELEASE_TAG.test(tag)) {
+    throw new Error('Expected one pending release or an existing vX.Y.Z retry tag.')
+  }
+  const history = git('rev-list', '--first-parent', 'refs/remotes/origin/main').split('\n')
+  const positions = new Map(history.map((sha, index) => [sha, index]))
+  const tags = git(
     'for-each-ref',
+    '--format=%(refname:strip=2) %(objectname) %(objecttype) %(*objectname)',
     'refs/tags',
-    '--format=%(refname:short)%09%(objecttype)%09%(objectname)%09%(*objectname)',
-  ])
-  const entries: TagEntry[] = []
-  for (const line of raw.split('\n')) {
-    if (line.trim() === '') {
-      continue
-    }
-    const [tag = '', objectType = '', objectName = '', peeled = ''] = line.split('\t')
-    const match = RELEASE_TAG.exec(tag)
-    if (match?.groups?.['version'] === undefined) {
-      continue
-    }
-    const commitSha = objectType === 'tag' ? peeled : objectName
-    if (commitSha !== '') {
-      entries.push({ commitSha, tag, version: match.groups['version'] })
-    }
-  }
-  return entries
-}
-
-function computeNextVersion(
-  previousVersion: string | null,
-  commits: readonly ReleaseCommit[],
-): { readonly version: string; readonly bump: 'initial' | 'major' | 'minor' | 'patch' } {
-  if (previousVersion === null) {
-    return { bump: 'initial', version: INITIAL_VERSION }
-  }
-  const prev = parseSemVer(previousVersion)
-  if (prev === null) {
-    throw new Error(`Invalid previous release version: ${previousVersion}`)
-  }
-  if (commits.some((commit) => commit.breaking)) {
-    return { bump: 'major', version: `${prev.major + 1}.0.0` }
-  }
-  if (commits.some((commit) => commit.type === 'feat')) {
-    return { bump: 'minor', version: `${prev.major}.${prev.minor + 1}.0` }
-  }
-  return { bump: 'patch', version: `${prev.major}.${prev.minor}.${prev.patch + 1}` }
-}
-
-/** Plans a release along `main`'s first-parent history, validating tags, order, and SemVer rules. */
-function planRelease(options: PlanOptions = {}): ReleasePlan {
-  const cwd = options.cwd ?? process.cwd()
-  const mainRef = options.mainRef ?? 'refs/heads/main'
-  const requested = options.requestedVersion?.trim() ?? ''
-
-  if (requested !== '' && parseSemVer(requested) === null) {
-    throw new Error(
-      `Invalid requested version "${requested}": expected strict SemVer X.Y.Z without a leading "v".`,
-    )
-  }
-
-  let mainSha: string
-  try {
-    mainSha = git(cwd, ['rev-parse', '--verify', `${mainRef}^{commit}`]).trim()
-  } catch {
-    throw new Error(`Main branch ref "${mainRef}" could not be resolved to a commit.`)
-  }
-
-  const targetRef = options.targetSha?.trim() ?? ''
-  let targetSha: string
-  if (targetRef === '') {
-    targetSha = mainSha
-  } else {
-    try {
-      targetSha = git(cwd, ['rev-parse', '--verify', `${targetRef}^{commit}`]).trim()
-    } catch {
-      throw new Error(`Target commit "${targetRef}" could not be resolved.`)
-    }
-  }
-
-  const firstParentList = git(cwd, ['rev-list', '--first-parent', mainRef])
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '')
-  const mainIndex = new Map<string, number>()
-  for (const [index, sha] of firstParentList.entries()) {
-    mainIndex.set(sha, index)
-  }
-  const targetIdx = mainIndex.get(targetSha)
-  if (targetIdx === undefined) {
-    throw new Error(
-      `Target commit ${targetSha.slice(0, SHORT_SHA_LEN)} is not on ${mainRef}'s first-parent history.`,
-    )
-  }
-
-  const allTags = listReleaseTags(cwd)
-  const tagByName = new Map<string, TagEntry>(allTags.map((entry) => [entry.tag, entry]))
-  const mainTags = allTags
-    .flatMap((entry) => {
-      const index = mainIndex.get(entry.commitSha)
-      return index === undefined ? [] : [{ ...entry, index }]
-    })
-    .toSorted(
-      (left, right) => left.index - right.index || compareSemVer(right.version, left.version),
-    )
-
-  const highestMainTag =
-    mainTags.length === 0
-      ? null
-      : mainTags.reduce((best, current) =>
-          compareSemVer(current.version, best.version) > 0 ? current : best,
-        )
-
-  const tagsOnTarget = mainTags.filter((entry) => entry.commitSha === targetSha)
-
-  // Case 1: target commit already carries a vX.Y.Z tag (idempotent resume).
-  if (tagsOnTarget.length > 0) {
-    let chosen: (typeof mainTags)[number] | undefined
-    if (requested !== '') {
-      const requestedTagName = `v${requested}`
-      const existingAnywhere = tagByName.get(requestedTagName)
-      if (existingAnywhere !== undefined && existingAnywhere.commitSha !== targetSha) {
-        throw new Error(
-          `Tag ${requestedTagName} already points to ${existingAnywhere.commitSha.slice(0, SHORT_SHA_LEN)}, not ${targetSha.slice(0, SHORT_SHA_LEN)}.`,
-        )
-      }
-      chosen = tagsOnTarget.find((entry) => entry.version === requested)
-      if (chosen === undefined) {
-        throw new Error(
-          `Target commit ${targetSha.slice(0, SHORT_SHA_LEN)} is already tagged as ${tagsOnTarget.map((entry) => entry.tag).join(', ')}, not ${requestedTagName}.`,
-        )
-      }
-    } else if (tagsOnTarget.length === 1) {
-      ;[chosen] = tagsOnTarget
-    } else {
-      throw new Error(
-        `Target commit ${targetSha.slice(0, SHORT_SHA_LEN)} has multiple release tags (${tagsOnTarget.map((entry) => entry.tag).join(', ')}); pass an explicit --version to resume one.`,
-      )
-    }
-    if (chosen === undefined) {
-      throw new Error('Could not select existing release tag.')
-    }
-    const previous = mainTags.find((entry) => entry.index > targetIdx) ?? null
-    const range = previous === null ? targetSha : `${previous.commitSha}..${targetSha}`
-    const commits = readFirstParentCommits(cwd, range)
-    const isLatest =
-      highestMainTag === null || compareSemVer(chosen.version, highestMainTag.version) >= 0
-    return {
-      alreadyTagged: true,
-      bump: 'resume',
-      commitCount: commits.length,
-      commits,
-      isLatest,
-      previousSha: previous?.commitSha ?? null,
-      previousTag: previous?.tag ?? null,
-      sha: targetSha,
-      shortSha: targetSha.slice(0, SHORT_SHA_LEN),
-      tag: chosen.tag,
-      version: chosen.version,
-    }
-  }
-
-  // Case 2: untagged target commit — must strictly advance the last released commit on main.
-  const latestTaggedOnMain = mainTags[0] ?? null
-  if (latestTaggedOnMain !== null && targetIdx >= latestTaggedOnMain.index) {
-    throw new Error(
-      `Target commit ${targetSha.slice(0, SHORT_SHA_LEN)} does not advance the last released commit (${latestTaggedOnMain.tag} at ${latestTaggedOnMain.commitSha.slice(0, SHORT_SHA_LEN)}).`,
-    )
-  }
-
-  const range =
-    latestTaggedOnMain === null ? targetSha : `${latestTaggedOnMain.commitSha}..${targetSha}`
-  const commits = readFirstParentCommits(cwd, range)
-  if (commits.length === 0) {
-    throw new Error(`No new commits between ${latestTaggedOnMain?.tag ?? 'root'} and ${targetSha}.`)
-  }
-
-  let version: string
-  let bump: BumpKind
-  if (requested === '') {
-    const computed = computeNextVersion(highestMainTag?.version ?? null, commits)
-    version = computed.version
-    bump = computed.bump
-  } else {
-    if (highestMainTag !== null && compareSemVer(requested, highestMainTag.version) <= 0) {
-      throw new Error(
-        `Requested version ${requested} must be strictly greater than existing release ${highestMainTag.version}.`,
-      )
-    }
-    version = requested
-    bump = 'explicit'
-  }
-
-  const tag = `v${version}`
-  const conflict = tagByName.get(tag)
-  if (conflict !== undefined && conflict.commitSha !== targetSha) {
-    throw new Error(
-      `Tag ${tag} already exists and points to ${conflict.commitSha.slice(0, SHORT_SHA_LEN)}, not ${targetSha.slice(0, SHORT_SHA_LEN)}.`,
-    )
-  }
-
-  return {
-    alreadyTagged: false,
-    bump,
-    commitCount: commits.length,
-    commits,
-    isLatest: true,
-    previousSha: latestTaggedOnMain?.commitSha ?? null,
-    previousTag: latestTaggedOnMain?.tag ?? null,
-    sha: targetSha,
-    shortSha: targetSha.slice(0, SHORT_SHA_LEN),
-    tag,
-    version,
-  }
-}
-
-function parseChecksums(text: string): ChecksumEntry[] {
-  const entries: ChecksumEntry[] = []
-  for (const line of text.split('\n')) {
-    const trimmed = line.trim()
-    if (trimmed === '') {
-      continue
-    }
-    const match = CHECKSUM_LINE.exec(trimmed)
-    if (match?.groups?.['sha256'] === undefined || match.groups['name'] === undefined) {
-      throw new Error(`Invalid SHA256SUMS line: "${trimmed}"`)
-    }
-    entries.push({ file: match.groups['name'].trim(), sha256: match.groups['sha256'] })
-  }
-  return entries
-}
-
-function formatCommitBullet(commit: ReleaseCommit, repository: string): string {
-  const prefix = commit.scope === null ? '' : `**${commit.scope}**: `
-  const prLink =
-    commit.prNumber === null
-      ? ''
-      : ` ([#${commit.prNumber}](https://github.com/${repository}/pull/${commit.prNumber}))`
-  return `- ${prefix}${commit.description}${prLink} (\`${commit.shortSha}\`)`
-}
-
-/** Renders structured Markdown release notes with categorized commits, asset checksums, and compare URL. */
-function renderReleaseNotes(plan: ReleasePlan, options: NotesOptions): string {
-  const lines: string[] = [`## ${plan.tag}`, '']
-  const breaking = plan.commits.filter((commit) => commit.breaking)
-  const breakingShas = new Set(breaking.map((commit) => commit.sha))
-  const nonBreaking = plan.commits.filter((commit) => !breakingShas.has(commit.sha))
-  const features = nonBreaking.filter((commit) => commit.type === 'feat')
-  const fixes = nonBreaking.filter((commit) => commit.type === 'fix')
-  const perf = nonBreaking.filter((commit) => commit.type === 'perf')
-  const reverts = nonBreaking.filter((commit) => commit.type === 'revert')
-  const listedTypes = new Set(['feat', 'fix', 'perf', 'revert'])
-  const others = nonBreaking.filter(
-    (commit) => commit.type === null || !listedTypes.has(commit.type),
   )
-
-  const sections: readonly (readonly [string, readonly ReleaseCommit[]])[] = [
-    ['Breaking Changes', breaking],
-    ['Features', features],
-    ['Fixes', fixes],
-    ['Performance', perf],
-    ['Reverts', reverts],
-  ]
-
-  let hasCategorized = false
-  for (const [heading, items] of sections) {
-    if (items.length === 0) {
+    .split('\n')
+    .map((line) => {
+      const [name = '', object = '', type, peeled] = line.split(' ')
+      const sha = type === 'tag' ? (peeled ?? '') : object
+      return { name, object, type, sha, index: positions.get(sha) }
+    })
+    .filter((entry) => RELEASE_TAG.test(entry.name))
+  const existing = tags.find((entry) => entry.name === tag)
+  if (retry && existing?.type !== 'tag') {
+    throw new Error(`Retry requires the existing annotated tag ${tag}.`)
+  }
+  if (!retry && existing !== undefined) {
+    throw new Error(`${tag} already exists. Select it with retry_tag.`)
+  }
+  if (LEGACY.has(tag) && existing?.object !== LEGACY.get(tag)) {
+    throw new Error(`The original release tag ${tag} is missing or moved.`)
+  }
+  const sha = existing?.sha ?? env['CANDIDATE_SHA'] ?? ''
+  const index = positions.get(sha)
+  const dispatch = positions.get(env['GITHUB_SHA'] ?? '')
+  if (index === undefined || dispatch === undefined || index < dispatch) {
+    throw new Error('Expected a merge commit on main’s first-parent history at dispatch.')
+  }
+  let previousTag: string | null = null
+  let previousIndex = history.length
+  let isLatest = true
+  for (const entry of tags) {
+    if (entry.index === undefined || entry.name === tag) {
       continue
     }
-    hasCategorized = true
-    lines.push(`### ${heading}`, '')
-    for (const commit of items) {
-      lines.push(formatCommitBullet(commit, options.repository))
+    if (entry.index === index || (!retry && entry.index < index)) {
+      throw new Error(`Target does not advance the last released commit (${entry.name}).`)
     }
-    lines.push('')
-  }
-
-  if (others.length > 0) {
-    const counts = new Map<string, number>()
-    for (const commit of others) {
-      const label = commit.type ?? 'other'
-      counts.set(label, (counts.get(label) ?? 0) + 1)
+    if (compareTags(entry.name, tag) >= 0) {
+      if (!retry || entry.index > index) {
+        throw new Error(`Version must be strictly greater than ${entry.name}.`)
+      }
+      isLatest = false
     }
-    const summary = [...counts.entries()]
-      .toSorted(([left], [right]) => LABEL_COLLATOR.compare(left, right))
-      .map(([label, count]) => `${count} ${label}`)
-      .join(', ')
-    lines.push(`Other changes: ${summary}.`, '')
-  } else if (!hasCategorized) {
-    lines.push('No user-facing changes recorded.', '')
-  }
-
-  const checksums = options.checksums ?? []
-  if (checksums.length > 0) {
-    lines.push('### Assets', '', '| Asset | SHA-256 |', '| --- | --- |')
-    for (const entry of checksums) {
-      lines.push(`| \`${entry.file}\` | \`${entry.sha256}\` |`)
+    if (entry.index > index && entry.index < previousIndex) {
+      previousIndex = entry.index
+      previousTag = entry.name
     }
-    lines.push('')
   }
+  return { isLatest, previousTag, sha, tag, tagObject: existing?.object ?? null }
+}
 
-  if (plan.previousTag !== null) {
-    lines.push(
-      `**Full Changelog**: https://github.com/${options.repository}/compare/${plan.previousTag}...${plan.tag}`,
-      '',
+function changelog(sha: string, version: string): string {
+  const manifest = fields(parse(git('show', `${sha}:.release-please-manifest.json`)))
+  const text = git('show', `${sha}:version.txt`)
+  const entry = git('show', `${sha}:CHANGELOG.md`).split(SECTION)[1] ?? ''
+  const header = NOTES_VERSION.exec(entry)?.groups?.['version']
+  const notes = entry.slice(entry.indexOf('\n') + 1).trim()
+  if (
+    manifest.size !== 1 ||
+    manifest.get('.') !== version ||
+    text !== version ||
+    header !== version ||
+    !entry.includes('\n') ||
+    notes === ''
+  ) {
+    throw new Error(
+      'Release version, root manifest, version.txt and latest changelog entry must agree.',
     )
   }
-
-  return lines.join('\n')
+  return notes
 }
 
-/**
- * Evaluates GitHub Actions `push` runs on `main` for a target commit SHA.
- * Requires a completed `success` run for `CI` (latest attempt), and requires `success` for
- * `Engine` and `Image artifacts` whenever a run for them exists at that SHA.
- */
-function evaluateWorkflowRuns(runs: readonly WorkflowRunSummary[]): WorkflowVerificationResult {
-  const latestByName = new Map<string, WorkflowRunSummary>()
-  for (const run of runs) {
-    const existing = latestByName.get(run.name)
+// Reviews are chronological. A comment does not revoke an approval, but a dismissal
+// or a later request for changes by that reviewer does.
+function checkApproval(repository: string, pr: number, head: string, merged: number): void {
+  const reviews = array(api(repository, `pulls/${pr}/reviews?per_page=100`, true))
+  const approvals = new Set<string>()
+  for (const review of reviews.map((item) => fields(item))) {
+    const state = review.get('state')
+    const user = review.get('user')
+    if (user === null || user === undefined || state === 'COMMENTED' || state === 'PENDING') {
+      continue
+    }
+    const reviewer = fields(user)
+    const login = string(reviewer.get('login'))
+    approvals.delete(login)
     if (
-      existing === undefined ||
-      run.id > existing.id ||
-      (run.id === existing.id && run.runAttempt > existing.runAttempt)
+      reviewer.get('type') === 'User' &&
+      state === 'APPROVED' &&
+      review.get('commit_id') === head &&
+      timestamp(review.get('submitted_at')) <= merged
     ) {
-      latestByName.set(run.name, run)
+      approvals.add(login)
     }
   }
+  for (const login of approvals) {
+    const access = fields(api(repository, `collaborators/${encodeURIComponent(login)}/permission`))
+    if (['admin', 'maintain', 'write'].includes(string(access.get('permission')))) {
+      return
+    }
+  }
+  throw new Error(`No valid maintainer approval for the final revision of #${pr}.`)
+}
 
-  const errors: string[] = []
-  const verified: {
-    readonly name: string
-    readonly runId: number
-    readonly runAttempt: number
-    readonly htmlUrl: string | null
-  }[] = []
-
-  const checkWorkflow = (name: string, required: boolean): void => {
-    const run = latestByName.get(name)
-    if (run === undefined) {
-      if (required) {
-        errors.push(`Required workflow "${name}" has no push run on main for this commit.`)
-      }
-      return
-    }
-    if (run.status !== 'completed') {
-      errors.push(
-        `Workflow "${name}" run #${run.id} (attempt ${run.runAttempt}) is not completed (status: ${run.status}).`,
+function verifyPullRequest(repository: string, selection: Selection, env: NodeJS.ProcessEnv) {
+  const { tag, sha, tagObject } = selection
+  if (LEGACY.has(tag)) {
+    return { head: null, pending: false, pullRequest: null }
+  }
+  // Also bind retries to the PR that introduced this commit, independently of
+  // any newer release that happens to carry the pending label.
+  const pulls = array(api(repository, `commits/${sha}/pulls?per_page=100`, true))
+  const matches = pulls
+    .map((item) => fields(item))
+    .filter((pull) => {
+      const head = fields(pull.get('head'))
+      const base = fields(pull.get('base'))
+      return (
+        typeof pull.get('merged_at') === 'string' &&
+        pull.get('merge_commit_sha') === sha &&
+        base.get('ref') === 'main' &&
+        fields(base.get('repo')).get('full_name') === repository &&
+        head.get('ref') === env['RELEASE_BRANCH'] &&
+        head.get('repo') !== null &&
+        fields(head.get('repo')).get('full_name') === repository &&
+        fields(pull.get('user')).get('login') === env['RELEASE_AUTHOR'] &&
+        pull.get('title') === `chore(release): release ${tag}`
       )
-      return
-    }
-    if (run.conclusion !== 'success') {
-      errors.push(
-        `Workflow "${name}" run #${run.id} (attempt ${run.runAttempt}) did not succeed (conclusion: ${run.conclusion ?? 'none'}).`,
-      )
-      return
-    }
-    verified.push({
-      htmlUrl: run.htmlUrl,
-      name,
-      runAttempt: run.runAttempt,
-      runId: run.id,
     })
+  const [pull] = matches
+  if (matches.length !== 1 || pull === undefined) {
+    throw new Error('Expected exactly one matching merged Release Please PR.')
   }
-
-  checkWorkflow(REQUIRED_WORKFLOW, true)
-  for (const name of CONDITIONAL_WORKFLOWS) {
-    checkWorkflow(name, false)
-  }
-
-  return { errors, ok: errors.length === 0, verified }
-}
-
-function parseWorkflowRunsJson(raw: unknown): WorkflowRunSummary[] {
-  const entries = Array.isArray(raw) ? raw : array(fields(raw).get('workflow_runs'))
-  return entries.map((entry): WorkflowRunSummary => {
-    const data = fields(entry)
-    const conclusion = data.get('conclusion')
-    const htmlUrl = data.get('html_url')
-    const attempt = data.get('run_attempt')
-    return {
-      conclusion: typeof conclusion === 'string' ? conclusion : null,
-      htmlUrl: typeof htmlUrl === 'string' ? htmlUrl : null,
-      id: number(data.get('id')),
-      name: string(data.get('name')),
-      runAttempt: typeof attempt === 'number' ? attempt : 1,
-      status: string(data.get('status')),
-    }
-  })
-}
-
-function parsePlanJson(raw: unknown): ReleasePlan {
-  const data = fields(raw)
-  const previousTag = data.get('previousTag')
-  const previousSha = data.get('previousSha')
-  const bumpValue = string(data.get('bump'))
-  let bump: BumpKind = 'patch'
+  const pullRequest = number(pull.get('number'))
+  const head = string(fields(pull.get('head')).get('sha'))
+  const labels = new Set(array(pull.get('labels')).map((label) => fields(label).get('name')))
+  const pending = labels.has('autorelease: pending')
   if (
-    bumpValue === 'initial' ||
-    bumpValue === 'major' ||
-    bumpValue === 'minor' ||
-    bumpValue === 'patch' ||
-    bumpValue === 'explicit' ||
-    bumpValue === 'resume'
+    !SHA.test(head) ||
+    (tagObject === null && (!pending || String(pullRequest) !== env['CANDIDATE_PR'])) ||
+    (!pending && !labels.has('autorelease: tagged'))
   ) {
-    bump = bumpValue
+    throw new Error('Release PR number, revision or labels do not match the candidate.')
   }
-  const commits = array(data.get('commits')).map((entry): ReleaseCommit => {
-    const item = fields(entry)
-    const type = item.get('type')
-    const scope = item.get('scope')
-    const prNumber = item.get('prNumber')
-    return {
-      breaking: item.get('breaking') === true,
-      description: string(item.get('description')),
-      prNumber: typeof prNumber === 'number' ? prNumber : null,
-      scope: typeof scope === 'string' ? scope : null,
-      sha: string(item.get('sha')),
-      shortSha: string(item.get('shortSha')),
-      subject: string(item.get('subject')),
-      type: typeof type === 'string' ? type : null,
+  checkApproval(repository, pullRequest, head, timestamp(pull.get('merged_at')))
+  return { head, pending, pullRequest }
+}
+
+const WORKFLOWS = new Map([
+  ['CI', '.github/workflows/ci.yml'],
+  ['Engine', '.github/workflows/engine.yml'],
+  ['Image artifacts', '.github/workflows/image-artifacts.yml'],
+])
+
+function verifyRuns(repository: string, sha: string): void {
+  const runs = array(
+    api(repository, `actions/runs?head_sha=${sha}&event=push&branch=main&per_page=100`, true),
+  )
+  const latest = new Map<string, ReadonlyMap<string, unknown>>()
+  for (const run of runs.map((item) => fields(item))) {
+    const name = string(run.get('name'))
+    if (
+      run.get('head_sha') !== sha ||
+      run.get('head_branch') !== 'main' ||
+      run.get('event') !== 'push' ||
+      !WORKFLOWS.has(name) ||
+      WORKFLOWS.get(name) !== run.get('path')
+    ) {
+      continue
     }
-  })
-  return {
-    alreadyTagged: data.get('alreadyTagged') === true,
-    bump,
-    commitCount: number(data.get('commitCount')),
-    commits,
-    isLatest: data.get('isLatest') === true,
-    previousSha: typeof previousSha === 'string' ? previousSha : null,
-    previousTag: typeof previousTag === 'string' ? previousTag : null,
-    sha: string(data.get('sha')),
-    shortSha: string(data.get('shortSha')),
-    tag: string(data.get('tag')),
-    version: string(data.get('version')),
+    const last = latest.get(name)
+    if (
+      last === undefined ||
+      number(run.get('id')) > number(last.get('id')) ||
+      (run.get('id') === last.get('id') &&
+        number(run.get('run_attempt')) > number(last.get('run_attempt')))
+    ) {
+      latest.set(name, run)
+    }
+  }
+  if (!latest.has('CI')) {
+    throw new Error(`Missing CI push run on main for ${sha}.`)
+  }
+  for (const [name, run] of latest) {
+    if (run.get('status') !== 'completed' || run.get('conclusion') !== 'success') {
+      throw new Error(`${name} run ${number(run.get('id'))} must complete successfully at ${sha}.`)
+    }
   }
 }
 
-function readFlag(args: readonly string[], flag: string): string | undefined {
-  const index = args.indexOf(flag)
-  if (index === -1) {
-    return undefined
+function planRelease(repository: string, env: NodeJS.ProcessEnv): ReleasePlan {
+  const selection = selectRelease(env)
+  const version = selection.tag.slice(1)
+  if (!LEGACY.has(selection.tag)) {
+    changelog(selection.sha, version)
   }
-  const value = args[index + 1]
-  if (value === undefined) {
-    throw new Error(`${flag} requires a value.`)
-  }
-  return value
+  const pull = verifyPullRequest(repository, selection, env)
+  verifyRuns(repository, selection.sha)
+  return { ...selection, ...pull, version }
 }
 
-function runCli(args: readonly string[]): number {
-  const [command] = args
-  if (command === 'plan') {
-    const mainRef = readFlag(args, '--main-ref')
-    const targetSha = readFlag(args, '--sha')
-    const requestedVersion = readFlag(args, '--version')
-    const cwd = readFlag(args, '--cwd')
-    const plan = planRelease({
-      ...(cwd === undefined ? {} : { cwd }),
-      ...(mainRef === undefined ? {} : { mainRef }),
-      ...(requestedVersion === undefined ? {} : { requestedVersion }),
-      ...(targetSha === undefined ? {} : { targetSha }),
-    })
-    process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`)
-    return 0
+function releaseNotes(
+  repository: string,
+  plan: ReadonlyMap<string, unknown>,
+  checksums: string,
+): string {
+  const tag = string(plan.get('tag'))
+  const sha = string(plan.get('sha'))
+  if (!SHA.test(sha) || !RELEASE_TAG.test(tag)) {
+    throw new Error('Invalid release plan.')
   }
-  if (command === 'notes') {
-    const planPath = readFlag(args, '--plan')
-    const repository = readFlag(args, '--repo') ?? 'Visorian/bomscan'
-    const checksumsPath = readFlag(args, '--checksums')
-    if (planPath === undefined) {
-      throw new Error('notes requires --plan <path>.')
+  const lines = [`## ${tag}`, '']
+  if (!LEGACY.has(tag)) {
+    lines.push(changelog(sha, tag.slice(1)), '')
+  }
+  lines.push('### Assets', '', '| Asset | SHA-256 |', '| --- | --- |')
+  for (const line of checksums.trim().split('\n')) {
+    const entry = CHECKSUM_LINE.exec(line)?.groups
+    if (entry === undefined) {
+      throw new Error('Invalid SHA256SUMS entry.')
     }
-    const plan = parsePlanJson(parse(readFileSync(planPath, 'utf8')))
-    const checksums =
-      checksumsPath === undefined ? [] : parseChecksums(readFileSync(checksumsPath, 'utf8'))
-    process.stdout.write(renderReleaseNotes(plan, { checksums, repository }))
-    return 0
+    lines.push(`| \`${entry['name']}\` | \`${entry['sha256']}\` |`)
   }
-  if (command === 'verify-runs') {
-    const runsPath = readFlag(args, '--runs')
-    const rawText =
-      runsPath === undefined ? readFileSync(0, 'utf8') : readFileSync(runsPath, 'utf8')
-    const result = evaluateWorkflowRuns(parseWorkflowRunsJson(parse(rawText)))
-    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`)
-    return result.ok ? 0 : 1
+  const previous = plan.get('previousTag')
+  if (typeof previous === 'string') {
+    lines.push(
+      '',
+      `**Full Changelog**: https://github.com/${repository}/compare/${previous}...${tag}`,
+    )
   }
-  process.stderr.write('Usage: bun scripts/release.ts <plan|notes|verify-runs> [options]\n')
-  return 2
+  return lines.join('\n')
 }
 
 if (import.meta.main) {
   try {
-    process.exitCode = runCli(process.argv.slice(2))
+    const repository = process.env['GITHUB_REPOSITORY'] ?? 'Visorian/bomscan'
+    const [command, ...args] = process.argv.slice(2)
+    if (command === 'plan' && args.length === 0) {
+      process.stdout.write(JSON.stringify(planRelease(repository, process.env)))
+    } else if (command === 'notes' && args.length === 0) {
+      const dir = process.env['ASSETS_DIR'] ?? '.'
+      const plan = fields(parse(readFileSync(join(dir, 'plan.json'), 'utf8')))
+      process.stdout.write(
+        `${releaseNotes(repository, plan, readFileSync(join(dir, 'SHA256SUMS'), 'utf8'))}\n`,
+      )
+    } else {
+      throw new Error('Usage: bun scripts/release.ts <plan|notes>')
+    }
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
     process.exitCode = 1
   }
 }
-
-export { compareSemVer, evaluateWorkflowRuns, parseChecksums, planRelease, renderReleaseNotes }
