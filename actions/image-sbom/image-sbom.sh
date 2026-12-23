@@ -17,14 +17,9 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
-engine_version=0.8.0
 syft_version=1.57.2
 cosign_version=3.1.6
 declare -A goarch=([X64]=amd64 [ARM64]=arm64)
-declare -A engine_sha256=(
-  [X64]=2ccb0048120ac5a4a0064a455cf6d8e69ad6b0ab724970eb9c0e8a7565fc0db4
-  [ARM64]=540d1b7fb2aca890d3cfd72233d0d36445ad025cdf3597f470b14cea588658d8
-)
 declare -A syft_sha256=(
   [X64]=ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
   [ARM64]=8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6
@@ -43,6 +38,12 @@ fail() {
 [[ "${RUNNER_OS:-}" == Linux && -n "${goarch[${RUNNER_ARCH:-}]:-}" ]] \
   || fail "runs on Linux X64 or ARM64 runners, not ${RUNNER_OS:-?} ${RUNNER_ARCH:-?}"
 arch="${goarch[${RUNNER_ARCH}]}"
+# The SHA256SUMS of the engine release this action installs. scripts/engine-pins.sh maintains it.
+read -r engine_sha256 engine_asset \
+  < <(grep "_linux_${arch}\.tar\.gz$" "$(dirname "${BASH_SOURCE[0]}")/engine.sha256") \
+  || fail "engine.sha256 has no archive for ${arch}"
+engine_version="${engine_asset#bomscan-engine_}"
+engine_version="${engine_version%%_*}"
 [[ "${BUILD_SHA}" =~ ^[0-9a-f]{40}$ ]] || fail "build-sha must be a full commit SHA"
 [[ "${RUN_ID}" =~ ^[1-9][0-9]*$ ]] || fail "run-id must be a workflow run ID"
 [[ "${RUN_URL}" =~ ^https://[^[:space:]]+$ ]] || fail "run-url must be an https URL"
@@ -163,15 +164,14 @@ fetch_verified_tool() {
 
 install_engine() {
   local archive="${work}/bomscan-engine.tar.gz"
-  local asset_name="bomscan-engine_${engine_version}_linux_${arch}.tar.gz"
   fetch_verified_tool \
-    "bomscan-engine/${engine_version}/${asset_name}" \
-    "https://github.com/Visorian/bomscan/releases/download/v${engine_version}/${asset_name}" \
-    "${engine_sha256[${RUNNER_ARCH}]}" \
+    "bomscan-engine/${engine_version}/${engine_asset}" \
+    "https://github.com/Visorian/bomscan/releases/download/v${engine_version}/${engine_asset}" \
+    "${engine_sha256}" \
     "${archive}" \
     "https://api.github.com/repos/Visorian/bomscan/releases" \
     "v${engine_version}" \
-    "${asset_name}"
+    "${engine_asset}"
   tar -xzf "${archive}" -C "${work}/bin" bomscan-engine
   chmod 0755 "${work}/bin/bomscan-engine"
   rm -f "${archive}"

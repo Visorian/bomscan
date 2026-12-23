@@ -129,6 +129,7 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `shared/version-range.ts`        | SemVer ordering and package search range syntax                                     |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
 | `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |
+| `scripts/engine-pins.sh`         | Keeps the engine archives the action installs equal to the released ones            |
 | `tools/`                         | Builds `bomscan-engine` and optional pinned Syft                                    |
 | `src/App.vue`                    | Page shell with hash navigation between tabs                                        |
 | `src/components/`                | Findings, Inventory, and Settings pages and section navigation                      |

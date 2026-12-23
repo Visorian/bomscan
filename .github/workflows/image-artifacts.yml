@@ -26,11 +26,23 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Check out the action
+      - name: Check out the action and the history of its engine pins
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: actions/image-sbom
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      # A release PR pins archives that exist only after publication.
+      - name: Build the pinned engine if it is unpublished
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/engine-pins.sh seed
 
       # docker-cli has no attestation, so bomscan-engine generates its SBOM natively; its plugins
       # share Go modules across multiple binaries, recorded as multiple occurrences per component.

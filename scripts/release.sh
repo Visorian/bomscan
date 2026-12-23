@@ -107,22 +107,15 @@ notes() {
   (cd "$REPO_ROOT" && ASSETS_DIR="$1" bun "$SCRIPT_DIR/release.ts" notes)
 }
 
-host_goarch() {
-  case "$(uname -m)" in
-    x86_64|amd64) echo "amd64" ;;
-    aarch64|arm64) echo "arm64" ;;
-    *) die "Unsupported host architecture: $(uname -m)" ;;
-  esac
-}
-
-make_tarball() {
-  local stage_dir="$1"
-  local archive_path="$2"
-  local commit_epoch="$3"
-  if tar --version 2>/dev/null | grep -qi 'GNU tar'; then
-    tar --sort=name --mtime="@${commit_epoch}" --owner=0 --group=0 --numeric-owner -C "$stage_dir" -cf - bomscan-engine | gzip -n -9 > "$archive_path"
-  else
-    tar -C "$stage_dir" -czf "$archive_path" bomscan-engine
+# The action at a release tag must install the archives of that release.
+check_pins() {
+  local pins="$target_sha:actions/image-sbom/engine.sha256"
+  if git -C "$REPO_ROOT" cat-file -e "$pins" 2>/dev/null; then
+    git -C "$REPO_ROOT" show "$pins" | diff - "$1/SHA256SUMS" \
+      || die "The engine pins in ${target_sha} do not match the archives built from it."
+  elif ! jq -e '.tagObject != null' <<<"$RELEASE_PLAN" >/dev/null; then
+    # Only tags created before the pin file existed can lack it.
+    die "Commit ${target_sha} has no engine pins."
   fi
 }
 
@@ -133,47 +126,9 @@ cmd_build() {
   mkdir -p "$out_dir"
   out_dir="$(cd -- "$out_dir" && pwd)"
 
-  (
-    local tmp_work
-    tmp_work="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-build.XXXXXX")"
-    trap 'rm -rf -- "$tmp_work"' EXIT
-
-    local src_dir="${tmp_work}/src"
-    mkdir -p "$src_dir"
-    git -C "$REPO_ROOT" archive "$target_sha" | tar -x -C "$src_dir"
-    [[ -f "${src_dir}/engine/go.mod" ]] || die "Archived commit ${target_sha} is missing engine/go.mod."
-
-    local commit_epoch
-    commit_epoch="$(git -C "$REPO_ROOT" show -s --format=%ct "$target_sha")"
-    local runner_arch
-    runner_arch="$(host_goarch)"
-
-    local arch
-    for arch in amd64 arm64; do
-      local stage="${tmp_work}/stage-${arch}"
-      mkdir -p "$stage"
-      CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go -C "${src_dir}/engine" build \
-        -trimpath \
-        -buildvcs=false \
-        -ldflags "-s -w -X main.version=${version}" \
-        -o "${stage}/bomscan-engine" \
-        ./cmd/bomscan-engine
-
-      if [[ "$arch" == "$runner_arch" && "$(uname -s)" == "Linux" ]]; then
-        local reported
-        reported="$("${stage}/bomscan-engine" version)"
-        if [[ "$reported" != "$version" ]]; then
-          die "Built binary reported version '${reported}', expected '${version}'."
-        fi
-      fi
-
-      local archive_name="bomscan-engine_${version}_linux_${arch}.tar.gz"
-      make_tarball "$stage" "${out_dir}/${archive_name}" "$commit_epoch"
-    done
-  )
-
-  checksums "$out_dir" "$version" > "$out_dir/SHA256SUMS"
+  bash "$SCRIPT_DIR/engine-pins.sh" archives "$target_sha" "$version" "$out_dir"
   (cd "$out_dir" && sha256sum --check SHA256SUMS)
+  check_pins "$out_dir"
   printf '%s\n' "$target_sha" > "$out_dir/SOURCE_SHA"
   printf '%s\n' "$RELEASE_PLAN" > "$out_dir/plan.json"
   notes "$out_dir" > "$out_dir/RELEASE_NOTES.md"

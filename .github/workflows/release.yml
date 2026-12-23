@@ -44,6 +44,56 @@ jobs:
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.BOMSCAN_RELEASE_APP_PRIVATE_KEY }}
 
+  pins:
+    name: Pin the engine archives in the release PR
+    needs: [candidate, release-please]
+    if: github.event_name == 'push' && needs.candidate.outputs.pending == 'false'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      RELEASE_AUTHOR: *release-author
+      RELEASE_BRANCH: *release-branch
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Build the archives of the release PR head
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OUT_DIR: ${{ runner.temp }}/engine-pins
+        run: bash scripts/engine-pins.sh prepare
+
+      # The App's commit triggers the PR's checks. The build above never sees this token.
+      - name: Mint release token
+        id: app
+        if: steps.prepare.outputs.head != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.BOMSCAN_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Commit the pins to the release PR
+        if: steps.prepare.outputs.head != ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PR_HEAD: ${{ steps.prepare.outputs.head }}
+          OUT_DIR: ${{ runner.temp }}/engine-pins
+        run: bash scripts/engine-pins.sh commit
+
   build:
     name: Verify the release and build both Linux archives
     needs: candidate
@@ -87,7 +137,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.x'
+          go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
       - name: Build static engine archives and release notes

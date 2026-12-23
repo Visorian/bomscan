@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import {
   chmodSync,
   copyFileSync,
@@ -15,6 +16,10 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 const script = fileURLToPath(new URL('release.sh', import.meta.url))
+const recipe = fileURLToPath(new URL('engine-archives.sh', import.meta.url))
+const pins = 'actions/image-sbom/engine.sha256'
+const CHECKSUM = /^\w+/u
+const PUBLICATION = /release (?:create|edit|upload)|--method/u
 const repository = 'Visorian/bomscan'
 const branch = 'release-please--branches--main'
 const author = 'bomscan-release[bot]'
@@ -147,7 +152,8 @@ beforeEach(() => {
   git('init', '--bare', '-q', '-b', 'main', origin)
   git('remote', 'add', 'origin', origin)
   mkdirSync(join(work, 'engine'))
-  writeFileSync(join(work, 'engine/go.mod'), 'module fixture\n')
+  mkdirSync(join(work, 'actions/image-sbom'), { recursive: true })
+  writeFileSync(join(work, 'engine/go.mod'), 'module fixture\n\ngo 1.27.4\n\ntoolchain go1.27.5\n')
   previous = commit('feat: previous release')
   git('tag', 'v0.7.1')
   writeFileSync(join(work, 'version.txt'), '0.8.0\n')
@@ -156,8 +162,6 @@ beforeEach(() => {
     join(work, 'CHANGELOG.md'),
     '# Changelog\n\n## [0.8.0](url) (2026-12-20)\n\n### Features\n\n* Reviewed entry\n\n## [0.7.1](old)\n\nPrevious entry\n',
   )
-  merge = commit('chore(release): release v0.8.0')
-  git('push', '-q', 'origin', 'main', '--tags')
   copyFileSync(new URL('fixtures/release-gh.sh', import.meta.url), join(dir, 'gh'))
   chmodSync(join(dir, 'gh'), 0o755)
   // Exercise the real two-architecture packaging path without compiling Go in the unit suite.
@@ -166,13 +170,19 @@ beforeEach(() => {
     `#!/usr/bin/env bash
 set -euo pipefail
 [[ "$1" == -C && "$3" == build && "$*" == *"main.version=0.8.0 "* ]]
-[[ "$(cat "$2/../version.txt")" == 0.8.0 && "$GOOS" == linux && "$CGO_ENABLED" == 0 ]]
+[[ "$(cat "$2/../version.txt")" == 0.8.0 && "$GOOS" == linux && "$CGO_ENABLED" == 0 && "$GOTOOLCHAIN" == go1.27.5 ]]
 while [[ "$1" != -o ]]; do shift; done
 printf '#!/bin/sh\\n# %s\\necho 0.8.0\\n' "$GOARCH" > "$2"
 chmod +x "$2"
 `,
     { mode: 0o755 },
   )
+  execFileSync('bash', [recipe, work, '0.8.0', dir], {
+    env: { ...process.env, PATH: `${dir}:${process.env['PATH'] ?? ''}` },
+  })
+  copyFileSync(join(dir, 'SHA256SUMS'), join(work, pins))
+  merge = commit('chore(release): release v0.8.0')
+  git('push', '-q', 'origin', 'main', '--tags')
   fixture('pulls', [[], [pull()]])
   fixture('pull', { ...pull(), merged: true, merged_by: { login: 'merge[bot]', type: 'Bot' } })
   fixture('reviews', [[approval], [{ ...approval, state: 'COMMENTED' }]])
@@ -359,6 +369,72 @@ it(
     expect(read('requests')).not.toContain('--method')
     expect(read('requests')).not.toContain('release create')
     expect(git('ls-remote', '--tags', 'origin', tag)).toBe('')
+  },
+  timeout,
+)
+
+it(
+  'refuses to build a release whose action pins another engine',
+  () => {
+    const matching = readFileSync(join(work, pins), 'utf8')
+    const [amd64 = '', arm64 = ''] = matching.split('\n')
+    for (const wrong of [
+      matching.replaceAll('_0.8.0_', '_0.7.1_'),
+      `${amd64.replace(CHECKSUM, '0'.repeat(64))}\n${arm64}\n`,
+      `${amd64}\n${arm64.replace(CHECKSUM, '0'.repeat(64))}\n`,
+      null,
+    ]) {
+      if (wrong === null) {
+        rmSync(join(work, pins))
+      } else {
+        writeFileSync(join(work, pins), wrong)
+      }
+      merge = commit('chore(release): release v0.8.0')
+      git('push', '-q', 'origin', 'main')
+      fixture('pulls', [[pull()]])
+      fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
+      fixture('runs', [{ workflow_runs: [ci()] }])
+      const plan = successful('verify').get('plan') ?? ''
+      const build = release('build', { RELEASE_PLAN: plan })
+      expect(build).toMatchObject({ output: '', status: 1 })
+      expect(build.stderr).toContain(wrong === null ? 'has no engine pins' : 'do not match')
+    }
+  },
+  timeout,
+)
+
+it(
+  'verifies the original assets of a published tag from before the action pinned its own release',
+  () => {
+    git('rm', '-q', pins)
+    merge = commit('chore(release): release v0.8.0')
+    git('tag', '-a', tag, '-m', 'published')
+    git('push', '-q', 'origin', 'main', tag)
+    fixture('pulls', [[{ ...pull(), labels: [{ name: 'autorelease: tagged' }] }]])
+    fixture('pull', { ...pull(), merged: true, merged_by: approval.user })
+    fixture('runs', [{ workflow_runs: [ci()] }])
+    const assets = join(dir, tag, 'assets')
+    mkdirSync(assets, { recursive: true })
+    writeFileSync(join(dir, tag, 'meta.json'), JSON.stringify({ isDraft: false, tagName: tag }))
+    // The archives of that release carry its commit time, so a new build never has their checksums.
+    const names = ['amd64', 'arm64'].map((arch) => `bomscan-engine_0.8.0_linux_${arch}.tar.gz`)
+    for (const name of names) {
+      writeFileSync(join(assets, name), `original ${name}`)
+    }
+    writeFileSync(
+      join(assets, 'SHA256SUMS'),
+      names
+        .map(
+          (name) => `${createHash('sha256').update(`original ${name}`).digest('hex')}  ${name}\n`,
+        )
+        .join(''),
+    )
+    const retry = bundle(tag)
+    successful('publish', retry)
+    expect(read('requests')).toContain('release download')
+    expect(read('requests')).not.toMatch(PUBLICATION)
+    writeFileSync(join(assets, names[1] ?? ''), 'broken')
+    expect(release('publish', retry).stderr).toContain('Published archive checksums disagree')
   },
   timeout,
 )

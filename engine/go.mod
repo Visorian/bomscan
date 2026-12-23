@@ -2,6 +2,8 @@ module github.com/Visorian/bomscan/engine
 
 go 1.27.4
 
+toolchain go1.27.5
+
 require (
 	github.com/google/go-containerregistry v0.22.1
 	github.com/klauspost/compress v1.21.0

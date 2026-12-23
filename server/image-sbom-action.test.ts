@@ -15,6 +15,8 @@ const TEST_TIMEOUT = 60_000
 const root = fileURLToPath(new URL('..', import.meta.url))
 const actionDir = join(root, 'actions/image-sbom')
 const BUILD_SHA = 'c6f96b1b9d3ea9912a2db7468331a8313e48353e'
+// Not a release, so the tests cannot depend on the version the action pins.
+const ENGINE_ARCHIVE = 'bomscan-engine_99.0.0_linux_amd64.tar.gz'
 const DIGEST_A = `sha256:${'a'.repeat(64)}`
 const DIGEST_B = `sha256:${'b'.repeat(64)}`
 const DIGEST_C = `sha256:${'c'.repeat(64)}`
@@ -110,7 +112,7 @@ function buildFakeEngineScript(argsLog: string): string {
     '#!/usr/bin/env bash',
     'set -euo pipefail',
     `if [[ "${sh('1:-')}" == "version" ]]; then`,
-    '  echo "0.8.0"',
+    '  echo "99.0.0"',
     '  exit 0',
     'fi',
     `if [[ -n "${sh('ENGINE_TOKEN:-')}" ]]; then`,
@@ -285,7 +287,7 @@ async function createActionHarness(): Promise<ActionHarness> {
   let cosignHits = 0
   const thirdPartyAuth: string[] = []
   const server = createServer((req, res) => {
-    if (req.url === '/api/tags/v0.8.0') {
+    if (req.url === '/api/tags/v99.0.0') {
       if (req.headers.authorization !== 'Bearer test-release-token') {
         res.writeHead(401)
         res.end('unauthorized')
@@ -294,7 +296,7 @@ async function createActionHarness(): Promise<ActionHarness> {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({
-          assets: [{ id: 833238656, name: 'bomscan-engine_0.8.0_linux_amd64.tar.gz' }],
+          assets: [{ id: 833238656, name: ENGINE_ARCHIVE }],
         }),
       )
       return
@@ -366,13 +368,13 @@ async function createActionHarness(): Promise<ActionHarness> {
   const harnessDir = join(dir, 'action')
   await mkdir(harnessDir)
   await copyFile(join(actionDir, 'osv-sbom.jq'), join(harnessDir, 'osv-sbom.jq'))
+  await writeFile(join(harnessDir, 'engine.sha256'), `${engineDigest}  ${ENGINE_ARCHIVE}\n`, 'utf8')
   const original = await readFile(join(actionDir, 'image-sbom.sh'), 'utf8')
-  const engineUrl = `https://github.com/Visorian/bomscan/releases/download/v${sh('engine_version')}/${sh('asset_name')}`
+  const engineUrl = `https://github.com/Visorian/bomscan/releases/download/v${sh('engine_version')}/${sh('engine_asset')}`
   const engineApiUrl = 'https://api.github.com/repos/Visorian/bomscan/releases'
   const syftUrl = `https://github.com/anchore/syft/releases/download/v${sh('syft_version')}/syft_${sh('syft_version')}_linux_${sh('arch')}.tar.gz`
   const cosignUrl = `https://github.com/sigstore/cosign/releases/download/v${sh('cosign_version')}/cosign-linux-${sh('arch')}`
   const patched = original
-    .replace('2ccb0048120ac5a4a0064a455cf6d8e69ad6b0ab724970eb9c0e8a7565fc0db4', engineDigest)
     .replace('ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b', syftDigest)
     .replace('318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6', cosignDigest)
     .replace(engineUrl, `${baseUrl}/bomscan-engine.tar.gz`)
@@ -492,7 +494,7 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
     // Corrupted cached engine and cosign artifacts are rejected by SHA-256 and atomically repaired.
     const cachedEngine = join(
       harness.toolCache,
-      'bomscan-image-sbom/bomscan-engine/0.8.0/bomscan-engine_0.8.0_linux_amd64.tar.gz',
+      `bomscan-image-sbom/bomscan-engine/99.0.0/${ENGINE_ARCHIVE}`,
     )
     const cachedCosign = join(
       harness.toolCache,
