@@ -105,6 +105,7 @@ test('imported service inventory and search agree on package versions and OSV ID
             components: 2,
             unmatched: 0,
             computed: false,
+            coverage: { complete: false, gaps: [] },
           },
         ],
       },
@@ -115,6 +116,7 @@ test('imported service inventory and search agree on package versions and OSV ID
   assert.equal(entry?.images.state, 'current')
   const service = entry.services[0]
   assert.equal(service?.drift.image.status, 'unknown')
+  assert.deepEqual(service.coverage, { complete: false, gaps: [] })
   const os = service.undeclared.find((group) => group.origin === 'os')
   assert.equal(os?.packages[0]?.name, 'zlib')
   assert.deepEqual(os.packages[0].versions, [{ version: '1.2.3', advisories: ['OSV-1'] }])

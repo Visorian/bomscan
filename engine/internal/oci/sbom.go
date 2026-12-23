@@ -25,6 +25,8 @@ import (
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/sboms"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -82,6 +84,8 @@ type ResolvedSBOM struct {
 	Supplied     bool                `json:"supplied,omitempty"`
 	Generator    *sboms.Generator    `json:"generator,omitempty"`
 	Verification *sboms.Verification `json:"verification,omitempty"`
+	// Coverage is known for the engine's own scans and as a bundle's claim.
+	Coverage *coverage.Report `json:"coverage,omitempty"`
 }
 
 // suppliedSBOM returns a bundle's record with the metadata the bundle has for it.
@@ -107,6 +111,7 @@ func suppliedSBOM(image sboms.Image, artifactDigest v1.Hash, cached bool) Resolv
 		Supplied:       true,
 		Generator:      image.Generator,
 		Verification:   image.Verification,
+		Coverage:       image.Coverage,
 	}
 }
 
@@ -245,7 +250,7 @@ func verifyDSSE(env *dsseEnvelope, keys []crypto.PublicKey) ([]byte, error) {
 		return payload, nil
 	}
 	if len(env.Signatures) == 0 {
-		return nil, errors.New("DSSE envelope has no signatures")
+		return nil, signatureError(errcode.MissingSignature, errors.New("DSSE envelope has no signatures"))
 	}
 	pae := DSSEPAE(env.PayloadType, payload)
 	for _, entry := range env.Signatures {
@@ -259,7 +264,23 @@ func verifyDSSE(env *dsseEnvelope, keys []crypto.PublicKey) ([]byte, error) {
 			}
 		}
 	}
-	return nil, errors.New("DSSE attestation signature did not verify against any configured public key")
+	return nil, signatureError(errcode.InvalidSignature, errors.New("DSSE attestation signature did not verify against any configured public key"))
+}
+
+func signatureError(code string, err error) error {
+	return &errcode.Failure{Code: code, Err: err}
+}
+
+// refusal codes err, the join of the reasons why each attestation was refused.
+// The signature is only missing if every attestation lacks one.
+func refusal(reasons []error, err error) error {
+	code := errcode.MissingSignature
+	for _, reason := range reasons {
+		if errcode.Of(reason) != errcode.MissingSignature {
+			code = errcode.InvalidSignature
+		}
+	}
+	return signatureError(code, err)
 }
 
 func verifySignature(key crypto.PublicKey, pae, sig []byte) bool {
@@ -385,6 +406,25 @@ func isLowerHex(value string) bool {
 	return true
 }
 
+// ErrorCode returns the code of a registry's refusal, or "" for other errors.
+func ErrorCode(err error) string {
+	if isNotFoundErr(err) {
+		return errcode.NotFound
+	}
+	var terr *transport.Error
+	if !errors.As(err, &terr) {
+		return ""
+	}
+	denied := terr.StatusCode == http.StatusUnauthorized || terr.StatusCode == http.StatusForbidden
+	for _, d := range terr.Errors {
+		denied = denied || d.Code == transport.UnauthorizedErrorCode || d.Code == transport.DeniedErrorCode
+	}
+	if denied {
+		return errcode.AccessDenied
+	}
+	return ""
+}
+
 func isNotFoundErr(err error) bool {
 	var terr *transport.Error
 	if errors.As(err, &terr) {
@@ -406,9 +446,13 @@ func readBounded(r io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("OCI SBOM payload exceeds %d-byte limit", limit)
+		return nil, limitError("OCI SBOM payload", limit)
 	}
 	return data, nil
+}
+
+func limitError(what string, limit int64) error {
+	return &errcode.Failure{Code: errcode.LimitExceeded, Err: fmt.Errorf("%s exceeds %d-byte limit", what, limit)}
 }
 
 func pullRemoteOptions(ctx context.Context) []remote.Option {
@@ -504,7 +548,7 @@ func fetchArtifactPayloadWithManifest(ctx context.Context, cacheRoot string, rep
 		layerIdx := selectSBOMLayerIndex(manifest)
 		ldesc := manifest.Layers[layerIdx]
 		if ldesc.Size > MaxSBOMBytes {
-			return nil, nil, false, fmt.Errorf("OCI SBOM payload exceeds %d-byte limit", MaxSBOMBytes)
+			return nil, nil, false, limitError("OCI SBOM payload", MaxSBOMBytes)
 		}
 		layer, err := remote.Layer(repo.Digest(ldesc.Digest.String()), pullRemoteOptions(ctx)...)
 		if err != nil {
@@ -539,7 +583,7 @@ func fetchArtifactPayloadWithManifest(ctx context.Context, cacheRoot string, rep
 		return nil, nil, false, err
 	}
 	if int64(len(rawManifest)) > MaxSBOMBytes {
-		return nil, nil, false, fmt.Errorf("OCI artifact manifest exceeds %d-byte limit", MaxSBOMBytes)
+		return nil, nil, false, limitError("OCI artifact manifest", MaxSBOMBytes)
 	}
 	actualDigest, _, err := v1.SHA256(bytes.NewReader(rawManifest))
 	if err != nil {
@@ -561,7 +605,7 @@ func fetchArtifactPayloadWithManifest(ctx context.Context, cacheRoot string, rep
 	}
 	layerIdx := selectSBOMLayerIndex(manifest)
 	if layerIdx < len(manifest.Layers) && manifest.Layers[layerIdx].Size > MaxSBOMBytes {
-		return nil, nil, false, fmt.Errorf("OCI SBOM payload exceeds %d-byte limit", MaxSBOMBytes)
+		return nil, nil, false, limitError("OCI SBOM payload", MaxSBOMBytes)
 	}
 	rc, err = layers[layerIdx].Compressed()
 	if err != nil {
@@ -818,7 +862,7 @@ func ResolveDirectSBOMArtifact(ctx context.Context, defaultService, reference st
 	var manifest *v1.Manifest
 	if !desc.MediaType.IsIndex() && desc.Digest == resolvedDigest && len(desc.Manifest) > 0 {
 		if int64(len(desc.Manifest)) > MaxSBOMBytes {
-			return nil, fmt.Errorf("OCI artifact manifest exceeds %d-byte limit", MaxSBOMBytes)
+			return nil, limitError("OCI artifact manifest", MaxSBOMBytes)
 		}
 		actualDigest, _, err := v1.SHA256(bytes.NewReader(desc.Manifest))
 		if err != nil {
@@ -862,7 +906,7 @@ func fetchManifestOnly(ctx context.Context, repo name.Repository, manifestDigest
 		return nil, nil, fmt.Errorf("fetch OCI manifest %s@%s: %w", repo.Name(), manifestDigest.String(), err)
 	}
 	if int64(len(desc.Manifest)) > MaxSBOMBytes {
-		return nil, nil, fmt.Errorf("OCI artifact manifest exceeds %d-byte limit", MaxSBOMBytes)
+		return nil, nil, limitError("OCI artifact manifest", MaxSBOMBytes)
 	}
 	actualDigest, _, err := v1.SHA256(bytes.NewReader(desc.Manifest))
 	if err != nil {
@@ -1014,7 +1058,7 @@ func decodeDirectArtifactOrReferrers(
 	}
 
 	if requireVerified {
-		return nil, false, fmt.Errorf("verification key supplied, refusing unsigned or unattested OCI artifact %s", pinnedRef)
+		return nil, false, signatureError(errcode.MissingSignature, fmt.Errorf("verification key supplied, refusing unsigned or unattested OCI artifact %s", pinnedRef))
 	}
 	return nil, false, fmt.Errorf("%s is neither a CycloneDX/bundle artifact nor carries an SBOM referrer", pinnedRef)
 }
@@ -1029,7 +1073,7 @@ func resolveVerifiedReferrerForArtifact(
 	items, err := resolveFromReferrers(ctx, defaultService, repo, []v1.Hash{artifactDigest}, artifactDigest, opts, true)
 	if err != nil {
 		if errors.Is(err, ErrSBOMNotFound) {
-			return nil, fmt.Errorf("verification key supplied, refusing unsigned OCI SBOM artifact %s@%s", repo.Name(), artifactDigest.String())
+			return nil, signatureError(errcode.MissingSignature, fmt.Errorf("verification key supplied, refusing unsigned OCI SBOM artifact %s@%s", repo.Name(), artifactDigest.String()))
 		}
 		return nil, err
 	}
@@ -1127,7 +1171,7 @@ func selectPlatformDescriptor(idx v1.ImageIndex, platform v1.Platform) (v1.Descr
 			}
 		}
 	}
-	return v1.Descriptor{}, fmt.Errorf("no manifest matching platform %s", platform.String())
+	return v1.Descriptor{}, platformMismatch(fmt.Errorf("no manifest matching platform %s", platform.String()), nil, platform)
 }
 
 func resolveFromReferrers(
@@ -1255,7 +1299,7 @@ func resolveFromReferrers(
 	}
 
 	if len(verifyErrors) > 0 {
-		return nil, fmt.Errorf("attestation verification failed: %w", errors.Join(verifyErrors...))
+		return nil, refusal(verifyErrors, fmt.Errorf("attestation verification failed: %w", errors.Join(verifyErrors...)))
 	}
 	return nil, ErrSBOMNotFound
 }
@@ -1350,7 +1394,7 @@ func resolveFromSBOMRepo(
 				verifyErrors = append(verifyErrors, refErr)
 				continue
 			}
-			verifyErrors = append(verifyErrors, fmt.Errorf("fallback %s is unsigned while verification keys are configured", tagRef.Name()))
+			verifyErrors = append(verifyErrors, signatureError(errcode.MissingSignature, fmt.Errorf("fallback %s is unsigned while verification keys are configured", tagRef.Name())))
 			continue
 		}
 
@@ -1384,7 +1428,7 @@ func resolveFromSBOMRepo(
 	}
 
 	if len(verifyErrors) > 0 {
-		return nil, fmt.Errorf("fallback SBOM verification failed: %w", errors.Join(verifyErrors...))
+		return nil, refusal(verifyErrors, fmt.Errorf("fallback SBOM verification failed: %w", errors.Join(verifyErrors...)))
 	}
 	return nil, ErrSBOMNotFound
 }
@@ -1434,7 +1478,7 @@ func resolveVerifiedFallbackReferrer(
 		}}, nil
 	}
 	if len(verifyErrors) > 0 {
-		return nil, errors.Join(verifyErrors...)
+		return nil, refusal(verifyErrors, errors.Join(verifyErrors...))
 	}
 	return nil, ErrSBOMNotFound
 }

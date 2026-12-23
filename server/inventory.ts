@@ -18,6 +18,7 @@ import {
   packageKey,
 } from '../packages/matching/src/package-identity.ts'
 import type { PackageIdentity } from '../packages/matching/src/package-identity.ts'
+import type { Coverage } from '../shared/coverage.ts'
 import { array, fields, string } from '../shared/json.ts'
 import type { Component, ComputedProvenance, Contract } from './image-artifacts.ts'
 import { imageInventory, storedComponents } from './image-inventory.ts'
@@ -105,6 +106,8 @@ interface ServiceComparison {
   readonly digest: string | null
   /** How bomscan computed the image's SBOM; null for one CI published. */
   readonly computed: ComputedProvenance | null
+  /** Whether the image's SBOM is complete; null for unknown. */
+  readonly coverage: Coverage | null
   readonly mapping: {
     readonly effective: WorkspaceRef | null
     readonly label: string
@@ -532,7 +535,7 @@ function packagesFrom(
 async function compareService(
   database: Database,
   repository: string,
-  image: Pick<ImageCounts, 'service' | 'reference' | 'digest' | 'computed'>,
+  image: Pick<ImageCounts, 'service' | 'reference' | 'digest' | 'computed' | 'coverage'>,
   mapping: { readonly effective: WorkspaceRef | null; readonly source: MappingSource },
   lockfiles: Lockfiles,
   advise: Advise,
@@ -582,6 +585,7 @@ async function compareService(
   return {
     computed: image.computed,
     counts: { components: counted, own, withoutIdentity },
+    coverage: image.coverage,
     declaredOnly: packagesFrom(declaredOnly, advise),
     digest: image.digest,
     drift: {

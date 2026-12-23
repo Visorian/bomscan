@@ -76,6 +76,8 @@ A workflow that checks out only `actions/image-sbom` with a sparse checkout and 
 
 The report counts a package only when the image's SBOM in the bundle lists the same package and version. Results for packages that no image ships, such as development dependencies of a lockfile, count as not shipped and never become results.
 
+An image whose [`coverage`](image-sbom-action.md#coverage) says that its SBOM is incomplete withholds publication, because a scanner cannot report packages the SBOM lacks. If the bundle has no `coverage` for an image, the report can still be published. The summary and `unknownCoverage` in the details file name those images.
+
 The action reads these files before it returns the bundle path. Prepare them from the build's existing records before calling the action. Keep the commit, service and digest from those records. Copying these values from a newer build would defeat the freshness check.
 
 ## Source evidence
@@ -176,6 +178,7 @@ A rule is the group's first GHSA identifier, else its first CVE, else its first 
 | `missing-services`        | The bundle lacks a service of `report-services`.                                           | Build and list every service of the scope.                       |
 | `unexpected-services`     | The bundle has a service `report-services` doesn't declare.                                | Declare the whole scope, or split it.                            |
 | `stale-bundle`            | The bundle names another commit than `build-sha`.                                          | Report from the run that built the images.                       |
+| `inventory-incomplete`    | An image's `coverage` says that its SBOM is incomplete. The message names the gaps.        | Scan the image with Syft available.                              |
 | `stale-findings`          | The scanner results name another commit or image digest than the bundle.                   | Pass results for this bundle's images.                           |
 | `findings-incomplete`     | The results are marked incomplete, or don't cover exactly the bundle's services.           | Let the scanner finish for every image.                          |
 | `matching-failed`         | The scanner failed for an image.                                                           | Fix the scan and run again.                                      |

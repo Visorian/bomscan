@@ -235,6 +235,10 @@ if (( tool_failed != 0 )); then
   fail "failed to install required verification or cataloging tools"
 fi
 unset ENGINE_TOKEN
+json_errors=()
+if [[ -x "${work}/bin/bomscan-engine" ]] && bomscan-engine --json-errors version >/dev/null 2>&1; then
+  json_errors=(--json-errors)
+fi
 
 # Writes the CycloneDX SBOM a given key verifies for an image.
 # Arguments: <reference> <output> <attestations-file> <verify-log>
@@ -257,6 +261,42 @@ attested_sbom() {
   fail "${ref} has no CycloneDX attestation a given key verifies: $(tail -n 1 "${verify_log}")"
 }
 
+# Runs bomscan-engine fetch for an image. On failure, sets engine_code to the engine's error code
+# and engine_platform to the platform an image of another one reports.
+# Arguments: <reference> <cataloger> <syft> <platform> <output-dir> <stderr-file>
+engine_fetch() {
+  local ref="$1" cataloger="$2" syft="$3" platform="$4" out_dir="$5" engine_err="$6" failure
+  engine_code="" engine_platform=""
+  if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine "${json_errors[@]}" fetch \
+    --no-export-image \
+    --cataloger "${cataloger}" \
+    --syft "${syft}" \
+    --platform "${platform}" \
+    --cache "${work}/cache" \
+    --output "${out_dir}" \
+    --image "${ref}" >/dev/null 2>"${engine_err}"; then
+    return 0
+  fi
+  if (( ${#json_errors[@]} > 0 )); then
+    failure="$(tail -n 1 "${engine_err}")"
+    if engine_code="$(jq -er .code <<<"${failure}" 2>/dev/null)"; then
+      engine_platform="$(jq -r '.details.platform // empty | [.os, .architecture, .variant // empty] | join("/")' \
+        <<<"${failure}")"
+      # Logs show the message rather than the object.
+      sed -i '$d' "${engine_err}"
+      jq -r '"bomscan-engine: \(.message)"' <<<"${failure}" >>"${engine_err}"
+    fi
+  # An engine without error codes. Remove this once every pinned engine has them.
+  elif grep -qE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?/? does not match' "${engine_err}"; then
+    engine_code="platform-mismatch"
+    engine_platform="$(grep -oE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?' "${engine_err}" | head -n 1)"
+    engine_platform="${engine_platform#image platform }"
+  elif grep -q "image contains ecosystems unsupported by native cataloger" "${engine_err}"; then
+    engine_code="unsupported-ecosystem"
+  fi
+  return 1
+}
+
 # Writes the CycloneDX SBOM bomscan-engine generates for an image, falling back to pinned Syft
 # when the image contains ecosystems unsupported by the native cataloger. Single-manifest Linux
 # images built for another architecture are retried once with the image's reported platform.
@@ -264,86 +304,42 @@ attested_sbom() {
 # Arguments: <slot> <reference> <output> <source-file> <note-file> <receipt-file>
 generated_sbom() {
   local slot="$1" ref="$2" out="$3" source_file="$4" note_file="$5" receipt_file="$6"
-  local platform="linux/${arch}"
+  local platform="linux/${arch}" source=engine reason="" status=0
   local out_dir="${work}/jobs/${slot}.engine"
   local engine_err="${work}/jobs/${slot}.engine.err"
   local fallback_err="${work}/jobs/${slot}.syft.err"
-  local reason="" matched_platform=""
-  rm -rf "${out_dir}" "${out_dir}-arch" "${out_dir}-syft" "${engine_err}" "${fallback_err}"
-  : >"${note_file}"
+  rm -rf "${out_dir}" "${engine_err}" "${fallback_err}"
 
-  if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine fetch \
-    --no-export-image \
-    --cataloger auto \
-    --syft "${work}/no-syft" \
-    --platform "${platform}" \
-    --cache "${work}/cache" \
-    --output "${out_dir}" \
-    --image "${ref}" >/dev/null 2>"${engine_err}"; then
-    cp "${out_dir}/sbom.cdx.json" "${out}"
-    cp "${out_dir}/receipt.json" "${receipt_file}"
-    printf '%s\n' engine >"${source_file}"
-    rm -rf "${out_dir}" "${engine_err}"
-    return 0
+  engine_fetch "${ref}" auto "${work}/no-syft" "${platform}" "${out_dir}" "${engine_err}" || status=$?
+  if (( status != 0 )) && [[ "${engine_code}" == platform-mismatch && "${engine_platform}" == linux/* \
+    && "${engine_platform}" != "${platform}" ]]; then
+    platform="${engine_platform}" status=0
+    engine_fetch "${ref}" auto "${work}/no-syft" "${platform}" "${out_dir}" "${engine_err}" || status=$?
   fi
-
-  # Single-manifest Linux images of another CPU architecture report their platform on mismatch.
-  if grep -qE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?/? does not match' "${engine_err}"; then
-    matched_platform="$(grep -oE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?' "${engine_err}" | head -n 1)"
-    matched_platform="${matched_platform#image platform }"
-    if [[ -n "${matched_platform}" && "${matched_platform}" != "${platform}" ]]; then
-      platform="${matched_platform}"
-      if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine fetch \
-        --no-export-image \
-        --cataloger auto \
-        --syft "${work}/no-syft" \
-        --platform "${platform}" \
-        --cache "${work}/cache" \
-        --output "${out_dir}-arch" \
-        --image "${ref}" >/dev/null 2>"${engine_err}"; then
-        cp "${out_dir}-arch/sbom.cdx.json" "${out}"
-        cp "${out_dir}-arch/receipt.json" "${receipt_file}"
-        printf '%s\n' engine >"${source_file}"
-        rm -rf "${out_dir}" "${out_dir}-arch" "${engine_err}"
-        return 0
-      fi
-    fi
-  fi
-
-  if grep -q "image contains ecosystems unsupported by native cataloger" "${engine_err}"; then
-    reason="$(grep -m 1 "image contains ecosystems unsupported by native cataloger" "${engine_err}" || true)"
+  if (( status != 0 )) && [[ "${engine_code}" == unsupported-ecosystem ]]; then
+    reason="$(tail -n 1 "${engine_err}")"
     if [[ "${SYFT_FALLBACK}" == false ]]; then
       fail "${ref} cannot be scanned with syft-fallback disabled. ${reason}"
     fi
-    if ! ensure_syft; then
-      cat "${engine_err}" >&2
-      rm -rf "${out_dir}" "${out_dir}-arch" "${engine_err}"
-      return 1
+    if ensure_syft; then
+      source=syft status=0
+      engine_fetch "${ref}" syft "${work}/bin/syft" "${platform}" "${out_dir}" "${fallback_err}" || status=$?
     fi
-    if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine fetch \
-      --no-export-image \
-      --cataloger syft \
-      --syft "${work}/bin/syft" \
-      --platform "${platform}" \
-      --cache "${work}/cache" \
-      --output "${out_dir}-syft" \
-      --image "${ref}" >/dev/null 2>"${fallback_err}"; then
-      cp "${out_dir}-syft/sbom.cdx.json" "${out}"
-      cp "${out_dir}-syft/receipt.json" "${receipt_file}"
-      printf '%s\n' syft >"${source_file}"
-      printf '%s\n' "${reason}" >"${note_file}"
-      rm -rf "${out_dir}" "${out_dir}-arch" "${out_dir}-syft" "${engine_err}" "${fallback_err}"
-      return 0
-    fi
-    cat "${engine_err}" >&2
-    cat "${fallback_err}" >&2
-    rm -rf "${out_dir}" "${out_dir}-arch" "${out_dir}-syft" "${engine_err}" "${fallback_err}"
-    return 1
   fi
 
-  cat "${engine_err}" >&2
-  rm -rf "${out_dir}" "${out_dir}-arch" "${engine_err}"
-  return 1
+  if (( status == 0 )); then
+    cp "${out_dir}/sbom.cdx.json" "${out}"
+    cp "${out_dir}/receipt.json" "${receipt_file}"
+    printf '%s\n' "${source}" >"${source_file}"
+    printf '%s' "${reason}" >"${note_file}"
+  else
+    cat "${engine_err}" >&2
+    if [[ -e "${fallback_err}" ]]; then
+      cat "${fallback_err}" >&2
+    fi
+  fi
+  rm -rf "${out_dir}" "${engine_err}" "${fallback_err}"
+  return "${status}"
 }
 
 process_image() {
@@ -357,7 +353,7 @@ process_image() {
   local verify_log="${work}/jobs/${slot}.verify.log"
   local summary_log="${work}/jobs/${slot}.out.log"
   local err_log="${work}/jobs/${slot}.err.log"
-  local source note="" signature=not-checked tlog=not-checked platform=null
+  local source note="" signature=not-checked tlog=not-checked platform=null coverage=null
   {
     if [[ "${sbom}" == attested ]]; then
       attested_sbom "${reference}" "${raw}" "${attestations}" "${verify_log}"
@@ -370,6 +366,7 @@ process_image() {
     else
       generated_sbom "${slot}" "${reference}" "${raw}" "${source_file}" "${note_file}" "${receipt_file}"
       platform="$(jq -c '.platform | {os, architecture} + if .variant then {variant} else {} end' "${receipt_file}")"
+      coverage="$(jq -c .coverage "${receipt_file}")"
       source="$(cat "${source_file}")"
       note="$(cat "${note_file}")"
     fi
@@ -383,10 +380,12 @@ process_image() {
     # Zero-padded names keep the images in the order the caller listed them.
     jq -n --arg service "${service}" --arg reference "${reference}" --arg digest "${digest}" \
       --arg source "${source}" --argjson generator "${generator}" --argjson platform "${platform}" \
-      --arg signature "${signature}" --arg tlog "${tlog}" --slurpfile sbom "${cdx}" \
+      --arg signature "${signature}" --arg tlog "${tlog}" --argjson coverage "${coverage}" --slurpfile sbom "${cdx}" \
       '{service: $service, reference: $reference, digest: $digest, source: $source, generator: $generator}
         + if $platform then {platform: $platform} else {} end
-        + {verification: {signature: $signature, transparencyLog: $tlog}, sbom: $sbom[0]}' \
+        + {verification: {signature: $signature, transparencyLog: $tlog}}
+        + if $coverage then {coverage: $coverage} else {} end
+        + {sbom: $sbom[0]}' \
       >"${work}/images/${slot}.json"
     if [[ -n "${note}" ]]; then
       echo "${service}: $(jq '[(.components // [])[] | recurse((.components // [])[])] | length' \

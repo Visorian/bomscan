@@ -45,6 +45,7 @@ async function repositoryFeed(
     images: (inventory?.images ?? []).map((image) => ({
       components: image.components,
       computed: image.computed !== null,
+      coverage: image.coverage,
       reference: image.reference,
       service: image.service,
       source: image.computed === null ? image.source : engineLabel(image.computed),

@@ -97,6 +97,8 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
     reference: image.reference,
     digest: null,
     computed: null,
+    // Scans saved by earlier versions have no coverage.
+    coverage: image.coverage ?? null,
     mapping: { effective: null, label: 'No workspace', source: 'none' },
     lockfiles,
     counts: { components: image.components, own: 0, withoutIdentity: image.unmatched },

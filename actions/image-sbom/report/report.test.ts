@@ -556,6 +556,51 @@ describe('image bundle', () => {
   })
 })
 
+describe('coverage', () => {
+  it('neither reports an incomplete image as clean nor closes its alerts', async () => {
+    const publisher = stubPublisher()
+    const clean = prepare({ installs: NOTHING_INSTALLED })
+    rewriteBundle(
+      clean,
+      {},
+      {
+        coverage: {
+          complete: false,
+          gaps: [
+            { classifier: 'postgres', code: 'unsupported-classifier' },
+            { code: 'later-code', ecosystem: '<b>x</b>' },
+          ],
+        },
+      },
+    )
+    const report = await run(clean, {
+      mode: 'complementary',
+      publisher: { ...publisher, branchHead: async () => clean.sha },
+    })
+    expect(report.outputs['report-decision']).toBe('withheld')
+    expect(report.outputs['report-complete']).toBe('false')
+    expect(report.outputs['report-reasons']).toBe('inventory-incomplete')
+    expect(report.sarif).toBeNull()
+    expect(publisher.uploads).toHaveLength(0)
+    expect(report.summary).toContain('unsupported classifier postgres')
+    expect(report.summary).toContain('later code &lt;b&gt;x')
+    expect(report.summary).not.toContain('finds no candidates')
+  })
+
+  it('names images of unknown coverage and says nothing about complete ones', async () => {
+    const input = prepare({ installs: NOTHING_INSTALLED })
+    const unknown = await run(input)
+    expect(unknown.outputs['report-decision']).toBe('would-publish')
+    expect(unknown.details.get('unknownCoverage')).toStrictEqual([...SERVICES].toSorted())
+    expect(unknown.summary).toContain('does not say whether the SBOM of these images is complete')
+
+    rewriteBundle(input, {}, { coverage: { complete: true } })
+    const complete = await run(input)
+    expect(complete.details.get('unknownCoverage')).toStrictEqual([])
+    expect(complete.summary).not.toContain('does not say whether')
+  })
+})
+
 describe('completeness', () => {
   it('names each reason the inputs do not describe the declared scope at the build commit', async () => {
     const cases: [Record<string, string>, string][] = [

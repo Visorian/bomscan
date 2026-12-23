@@ -421,6 +421,11 @@ const migrations: readonly Migration[] = [
     },
     version: 15,
   },
+  {
+    // Null for an SBOM whose bundle or receipt doesn't say whether it is complete.
+    up: frozen('ALTER TABLE image_sboms ADD COLUMN coverage TEXT;'),
+    version: 16,
+  },
 ]
 
 export { migrations }

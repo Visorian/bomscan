@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/Visorian/bomscan/engine/internal/build"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/depcache"
-	"github.com/Visorian/bomscan/engine/internal/errcode"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"golang.org/x/sync/errgroup"
 )
@@ -87,7 +87,7 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	flags.SetOutput(stderr)
 	var manifestPath, cache, defaultPlatform, syft, catalogerMode string
 	var defaultDepCacheScope, defaultDepCacheUpstream string
-	var defaultVerify, strict, noShims bool
+	var defaultVerify, strict, noShims, allowPartial bool
 	var isolated isolation
 	defaultStageConcurrency := build.DefaultStageConcurrency
 	targetConcurrency := defaultBatchTargetConcurrency
@@ -100,6 +100,7 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	flags.StringVar(&defaultPlatform, "platform", "linux/"+runtime.GOARCH, "default image platform")
 	flags.StringVar(&syft, "syft", "syft", "Syft executable (used for --cataloger=syft or auto fallback)")
 	flags.StringVar(&catalogerMode, "cataloger", "auto", "cataloger backend: auto (default: native with fail-closed Syft fallback), native, or syft")
+	flags.BoolVar(&allowPartial, "allow-partial", false, allowPartialUsage)
 	flags.IntVar(&defaultStageConcurrency, "stage-concurrency", build.DefaultStageConcurrency, "default maximum concurrent independent stages")
 	flags.IntVar(&targetConcurrency, "target-concurrency", defaultBatchTargetConcurrency, "maximum concurrent target preparations")
 	flags.BoolVar(&defaultVerify, "verify", false, "recompute evidence and filesystem fingerprint before catalog lookup for every target")
@@ -113,7 +114,7 @@ func runBuildBatch(ctx context.Context, args []string, worker *build.BaseSelecti
 	} else if err != nil {
 		return &usageError{err.Error()}
 	}
-	mode, err := parseCatalogerMode(catalogerMode)
+	mode, err := parseCatalogerMode(catalogerMode, allowPartial)
 	if err != nil {
 		return err
 	}
@@ -227,6 +228,7 @@ func tryBatchWarmPrecheck(
 	type warmHit struct {
 		staging  string
 		prepared *build.Prepared
+		coverage coverage.Report
 		logs     bytes.Buffer
 	}
 	hits := make([]*warmHit, len(targets))
@@ -277,8 +279,9 @@ func tryBatchWarmPrecheck(
 				IDMap:            isolated.idMap,
 				RunNetwork:       isolated.network,
 				GoProxyCache:     goProxyCfg,
-				TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
-					return tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, &hit.logs, recordPhase)
+				TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, reused bool, err error) {
+					digest, hit.coverage, reused, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, &hit.logs, recordPhase)
+					return digest, reused, err
 				},
 			})
 			if err != nil || !ok || prepared == nil {
@@ -305,7 +308,7 @@ func tryBatchWarmPrecheck(
 			}
 		}
 		emitEv(batchEvent{Event: "start", Index: i, ID: target.ID})
-		r, _, err := writeBuildReceipt(h.staging, target.Platform, h.prepared.Result, h.prepared.ReusedDigest, true)
+		r, _, err := writeBuildReceipt(h.staging, target.Platform, h.prepared.Result, h.prepared.ReusedDigest, true, h.coverage)
 		if err != nil {
 			return false, err
 		}
@@ -412,6 +415,7 @@ type catalogWork struct {
 	cancel     context.CancelFunc
 	hasTimeout bool
 	prepared   *build.Prepared
+	coverage   coverage.Report // Of a reused digest.
 	staging    string
 }
 
@@ -471,7 +475,7 @@ func executeBatch(
 				Index:    index,
 				ID:       id,
 				Error:    failErr.Error(),
-				Code:     errcode.Of(failErr),
+				Code:     codeOf(failErr),
 				TimedOut: timedOut,
 			})
 			cancelBatch()
@@ -570,6 +574,7 @@ func runBatchTarget(
 	}
 
 	sbomPath := filepath.Join(staging, "sbom.cdx.json")
+	var report coverage.Report
 	prepared, buildErr := build.Prepare(targetCtx, build.Options{
 		Context:          target.Context,
 		Dockerfile:       target.Dockerfile,
@@ -590,8 +595,9 @@ func runBatchTarget(
 		IDMap:            isolated.idMap,
 		RunNetwork:       isolated.network,
 		GoProxyCache:     goProxyCfg,
-		TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (string, bool, error) {
-			return tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, stderr, recordPhase)
+		TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
+			digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, stderr, recordPhase)
+			return digest, hit, err
 		},
 	})
 	if buildErr != nil {
@@ -610,6 +616,7 @@ func runBatchTarget(
 		cancel:     targetCancel,
 		hasTimeout: target.Timeout > 0,
 		prepared:   prepared,
+		coverage:   report,
 		staging:    staging,
 	}
 	if catalogCh != nil {
@@ -650,30 +657,10 @@ func processBatchCatalog(
 	}
 
 	sbom := filepath.Join(job.staging, "sbom.cdx.json")
-	var digest string
-	var cached bool
-	var err error
-	if job.prepared.ReusedDigest != "" {
-		digest = job.prepared.ReusedDigest
-		cached = true
-	} else {
-		var usedCataloger, extraSHA string
-		if mode.usesNative() {
-			digest, cached, usedCataloger, extraSHA, err = fingerprintAndCatalogNative(catalogCtx, job.prepared, cache, engineSHA, syft, job.staging, sbom, mode, stderr)
-		} else {
-			usedCataloger = "syft"
-			digest, cached, err = fingerprintAndCatalog(
-				catalogCtx,
-				job.prepared.Root,
-				cache,
-				syft,
-				job.staging,
-				sbom,
-				job.prepared.SnapshotMissed,
-				stderr,
-				job.prepared.RecordPhase,
-			)
-		}
+	result := catalogResult{digest: job.prepared.ReusedDigest, cached: true, coverage: job.coverage}
+	if job.prepared.ReusedDigest == "" {
+		var err error
+		result, err = catalogBuild(catalogCtx, job.prepared, cache, engineSHA, syft, job.staging, sbom, mode, stderr)
 		if err != nil {
 			timedOut := job.hasTimeout && errors.Is(catalogCtx.Err(), context.DeadlineExceeded) && batchCtx.Err() == nil
 			if batchCtx.Err() == nil {
@@ -687,10 +674,10 @@ func processBatchCatalog(
 			}
 			return
 		}
-		writeStackDigest(cache, job.prepared.StackKey, digest, extraSHA, usedCataloger)
+		writeStackDigest(cache, job.prepared.StackKey, result.digest, result.extraSHA, result.cataloger)
 	}
 
-	r, _, err := writeBuildReceipt(job.staging, job.target.Platform, job.prepared.Result, digest, cached)
+	r, _, err := writeBuildReceipt(job.staging, job.target.Platform, job.prepared.Result, result.digest, result.cached, result.coverage)
 	if err != nil {
 		if batchCtx.Err() == nil {
 			recordFailure(job.index, job.target.ID, err, false)

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -35,17 +36,18 @@ func TestCatalogCachePublicationAndRepair(t *testing.T) {
 	root := t.TempDir()
 	cache := filepath.Join(root, "cache")
 	const document = `{"bomFormat":"CycloneDX","specVersion":"1.6","components":[]}`
+	gaps := coverage.Of([]string{"rpm-db"})
 	var calls atomic.Int32
 	var workers sync.WaitGroup
 	for i := range 2 {
 		workers.Go(func() {
 			output := filepath.Join(root, string(rune('a'+i))+".json")
-			_, err := cachedCatalog(t.Context(), cache, "key", output, func() error {
+			_, report, err := cachedCatalog(t.Context(), cache, "key", output, func() (coverage.Report, error) {
 				calls.Add(1)
-				return os.WriteFile(output, []byte(document), 0600)
+				return gaps, os.WriteFile(output, []byte(document), 0600)
 			})
-			if err != nil {
-				t.Error(err)
+			if err != nil || !reflect.DeepEqual(report, gaps) {
+				t.Errorf("catalog coverage: %+v, %v", report, err)
 			}
 			data, err := os.ReadFile(output)
 			if err != nil || string(data) != document {
@@ -57,22 +59,25 @@ func TestCatalogCachePublicationAndRepair(t *testing.T) {
 	if calls.Load() != 1 {
 		t.Fatal("concurrent catalogs executed more than once")
 	}
-	if err := os.WriteFile(filepath.Join(cache, "key", "sbom.cdx.json"), []byte("truncated"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	output := filepath.Join(root, "repaired.json")
-	hit, err := cachedCatalog(t.Context(), cache, "key", output, func() error {
-		calls.Add(1)
-		return os.WriteFile(output, []byte(document), 0600)
-	})
-	if err != nil || hit || calls.Load() != 2 {
-		t.Fatalf("corrupt catalog was not regenerated: hit=%t calls=%d error=%v", hit, calls.Load(), err)
+	for file, content := range map[string]string{"sbom.cdx.json": "truncated", "coverage.json": `{"complete":true}`} {
+		calls.Store(0)
+		if err := os.WriteFile(filepath.Join(cache, "key", file), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		hit, report, err := cachedCatalog(t.Context(), cache, "key", output, func() (coverage.Report, error) {
+			calls.Add(1)
+			return gaps, os.WriteFile(output, []byte(document), 0600)
+		})
+		if err != nil || hit || calls.Load() != 1 || !reflect.DeepEqual(report, gaps) {
+			t.Fatalf("changed %s was not regenerated: hit=%t calls=%d coverage=%+v error=%v", file, hit, calls.Load(), report, err)
+		}
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err = cachedCatalog(ctx, cache, "key", filepath.Join(root, "cancelled.json"), func() error {
+	_, _, err := cachedCatalog(ctx, cache, "key", filepath.Join(root, "cancelled.json"), func() (coverage.Report, error) {
 		t.Error("cancelled catalog ran")
-		return nil
+		return gaps, nil
 	})
 	if err != context.Canceled {
 		t.Fatalf("cancelled lookup: %v", err)
@@ -577,8 +582,8 @@ func TestFingerprintAndCatalogSpeculationAndCacheBehavior(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cachedCatalog(t.Context(), filepath.Join(cache, "sboms"), slowKey, filepath.Join(workspace, "seed.json"), func() error {
-		return os.WriteFile(filepath.Join(workspace, "seed.json"), raw1, 0o644)
+	if _, _, err := cachedCatalog(t.Context(), filepath.Join(cache, "sboms"), slowKey, filepath.Join(workspace, "seed.json"), func() (coverage.Report, error) {
+		return syftCoverage, os.WriteFile(filepath.Join(workspace, "seed.json"), raw1, 0o644)
 	}); err != nil {
 		t.Fatal(err)
 	}

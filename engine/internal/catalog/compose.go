@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"maps"
 	"path"
 	"slices"
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 )
 
 type compEntry struct {
@@ -33,7 +35,7 @@ type ComposeOptions struct {
 	ToolVersion         string
 	CacheVersion        string // engine identity SHA-256 scoping layer-catalog cache entries
 	AllowSSH2Helper     bool   // native build without Syft can report the verified Windows helper
-	FailOnUnsupported   bool   // return *UnsupportedEcosystemError when unsupported artifacts survive
+	FailOnUnsupported   bool   // return *UnsupportedEcosystemError instead of an inventory with gaps
 	SeparateNPMInstalls bool   // Syft reports a separate package for each installed npm manifest.
 	ExtraDocuments      [][]byte
 }
@@ -105,8 +107,8 @@ func (files bundleFiles) collect(layer *LayerSummary, isHidden func(string) bool
 // Compose merges LayerSummaries ordered TOP-TO-BOTTOM (index 0 is the topmost
 // layer, last index is the lowest base layer), applying whiteouts, opaque
 // directories, and path shadowing, resolves package dependencies, and emits
-// deterministic CycloneDX 1.6 JSON.
-func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
+// deterministic CycloneDX 1.6 JSON. The report lists what the inventory lacks.
+func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, coverage.Report, error) {
 	var osInfo *OSInfo
 	var debianVersion string
 	debFiles := make(dpkgFiles)
@@ -163,41 +165,36 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 		}
 	}
 
-	if opts.FailOnUnsupported && len(survivingUnsupported) > 0 {
-		var helpers map[string]bool
-		reasonSet := make(map[string]struct{})
-		for _, m := range survivingUnsupported {
-			if opts.AllowSSH2Helper && m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
-				if helpers == nil {
-					helpers = ssh2HelperPaths(surviving)
-				}
-				if helpers[m.Path] {
-					opts.SeparateNPMInstalls = true
-					surviving = append(surviving, Finding{
-						Path: m.Path, Type: "application", Ecosystem: "pe",
-						Name: "pagent", Version: "UNKNOWN", PackageType: "binary",
-						FoundBy:    "pe-binary-package-cataloger",
-						ExtraProps: []Property{{Name: "syft:package:metadataType", Value: "pe-binary"}},
-						SourceMeta: map[string]string{"cpe": "cpe:2.3:a:pagent:pagent:*:*:*:*:*:*:*:*"},
-					})
-					continue
-				}
+	var helpers map[string]bool
+	reasonSet := make(map[string]struct{})
+	for _, m := range survivingUnsupported {
+		if opts.AllowSSH2Helper && m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
+			if helpers == nil {
+				helpers = ssh2HelperPaths(surviving)
 			}
-			if m.RequiresUnowned {
-				if _, owned := ownedELFPaths[m.Path]; owned {
-					continue
-				}
+			if helpers[m.Path] {
+				opts.SeparateNPMInstalls = true
+				surviving = append(surviving, Finding{
+					Path: m.Path, Type: "application", Ecosystem: "pe",
+					Name: "pagent", Version: "UNKNOWN", PackageType: "binary",
+					FoundBy:    "pe-binary-package-cataloger",
+					ExtraProps: []Property{{Name: "syft:package:metadataType", Value: "pe-binary"}},
+					SourceMeta: map[string]string{"cpe": "cpe:2.3:a:pagent:pagent:*:*:*:*:*:*:*:*"},
+				})
+				continue
 			}
-			reasonSet[m.Reason] = struct{}{}
 		}
-		if len(reasonSet) > 0 {
-			reasons := make([]string, 0, len(reasonSet))
-			for r := range reasonSet {
-				reasons = append(reasons, r)
+		if m.RequiresUnowned {
+			if _, owned := ownedELFPaths[m.Path]; owned {
+				continue
 			}
-			slices.Sort(reasons)
-			return nil, &UnsupportedEcosystemError{Reasons: reasons}
 		}
+		reasonSet[m.Reason] = struct{}{}
+	}
+	reasons := slices.Sorted(maps.Keys(reasonSet))
+	report := coverage.Of(reasons)
+	if opts.FailOnUnsupported && !report.Complete {
+		return nil, report, Unsupported(reasons)
 	}
 
 	if osInfo != nil && osInfo.ID == "debian" && debianVersion != "" {
@@ -221,7 +218,7 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 	if len(files) > 0 {
 		doc, err := bundle.Document(files)
 		if err != nil {
-			return nil, err
+			return nil, report, err
 		}
 		if len(doc) > 0 {
 			surviving = append(surviving, parseEmbeddedCycloneDX("/usr/share/sbom/bomscan-bundled-js.cdx.json", doc)...)
@@ -455,9 +452,9 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, error) {
 	}
 	out, err := json.MarshalIndent(bom, "", "  ")
 	if err != nil {
-		return nil, err
+		return nil, report, err
 	}
-	return append(out, '\n'), nil
+	return append(out, '\n'), report, nil
 }
 
 // Only the published ssh2@1.17.0 helper has verified Syft metadata.

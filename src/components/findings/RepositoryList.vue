@@ -1,6 +1,7 @@
 <script setup lang="ts" vapor>
 import { computed } from 'vue'
 
+import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
 import type { FindingCounts } from '../../utils/findings-filters.ts'
 import { plural, severities } from '../../utils/findings-order.ts'
@@ -22,11 +23,19 @@ const byName = computed(() => new Map(repositories.map((entry) => [entry.reposit
 const most = computed(() => Math.max(1, ...counts.repositories.map((entry) => entry.total ?? 0)))
 const anyResults = computed(() => counts.repositories.some((entry) => entry.total !== null))
 
-/** The source and freshness of the repository's image findings. */
+/** The source, freshness and known gaps of the repository's image findings. */
 function images(entry: FeedRepository | undefined): { text: string; gap: boolean } | null {
   if (entry === undefined || entry.imageState === 'none') {
     return null
   }
+  const source = imageSource(entry)
+  const partial = incompleteImages(entry.images).length
+  return partial === 0
+    ? source
+    : { gap: true, text: `${source.text}, ${plural(partial, 'incomplete SBOM')}` }
+}
+
+function imageSource(entry: FeedRepository): { text: string; gap: boolean } {
   if (entry.contract === 'imported') {
     return { gap: false, text: `Imported, ${plural(entry.images.length, 'image')}` }
   }

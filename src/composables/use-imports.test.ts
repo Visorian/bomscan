@@ -127,6 +127,7 @@ it('parses /api/findings feeds with the imported contract and rejects unknown co
             source: 'file',
             reference: '/tmp/api.cdx.json',
             service: 'api',
+            coverage: null,
             unmatched: 0,
           },
         ],

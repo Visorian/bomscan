@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 )
 
 const (
@@ -79,6 +81,17 @@ type UnsupportedEcosystemError struct {
 
 func (e *UnsupportedEcosystemError) Error() string {
 	return "image contains ecosystems unsupported by native cataloger (" + strings.Join(e.Reasons, ", ") + "); pass --syft or install syft"
+}
+
+// Unsupported returns an *UnsupportedEcosystemError with its error code and gaps.
+func Unsupported(reasons []string) error {
+	return &errcode.Failure{
+		Code: errcode.UnsupportedEcosystem,
+		Err:  &UnsupportedEcosystemError{Reasons: reasons},
+		Details: struct {
+			Gaps []coverage.Gap `json:"gaps"`
+		}{coverage.Of(reasons).Gaps},
+	}
 }
 
 // LayerSummary captures all SBOM-relevant facts from a single filesystem or OCI

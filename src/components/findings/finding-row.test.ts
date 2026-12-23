@@ -71,6 +71,7 @@ it('formats imported targets cleanly and reports Imported snapshot for their bra
           source: 'file',
           reference: '/tmp/api.cdx.json',
           service: 'api',
+          coverage: null,
           unmatched: 0,
         },
       ],

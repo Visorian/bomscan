@@ -36,7 +36,7 @@ func scan(ctx context.Context, dir, version string) error {
 	if err != nil {
 		return err
 	}
-	data, err := catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
+	data, _, err := catalog.Compose([]*catalog.LayerSummary{layer}, catalog.ComposeOptions{
 		SourceName: "filesystem@" + digest.String(), SourceType: "file", ToolVersion: version,
 		FailOnUnsupported: true, ExtraDocuments: [][]byte{nil, doc},
 	})

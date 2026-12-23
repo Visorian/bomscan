@@ -421,6 +421,79 @@ it('imports bundles with the metadata of current writers and the labels of earli
   ])
 })
 
+function bundleOf(images: unknown[]) {
+  return { images, schema: 'bomscan.sboms/v1' }
+}
+
+it('keeps complete, incomplete and unknown coverage apart from import to dashboard', async () => {
+  const gap = { classifier: 'postgres', code: 'unsupported-classifier' }
+  const later = { code: 'later-code', detail: 'ignored' }
+
+  const target = 'bundle-coverage'
+  // The registry path reads the bundle the engine wrote, the local one a file the user supplied.
+  const ociSbom: OciSbomRunner = async () => ({
+    bundle: bundleOf([
+      { ...bundleImage('db'), coverage: { complete: false, gaps: [gap, later] } },
+      { ...bundleImage('native'), coverage: { complete: true } },
+    ]),
+    receipt: {
+      items: [],
+      output: { file: 'bomscan-sboms.json', sha256: 'a'.repeat(64) },
+      platform: { architecture: 'amd64', os: 'linux' },
+      raw: '{}',
+      schemaVersion: 'bomscan.sbom-receipt/v1',
+      verified: false,
+    },
+  })
+  await importTarget(
+    { database, engine: stubEngine(), ociSbom },
+    {
+      items: [
+        { document: bundleOf([bundleImage('attested')]) },
+        { reference: 'registry.example/db:1' },
+      ],
+      match: false,
+      target,
+    },
+  )
+
+  const complete = { complete: true, gaps: [] }
+  const incomplete = {
+    complete: false,
+    gaps: [
+      { ...gap, ecosystem: null },
+      { classifier: null, code: 'later-code', ecosystem: null },
+    ],
+  }
+  const expected = [
+    ['attested', null],
+    ['db', incomplete],
+    ['native', complete],
+  ]
+  const feed = parseFindingsFeed(structuredClone(await findingsFeed(database, emptySelection)))
+  const entry = feed.repositories.find((item) => item.repository === importStorageKey(target))
+  expect(entry?.images.map((image) => [image.service, image.coverage])).toStrictEqual(expected)
+  const overview = await inventoryOverview({
+    database,
+    settings: { selection: () => emptySelection },
+  })
+  const inventory = overview.repositories.find(
+    (item) => item.repository === importStorageKey(target),
+  )
+  expect(inventory?.services.map((item) => [item.service, item.coverage])).toStrictEqual(expected)
+
+  await expect(
+    importTarget(
+      { database, engine: stubEngine() },
+      {
+        document: bundleOf([{ ...bundleImage('db'), coverage: { complete: true, gaps: [gap] } }]),
+        match: false,
+        target,
+      },
+    ),
+  ).rejects.toThrow('Bundle image "db" has invalid coverage')
+})
+
 it(
   'isolates same-named imported targets from GitHub repos, survives refresh pruning, and preserves previous inventory on failure',
   async () => {
@@ -457,6 +530,7 @@ it(
                 version: '1.0.0',
               },
             ],
+            coverage: null,
             digest: `sha256:${'1'.repeat(64)}`,
             provenance: null,
             reference: 'ghcr.io/visorian/shared:main',

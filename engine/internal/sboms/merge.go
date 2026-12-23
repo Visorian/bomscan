@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 )
 
 // Merger combines bundles into one. The result depends only on what was added,
@@ -124,7 +126,10 @@ func (m *Merger) addImage(image map[string]any) error {
 	return nil
 }
 
-var errTooLarge = fmt.Errorf("merged bundle exceeds the %d bytes Bomscan reads", MaxBytes)
+var errTooLarge = &errcode.Failure{
+	Code: errcode.LimitExceeded,
+	Err:  fmt.Errorf("merged bundle exceeds the %d bytes Bomscan reads", MaxBytes),
+}
 
 // Bundle returns the merged bundle, with generator as the tool that wrote it.
 func (m *Merger) Bundle(generator Generator) ([]byte, error) {

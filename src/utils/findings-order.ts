@@ -7,6 +7,7 @@ import type { Severity } from '../../packages/matching/src/osv-findings.ts'
  * development needs, each by severity. An inventory that is missing or stale leaves "not in an
  * image" unknown, and even a read one can't prove absence: bundles can lose package identities.
  */
+import { incompleteImages } from '../../shared/coverage.ts'
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
 import { isRelease } from './releases.ts'
 
@@ -73,10 +74,12 @@ function unobserved(repository: FeedRepository | undefined): Omit<Exposure, 'tie
     }
   }
   const unmatched = repository.images.reduce((total, image) => total + image.unmatched, 0)
+  const partial = incompleteImages(repository.images)
   const limits = [
     repository.contract === 'bomscan-engine'
       ? 'bomscan computed the inventory by rebuilding the Dockerfiles, which can resolve other versions than an earlier image'
       : '',
+    partial.length > 0 ? `the inventory is incomplete for ${partial.join(', ')}` : '',
     unmatched > 0 ? `${plural(unmatched, 'component')} had no identity OSV can match` : '',
     'bundles can lose package names and versions',
   ].filter((limit) => limit !== '')

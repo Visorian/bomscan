@@ -14,6 +14,7 @@ import { join, posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
 
+import { coverageOf } from '../shared/coverage.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
 import { checkoutCommit } from './build-context.ts'
 import type { CheckedOut } from './build-context.ts'
@@ -192,8 +193,10 @@ function computedImage(
     throw new Error(`${dockerfile.path}: the engine built ${built}, not the requested ${platform}.`)
   }
   const sbom: unknown = parse(result.document)
+  const raw = parse(receipt.raw)
   return {
     components: components(fields(sbom).get('components')),
+    coverage: coverageOf(fields(raw).get('coverage')),
     digest: null,
     provenance: {
       approach:
@@ -207,7 +210,7 @@ function computedImage(
       engine: tools.engine,
       filesystemDigest: receipt.filesystemDigest,
       platform,
-      receipt: parse(receipt.raw),
+      receipt: raw,
       ...(tools.runtime === undefined ? {} : { runtime: tools.runtime }),
       ...(tools.syft === undefined ? {} : { syft: tools.syft }),
       tags: checkout.tags,

@@ -21,6 +21,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/cachefs"
 	"github.com/Visorian/bomscan/engine/internal/catalog"
+	"github.com/Visorian/bomscan/engine/internal/coverage"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/rootfs"
 	"golang.org/x/sync/errgroup"
@@ -50,11 +51,19 @@ const (
 	catalogModeAuto   catalogMode = "auto"
 	catalogModeNative catalogMode = "native"
 	catalogModeSyft   catalogMode = "syft"
+	// catalogModePartial is auto that returns the native inventory with its gaps
+	// where auto fails.
+	catalogModePartial catalogMode = "partial"
 )
 
-func parseCatalogerMode(value string) (catalogMode, error) {
+const allowPartialUsage = "with --cataloger auto, return the native inventory with its gaps if Syft cannot complete it"
+
+func parseCatalogerMode(value string, allowPartial bool) (catalogMode, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "auto":
+		if allowPartial {
+			return catalogModePartial, nil
+		}
 		return catalogModeAuto, nil
 	case "native":
 		return catalogModeNative, nil
@@ -65,9 +74,7 @@ func parseCatalogerMode(value string) (catalogMode, error) {
 	}
 }
 
-func (m catalogMode) usesNative() bool {
-	return m == catalogModeAuto || m == catalogModeNative
-}
+func (m catalogMode) usesNative() bool { return m != catalogModeSyft }
 
 func extraDocsDigest(docs [][]byte) string {
 	if len(docs) == 0 {
@@ -92,7 +99,7 @@ func fetchCatalogKey(ctx context.Context, cacheRoot, syft, sourceName string) (s
 
 func nativeCatalogKey(ctx context.Context, cacheRoot, sourceName, extraSHA string, mode catalogMode, syft string) (string, error) {
 	modeTag := "image"
-	if mode == catalogModeAuto {
+	if mode != catalogModeNative {
 		modeTag = "image-auto"
 		// A scan without Syft can catalog the verified ssh2 helper
 		// natively. Never reuse that result in place of Syft metadata.
@@ -296,17 +303,28 @@ func writeStackDigest(cacheRoot, stackKey, digest, extraSHA, usedCataloger strin
 
 // readVerifiedCatalog can probe without locking. Published directories are
 // immutable and an incomplete or corrupt read is always a miss.
-func readVerifiedCatalog(directory string) []byte {
+func readVerifiedCatalog(directory string) ([]byte, coverage.Report) {
+	var report coverage.Report
 	data, err := os.ReadFile(filepath.Join(directory, "sbom.cdx.json"))
 	if err != nil {
-		return nil
+		return nil, report
+	}
+	encoded, err := os.ReadFile(filepath.Join(directory, "coverage.json"))
+	if err != nil || json.Unmarshal(encoded, &report) != nil || report.Check() != nil {
+		return nil, report
 	}
 	checksum, err := os.ReadFile(filepath.Join(directory, "sha256"))
-	sum := sha256.Sum256(data)
-	if err != nil || strings.TrimSpace(string(checksum)) != hex.EncodeToString(sum[:]) || validateSBOM(data) != nil {
-		return nil
+	if err != nil || strings.TrimSpace(string(checksum)) != catalogChecksum(data, encoded) || validateSBOM(data) != nil {
+		return nil, report
 	}
-	return data
+	return data, report
+}
+
+func catalogChecksum(sbom, report []byte) string {
+	h := sha256.New()
+	_, _ = h.Write(sbom)
+	_, _ = h.Write(report)
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // tryWarmDigestReuse attempts to satisfy a warm build (zero reachable snapshot
@@ -318,10 +336,10 @@ func tryWarmDigestReuse(
 	mode catalogMode,
 	stderr io.Writer,
 	recordPhase func(string, float64),
-) (string, bool, error) {
+) (digest string, report coverage.Report, hit bool, err error) {
 	entry, ok := readStackDigest(cacheRoot, stackKey)
 	if !ok {
-		return "", false, nil
+		return "", report, false, nil
 	}
 	used := entry.Cataloger
 	if used == "" {
@@ -329,105 +347,116 @@ func tryWarmDigestReuse(
 		if mode == catalogModeSyft {
 			used = "syft"
 		} else {
-			return "", false, nil
+			return "", report, false, nil
 		}
 	}
 	switch mode {
 	case catalogModeSyft:
-		if used != "syft" {
-			return "", false, nil
-		}
+		ok = used == "syft"
 	case catalogModeNative:
-		if used != "native" {
-			return "", false, nil
-		}
+		ok = used == "native"
 	case catalogModeAuto:
-		// Auto mode must never reuse an unchecked --cataloger=native SBOM.
-		if used != "auto" && used != "syft" {
-			return "", false, nil
-		}
+		// Auto mode must never reuse a --cataloger=native SBOM, which can have gaps.
+		ok = used == "auto" || used == "syft"
+	case catalogModePartial:
+		// With Syft at hand, a scan can still complete the inventory.
+		ok = used == "auto" || used == "syft" || used == "native" && syft == ""
+	}
+	if !ok {
+		return "", report, false, nil
 	}
 	catStart := time.Now()
 	sourceName := "filesystem@" + entry.FilesystemDigest
 	var key string
-	var err error
 	switch used {
-	case "auto", "native":
-		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, mode, syft)
+	case "auto":
+		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, catalogModeAuto, syft)
+	case "native":
+		key, err = nativeCatalogKey(ctx, cacheRoot, sourceName, entry.ExtraDocsSHA256, catalogModeNative, syft)
 	case "syft":
 		if syft == "" {
-			return "", false, nil
+			return "", report, false, nil
 		}
 		key, err = catalogKey(ctx, cacheRoot, syft, sourceName)
-	default:
-		return "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", report, false, err
 	}
-	data := readVerifiedCatalog(filepath.Join(cacheRoot, "sboms", key))
+	data, report := readVerifiedCatalog(filepath.Join(cacheRoot, "sboms", key))
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", report, false, err
 	}
 	if data == nil {
-		return "", false, nil
+		return "", report, false, nil
 	}
 	if err := os.WriteFile(sbom, data, 0644); err != nil {
-		return "", false, err
+		return "", report, false, err
 	}
 	fmt.Fprintln(stderr, "cached production SBOM")
 	if recordPhase != nil {
 		recordPhase("catalog", time.Since(catStart).Seconds())
 	}
-	return entry.FilesystemDigest, true, nil
+	return entry.FilesystemDigest, report, true, nil
 }
 
-func cachedCatalog(ctx context.Context, root, key, output string, produce func() error) (bool, error) {
+// cachedCatalog keeps the report of a scan beside its SBOM, so a hit has the
+// same gaps as the scan had.
+func cachedCatalog(ctx context.Context, root, key, output string, produce func() (coverage.Report, error)) (cached bool, report coverage.Report, err error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
-		return false, err
+		return false, report, err
 	}
 	unlock, err := cachefs.Lock(ctx, filepath.Join(root, key+".lock"))
 	if err != nil {
-		return false, err
+		return false, report, err
 	}
 	defer unlock()
 	directory := filepath.Join(root, key)
-	if data := readVerifiedCatalog(directory); data != nil {
+	if data, report := readVerifiedCatalog(directory); data != nil {
 		if err := ctx.Err(); err != nil {
-			return false, err
+			return false, report, err
 		}
-		return true, os.WriteFile(output, data, 0644)
+		return true, report, os.WriteFile(output, data, 0644)
 	}
 	if err := os.RemoveAll(directory); err != nil {
-		return false, err
+		return false, report, err
 	}
-	if err := produce(); err != nil {
-		return false, err
+	report, err = produce()
+	if err != nil {
+		return false, report, err
 	}
 	data, err := os.ReadFile(output)
 	if err != nil {
-		return false, err
+		return false, report, err
 	}
 	if err := validateSBOM(data); err != nil {
-		return false, err
+		return false, report, err
 	}
-	sum := sha256.Sum256(data)
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		return false, report, err
+	}
 	temporary, err := os.MkdirTemp(root, ".catalog-")
 	if err != nil {
-		return false, err
+		return false, report, err
 	}
 	defer os.RemoveAll(temporary)
 	if err := os.WriteFile(filepath.Join(temporary, "sbom.cdx.json"), data, 0644); err != nil {
-		return false, err
+		return false, report, err
 	}
-	if err := os.WriteFile(filepath.Join(temporary, "sha256"), []byte(hex.EncodeToString(sum[:])+"\n"), 0600); err != nil {
-		return false, err
+	if err := os.WriteFile(filepath.Join(temporary, "coverage.json"), encoded, 0600); err != nil {
+		return false, report, err
+	}
+	if err := os.WriteFile(filepath.Join(temporary, "sha256"), []byte(catalogChecksum(data, encoded)+"\n"), 0600); err != nil {
+		return false, report, err
 	}
 	if err := ctx.Err(); err != nil {
-		return false, err
+		return false, report, err
 	}
-	return false, os.Rename(temporary, directory)
+	return false, report, os.Rename(temporary, directory)
 }
+
+// syftCoverage is the report of a successful Syft scan. Syft names no gaps.
+var syftCoverage = coverage.Report{Complete: true}
 
 type catalogReader struct {
 	ctx    context.Context
@@ -561,11 +590,11 @@ func fingerprintAndCatalog(
 		if err != nil {
 			return "", false, err
 		}
-		cached, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() error {
+		cached, _, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() (coverage.Report, error) {
 			if err := runSyft(ctx, syft, staging, "dir:"+root, sourceName, sbom, false, stderr); err != nil {
-				return err
+				return syftCoverage, err
 			}
-			return bundle.Merge(ctx, root, sbom)
+			return syftCoverage, bundle.Merge(ctx, root, sbom)
 		})
 		if err != nil {
 			return "", false, err
@@ -628,31 +657,31 @@ func fingerprintAndCatalog(
 	if err != nil {
 		return "", false, err
 	}
-	cached, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() error {
+	cached, _, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() (coverage.Report, error) {
 		if err := joinSpec(); err != nil {
 			if specStderr.Len() > 0 {
 				_, _ = stderr.Write(specStderr.Bytes())
 			}
-			return err
+			return syftCoverage, err
 		}
 		if specStderr.Len() > 0 {
 			_, _ = stderr.Write(specStderr.Bytes())
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return syftCoverage, err
 		}
 		raw, err := os.ReadFile(specOut)
 		if err != nil {
-			return err
+			return syftCoverage, err
 		}
 		finalized, err := setSourceName(raw, sourceName)
 		if err != nil {
-			return err
+			return syftCoverage, err
 		}
 		if err := os.WriteFile(sbom, finalized, 0644); err != nil {
-			return err
+			return syftCoverage, err
 		}
-		return bundle.Merge(ctx, root, sbom)
+		return syftCoverage, bundle.Merge(ctx, root, sbom)
 	})
 	if err != nil {
 		return "", false, err
@@ -670,48 +699,53 @@ func fingerprintAndCatalog(
 	return digest, cached, nil
 }
 
+// catalogResult is a build's fingerprint and the origin of its SBOM.
+type catalogResult struct {
+	digest    string
+	cached    bool
+	cataloger string // As recorded in a stack digest.
+	extraSHA  string
+	coverage  coverage.Report
+}
+
+func catalogBuild(
+	ctx context.Context,
+	prepared *build.Prepared,
+	cacheRoot, engineSHA, syft, staging, sbom string,
+	mode catalogMode,
+	stderr io.Writer,
+) (catalogResult, error) {
+	if mode.usesNative() {
+		return fingerprintAndCatalogNative(ctx, prepared, cacheRoot, engineSHA, syft, staging, sbom, mode, stderr)
+	}
+	return syftResult(fingerprintAndCatalog(ctx, prepared.Root, cacheRoot, syft, staging, sbom, prepared.SnapshotMissed, stderr, prepared.RecordPhase))
+}
+
+func syftResult(digest string, cached bool, err error) (catalogResult, error) {
+	return catalogResult{digest: digest, cached: cached, cataloger: "syft", coverage: syftCoverage}, err
+}
+
 // fingerprintAndCatalogNative computes the canonical filesystem digest while
 // concurrently scanning uncached immutable overlay layers using Bomscan's
 // native in-process layer-native cataloger. In auto mode, if surviving layers
 // contain ecosystems unsupported by the native cataloger (RPM, ALPM, Portage,
 // Java archives, or unowned Python/Java runtimes), it fails closed by falling
 // back to Syft (or returning an explicit error when Syft is unavailable).
+// Partial mode returns the native inventory with its gaps instead of failing.
 func fingerprintAndCatalogNative(
 	ctx context.Context,
 	prepared *build.Prepared,
 	cacheRoot, engineSHA, syft, staging, sbom string,
 	mode catalogMode,
 	stderr io.Writer,
-) (digest string, cached bool, usedCataloger string, extraSHA string, err error) {
-	failOnUnsupported := mode == catalogModeAuto
-	nativeTag := "native"
-	if failOnUnsupported {
-		nativeTag = "auto"
-	}
-
-	fallbackToSyft := func(unsupErr error) (string, bool, string, string, error) {
-		syftBin := syft
-		if syftBin != "" {
-			if looked, lookErr := exec.LookPath(syftBin); lookErr == nil {
-				syftBin = looked
-			} else {
-				syftBin = ""
-			}
-		}
-		if syftBin == "" {
-			return "", false, "", "", unsupErr
-		}
-		fmt.Fprintf(stderr, "native cataloger falling back to syft: %v\n", unsupErr)
-		scanRoot, cleanup, mErr := prepared.MaterializeForSyft()
-		if mErr != nil {
-			return "", false, "", "", mErr
+) (catalogResult, error) {
+	fallbackToSyft := func(syftBin string) (result catalogResult, err error) {
+		scanRoot, cleanup, err := prepared.MaterializeForSyft()
+		if err != nil {
+			return result, err
 		}
 		defer func() { err = errors.Join(err, cleanup()) }()
-		d, c, sErr := fingerprintAndCatalog(ctx, scanRoot, cacheRoot, syftBin, staging, sbom, prepared.SnapshotMissed, stderr, prepared.RecordPhase)
-		if sErr != nil {
-			return "", false, "", "", sErr
-		}
-		return d, c, "syft", "", nil
+		return syftResult(fingerprintAndCatalog(ctx, scanRoot, cacheRoot, syftBin, staging, sbom, prepared.SnapshotMissed, stderr, prepared.RecordPhase))
 	}
 
 	// Only start a speculative layer scan on a snapshot miss. A cached SBOM
@@ -735,6 +769,7 @@ func fingerprintAndCatalogNative(
 	// cache key or making the evidence available to the Syft fallback.
 	readers, readCtx := errgroup.WithContext(ctx)
 	var bundleDoc []byte
+	var digest string
 	readers.Go(func() error {
 		started := time.Now()
 		doc, err := bundle.CollectDocument(readCtx, prepared.Root)
@@ -756,51 +791,69 @@ func fingerprintAndCatalogNative(
 		return nil
 	})
 	if err := readers.Wait(); err != nil {
-		return "", false, "", "", err
+		return catalogResult{}, err
 	}
 	if len(bundleDoc) > 0 {
 		prepared.ExtraDocuments = append(prepared.ExtraDocuments, bundleDoc)
 	}
-	extraSHA = extraDocsDigest(prepared.ExtraDocuments)
+	extraSHA := extraDocsDigest(prepared.ExtraDocuments)
 	sourceName := "filesystem@" + digest
 
-	catStart := time.Now()
-	key, err := nativeCatalogKey(ctx, cacheRoot, sourceName, extraSHA, mode, syft)
-	if err != nil {
-		return "", false, "", "", err
-	}
-	cached, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() error {
-		opts := catalog.ComposeOptions{
-			SourceName:        sourceName,
-			SourceType:        "file",
-			ToolVersion:       version,
-			CacheVersion:      engineSHA,
-			FailOnUnsupported: failOnUnsupported,
-			AllowSSH2Helper:   syft == "",
-			ExtraDocuments:    prepared.ExtraDocuments,
+	native := func(mode catalogMode) (catalogResult, error) {
+		catStart := time.Now()
+		result := catalogResult{digest: digest, cataloger: "native", extraSHA: extraSHA}
+		failOnUnsupported := mode != catalogModeNative
+		if failOnUnsupported {
+			result.cataloger = "auto"
 		}
-		if !prepared.SnapshotMissed {
-			return catalog.CatalogOverlayLayers(ctx, cacheRoot, prepared.Layers, prepared.LayerKeys, sbom, opts)
-		}
-		if err := scan.Wait(); err != nil {
-			return err
-		}
-		data, err := catalog.Compose(summaries, opts)
+		key, err := nativeCatalogKey(ctx, cacheRoot, sourceName, extraSHA, mode, syft)
 		if err != nil {
-			return err
+			return result, err
 		}
-		return os.WriteFile(sbom, data, 0o644)
-	})
-	if err != nil {
-		var unsup *catalog.UnsupportedEcosystemError
-		if failOnUnsupported && errors.As(err, &unsup) {
-			return fallbackToSyft(err)
+		result.cached, result.coverage, err = cachedCatalog(ctx, filepath.Join(cacheRoot, "sboms"), key, sbom, func() (coverage.Report, error) {
+			opts := catalog.ComposeOptions{
+				SourceName:        sourceName,
+				SourceType:        "file",
+				ToolVersion:       version,
+				CacheVersion:      engineSHA,
+				FailOnUnsupported: failOnUnsupported,
+				AllowSSH2Helper:   failOnUnsupported && syft == "",
+				ExtraDocuments:    prepared.ExtraDocuments,
+			}
+			if !prepared.SnapshotMissed {
+				return catalog.CatalogOverlayLayers(ctx, cacheRoot, prepared.Layers, prepared.LayerKeys, sbom, opts)
+			}
+			if err := scan.Wait(); err != nil {
+				return coverage.Report{}, err
+			}
+			data, report, err := catalog.Compose(summaries, opts)
+			if err != nil {
+				return report, err
+			}
+			return report, os.WriteFile(sbom, data, 0o644)
+		})
+		if err != nil {
+			return result, err
 		}
-		return "", false, "", "", err
+		if result.cached {
+			fmt.Fprintln(stderr, "cached production SBOM")
+		}
+		prepared.RecordPhase("catalog", time.Since(catStart).Seconds())
+		return result, nil
 	}
-	if cached {
-		fmt.Fprintln(stderr, "cached production SBOM")
+
+	result, err := native(mode)
+	var unsupported *catalog.UnsupportedEcosystemError
+	if !errors.As(err, &unsupported) {
+		return result, err
 	}
-	prepared.RecordPhase("catalog", time.Since(catStart).Seconds())
-	return digest, cached, nativeTag, extraSHA, nil
+	if syftBin, lookErr := exec.LookPath(syft); syft != "" && lookErr == nil {
+		fmt.Fprintf(stderr, "native cataloger falling back to syft: %v\n", err)
+		result, err = fallbackToSyft(syftBin)
+	}
+	if err == nil || mode != catalogModePartial || ctx.Err() != nil {
+		return result, err
+	}
+	fmt.Fprintf(stderr, "returning a partial inventory: %v\n", err)
+	return native(catalogModeNative)
 }

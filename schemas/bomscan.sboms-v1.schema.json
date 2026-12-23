@@ -59,6 +59,7 @@
         },
         "platform": { "$ref": "#/$defs/platform" },
         "verification": { "$ref": "#/$defs/verification" },
+        "coverage": { "$ref": "#/$defs/coverage" },
         "sbom": {
           "description": "The image's SBOM. The engine and the server read CycloneDX only. A direct browser import can hold an SPDX 2 document.",
           "type": "object",
@@ -135,6 +136,42 @@
         }
       }
     },
-    "check": { "enum": ["verified", "failed", "not-checked"] }
+    "check": { "enum": ["verified", "failed", "not-checked"] },
+    "coverage": {
+      "description": "Whether the SBOM lists every package its cataloger can find. Missing means unknown, never complete.",
+      "type": "object",
+      "required": ["complete"],
+      "properties": {
+        "complete": { "type": "boolean" },
+        "gaps": {
+          "description": "What the SBOM is known to lack.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/gap" }
+        }
+      },
+      "if": { "properties": { "complete": { "const": true } } },
+      "then": { "properties": { "gaps": { "maxItems": 0 } } }
+    },
+    "gap": {
+      "type": "object",
+      "required": ["code"],
+      "properties": {
+        "code": {
+          "description": "unsupported-ecosystem, unsupported-classifier, or a code a later version adds. docs/engine.md lists them.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ecosystem": {
+          "description": "The package ecosystem the cataloger does not support, such as java-archive.",
+          "type": "string",
+          "minLength": 1
+        },
+        "classifier": {
+          "description": "The software the image holds as a binary without package metadata, such as postgres.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
   }
 }

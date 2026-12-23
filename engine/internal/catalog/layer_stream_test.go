@@ -110,10 +110,10 @@ func TestSpoolELF(t *testing.T) {
 func TestOversizedMapRemovedByOverlay(t *testing.T) {
 	base := &LayerSummary{Bundles: map[string]*bundle.Artifact{"app/main.js.map": {OversizedMap: true}}}
 	top := &LayerSummary{Whiteouts: []string{"/app/main.js.map"}}
-	if _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{}); err != nil {
+	if _, _, err := Compose([]*LayerSummary{top, base}, ComposeOptions{}); err != nil {
 		t.Fatalf("hidden map blocked the scan: %v", err)
 	}
-	if _, err := Compose([]*LayerSummary{base}, ComposeOptions{}); err == nil {
+	if _, _, err := Compose([]*LayerSummary{base}, ComposeOptions{}); err == nil {
 		t.Fatal("expected an error for a visible oversized map")
 	}
 }

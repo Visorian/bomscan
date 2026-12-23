@@ -1,6 +1,7 @@
 <script setup lang="ts" vapor>
 import { computed, shallowRef, useId, watch } from 'vue'
 
+import { incompleteImages } from '../../../shared/coverage.ts'
 import {
   direct,
   pages,
@@ -43,6 +44,7 @@ import FindingsFilters from './FindingsFilters.vue'
 import FindingsSort from './FindingsSort.vue'
 import FindingsSummary from './FindingsSummary.vue'
 import FindingsTable from './FindingsTable.vue'
+import NoFindings from './NoFindings.vue'
 import PendingScans from './PendingScans.vue'
 import RepositoryList from './RepositoryList.vue'
 import ScanStatus from './ScanStatus.vue'
@@ -222,6 +224,14 @@ const incompleteImports = computed(() =>
       entry.imageError &&
       (!selectedRepository.value || selectedRepository.value === entry),
   ),
+)
+const shownRepositories = computed(() =>
+  selectedRepository.value ? [selectedRepository.value] : repositories.value,
+)
+const incompleteInventories = computed(() =>
+  shownRepositories.value
+    .map((entry) => ({ images: incompleteImages(entry.images), repository: entry.repository }))
+    .filter((entry) => entry.images.length > 0),
 )
 const incomplete = computed(() =>
   repositories.value.filter(
@@ -449,7 +459,11 @@ function refreshed(value: number): string {
     <template v-if="feed && repositories.length > 0">
       <div
         v-if="
-          matchErrors.length || incomplete.length || failedReads.length || incompleteImports.length
+          matchErrors.length ||
+          incomplete.length ||
+          failedReads.length ||
+          incompleteImports.length ||
+          incompleteInventories.length
         "
         class="findings-notices"
       >
@@ -481,6 +495,18 @@ function refreshed(value: number): string {
         <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
           <AppIcon name="warning" />
           <span>{{ repositoryLabel(entry.repository) }}: {{ entry.imageError }}</span>
+        </p>
+        <p
+          v-for="entry in incompleteInventories"
+          :key="entry.repository"
+          class="notice"
+          role="status"
+        >
+          <AppIcon name="warning" />
+          <span
+            >{{ repositoryLabel(entry.repository) }}: the image inventory is incomplete for
+            {{ entry.images.join(', ') }}. Some findings may be missing.</span
+          >
         </p>
         <p v-for="entry in matchErrors" :key="entry.repository" class="notice error">
           <AppIcon name="warning" /><span
@@ -712,22 +738,17 @@ function refreshed(value: number): string {
             </p>
             <button type="button" class="button" @click="clear">Clear search and filters</button>
           </div>
-          <div
-            v-else-if="
-              matchErrors.length || incomplete.length || limits.length || failedReads.length
+          <NoFindings
+            v-else
+            class="findings-empty"
+            :incomplete="
+              matchErrors.length > 0 ||
+              incomplete.length > 0 ||
+              limits.length > 0 ||
+              failedReads.length > 0
             "
-            class="empty-state findings-empty"
-          >
-            <h2>Scan incomplete</h2>
-            <p>Some packages could not be checked. Review the scan details and refresh to retry.</p>
-          </div>
-          <div v-else class="empty-state findings-empty">
-            <h2>No known vulnerability</h2>
-            <p>
-              The last match found no known vulnerability in what was read. Lockfiles that couldn't
-              be read and images without an artifact aren't covered.
-            </p>
-          </div>
+            :repositories="shownRepositories"
+          />
           <section
             v-if="unmatchedIgnores.length"
             class="findings-ignores"

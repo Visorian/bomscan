@@ -204,6 +204,7 @@ async function runReport(env: Env, services: Services = {}): Promise<RunResult> 
         reasons: finalReasons,
         schema: 'bomscan.report/v1',
         scope,
+        unknownCoverage: selection.unknownCoverage,
       },
       null,
       2,

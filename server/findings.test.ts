@@ -695,6 +695,7 @@ it(
         images: [
           {
             components: components(rawSbom.components),
+            coverage: null,
             digest: null,
             provenance: null,
             reference: 'Dockerfile@aaaaaaaaaaaa',
@@ -801,6 +802,7 @@ it(
         images: [
           {
             components: components(sbom.components),
+            coverage: null,
             digest: null,
             provenance: null,
             reference: 'Dockerfile@bbbbbbbbbbbb',

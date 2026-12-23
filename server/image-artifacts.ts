@@ -3,6 +3,8 @@ import { nodeRuntimeVersion } from '../packages/matching/src/package-identity.ts
  * Finds the newest `bomscan-sboms.json` artifact a repository's default branch published, and
  * reads it.
  */
+import { coverageOf } from '../shared/coverage.ts'
+import type { Coverage } from '../shared/coverage.ts'
 import { array, fields, number, parse, string, timestamp } from '../shared/json.ts'
 import { sbomSource } from '../shared/sbom-source.ts'
 import type { InventorySource } from '../shared/sbom-source.ts'
@@ -117,6 +119,8 @@ interface InventoryImage {
   readonly source: InventorySource
   /** How bomscan computed it, for the engine's SBOMs; null for CI's. */
   readonly provenance: ComputedProvenance | null
+  /** Whether the SBOM is complete; null when its bundle or receipt doesn't say. */
+  readonly coverage: Coverage | null
   /** The image's CycloneDX document as the artifact embedded it. */
   readonly sbom: unknown
   readonly components: readonly Component[]
@@ -306,8 +310,17 @@ function sbomsImage(value: unknown, index: number, options: SbomsOptions): Inven
     throw options.invalid(`Bundle image "${service}" is missing a reference.`)
   }
   const { components: read, document } = options.document(image.get('sbom'))
+  let coverage: Coverage | null
+  try {
+    coverage = coverageOf(image.get('coverage'))
+  } catch (error) {
+    throw options.invalid(
+      `Bundle image "${service}" has invalid coverage. ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
   return {
     components: read,
+    coverage,
     digest: optionalString(image.get('digest')),
     provenance: null,
     reference,

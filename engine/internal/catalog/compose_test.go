@@ -34,7 +34,7 @@ func TestVisibleSSH2HelperInAutoCatalog(t *testing.T) {
 	requireFallback := func(layers ...*LayerSummary) {
 		t.Helper()
 		var unsupported *UnsupportedEcosystemError
-		if _, err := Compose(layers, auto); !errors.As(err, &unsupported) || !slices.Contains(unsupported.Reasons, "pe-dotnet-binary") {
+		if _, _, err := Compose(layers, auto); !errors.As(err, &unsupported) || !slices.Contains(unsupported.Reasons, "pe-dotnet-binary") {
 			t.Fatalf("expected PE fallback, got %v", err)
 		}
 	}
@@ -56,10 +56,10 @@ func TestVisibleSSH2HelperInAutoCatalog(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Preserve Syft's richer package metadata when it is available.
-	if _, err := Compose([]*LayerSummary{&upper, base}, ComposeOptions{FailOnUnsupported: true}); err == nil {
+	if _, _, err := Compose([]*LayerSummary{&upper, base}, ComposeOptions{FailOnUnsupported: true}); err == nil {
 		t.Fatal("verified helper bypassed configured Syft")
 	}
-	data, err := Compose([]*LayerSummary{&upper, base}, auto)
+	data, _, err := Compose([]*LayerSummary{&upper, base}, auto)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestVisibleSSH2HelperInAutoCatalog(t *testing.T) {
 
 	// Hiding the helper restores the native npm deduplication policy.
 	hidden := &LayerSummary{Whiteouts: []string{helper}}
-	data, err = Compose([]*LayerSummary{hidden, &upper, base}, auto)
+	data, _, err = Compose([]*LayerSummary{hidden, &upper, base}, auto)
 	if err != nil {
 		t.Fatal(err)
 	}

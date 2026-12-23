@@ -112,6 +112,7 @@ it('stores every component of the SBOMs the action uploaded, and downloads an ar
     {
       components: 733,
       computed: null,
+      coverage: null,
       digest: 'sha256:cd58b396e427d1ee8cddcc3f3b7e8d8c2ba45755c5dd5b821b6e615e1ccf4586',
       packages: 245,
       reference:
@@ -123,6 +124,7 @@ it('stores every component of the SBOMs the action uploaded, and downloads an ar
     {
       components: 124,
       computed: null,
+      coverage: null,
       digest: 'sha256:587dd3ad24ef5997431f639f8644af2d3ab3efb93eac05c81186d949cd7a020d',
       packages: 9,
       reference:
