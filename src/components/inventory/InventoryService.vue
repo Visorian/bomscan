@@ -2,6 +2,7 @@
 import { computed, ref, useId } from 'vue'
 
 import type { Origin, ServiceComparison } from '../../../server/inventory.ts'
+import { coverageText } from '../../../shared/coverage.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import AppIcon from '../app/AppIcon.vue'
 import PackageTable from './PackageTable.vue'
@@ -68,7 +69,10 @@ function plural(count: number, one: string, many: string): string {
     <summary>
       <span class="service-name"
         ><b>{{ service.service }}</b
-        ><span v-if="service.computed" class="service-computed">Computed image</span></span
+        ><span v-if="service.computed" class="service-flag">Computed image</span
+        ><span v-if="service.coverage?.complete === false" class="service-flag"
+          >Incomplete</span
+        ></span
       >
       <span class="service-stat"
         ><b>{{ service.counts.components }}</b
@@ -187,6 +191,10 @@ function plural(count: number, one: string, many: string): string {
             {{ service.counts.withoutIdentity }} without a package identity
           </dd>
         </div>
+        <div>
+          <dt>Coverage</dt>
+          <dd>{{ coverageText(service.coverage) }}</dd>
+        </div>
       </dl>
 
       <section :aria-labelledby="`${ids}-undeclared`">
@@ -197,7 +205,7 @@ function plural(count: number, one: string, many: string): string {
           {{
             imported
               ? 'No packages with a recognized identity.'
-              : 'Every package in the image is declared by the lockfile.'
+              : 'Every package the SBOM lists is declared by the lockfile.'
           }}
         </p>
         <section v-for="group in filled" :key="group.origin" class="inventory-group">
@@ -339,7 +347,7 @@ summary:hover,
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.service-computed {
+.service-flag {
   color: var(--warning);
   font-size: var(--text-xs);
   font-weight: 700;

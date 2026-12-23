@@ -1,6 +1,7 @@
 <script setup lang="ts" vapor>
 import { computed, ref, useId, watch } from 'vue'
 
+import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
 import { apiRequest } from '../../composables/api-request.ts'
 import { direct, pages, modeName, modeSummary, routeUnavailable } from '../../composables/engine.ts'
@@ -270,6 +271,9 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
           >
           <span v-if="entry.images.length"
             >{{ plural(entry.images.length, 'image') }} · {{ producers(entry) }}</span
+          >
+          <span v-if="incompleteImages(entry.images).length" class="scan-warning"
+            >Incomplete SBOM: {{ incompleteImages(entry.images).join(', ') }}</span
           >
           <span v-if="entry.imageState === 'stale'" class="scan-warning"
             >Using the previous SBOM</span
