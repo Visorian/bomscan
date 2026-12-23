@@ -73,7 +73,7 @@ const INVENTORY_TABLES = [
   'imported_targets',
 ]
 
-/** The expected rows after migration 13 drops retired columns and 14 adds peer evidence. */
+/** The expected rows after migration 13 drops retired columns, 14 adds peers and 16 coverage. */
 function withoutDropped(table: string, rows: unknown): Record<string, unknown>[] {
   // Findings keep their `ecosystem`; only the components lose it.
   const dropped = new Set(
@@ -85,6 +85,9 @@ function withoutDropped(table: string, rows: unknown): Record<string, unknown>[]
     const kept = Object.fromEntries([...fields(row)].filter(([column]) => !dropped.has(column)))
     if (table === 'finding_locations') {
       kept['peer'] = 0
+    }
+    if (table === 'image_sboms') {
+      kept['coverage'] = null
     }
     return kept
   })

@@ -6,6 +6,8 @@
  */
 import type { Database } from '@tursodatabase/database'
 
+import { coverageOf } from '../shared/coverage.ts'
+import type { Coverage } from '../shared/coverage.ts'
 import { array, fields, nullable, number, parse, string } from '../shared/json.ts'
 import { inventoryInserts } from './database.ts'
 import { GitHubError } from './github.ts'
@@ -43,6 +45,8 @@ interface ImageCounts {
   readonly packages: number
   /** How bomscan computed the image's SBOM; null for an SBOM CI published. */
   readonly computed: ComputedProvenance | null
+  /** Whether the SBOM is complete; null for unknown. */
+  readonly coverage: Coverage | null
 }
 
 /** What a repository's images ship, as far as bomscan could read it. */
@@ -152,8 +156,9 @@ async function saveInventory(
             image.source,
             JSON.stringify(image.sbom),
             image.provenance === null ? null : JSON.stringify(image.provenance),
+            image.coverage === null ? null : JSON.stringify(image.coverage),
           ],
-          sql: 'INSERT INTO image_sboms VALUES (?, ?, ?, ?, ?, ?, ?)',
+          sql: 'INSERT INTO image_sboms VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
         },
         ...componentRows(repository, image.service, image.components),
       ]),
@@ -344,14 +349,14 @@ function provenanceOf(value: unknown): ComputedProvenance {
 
 async function imageCounts(database: Database, repository: string): Promise<ImageCounts[]> {
   const rows: unknown = await database.all(
-    `SELECT s.service, s.reference, s.digest, s.source, s.provenance,
+    `SELECT s.service, s.reference, s.digest, s.source, s.provenance, s.coverage,
        count(c.ordinal) AS components,
        count(c.ordinal) - count(c.package) AS unmatched,
        count(DISTINCT c.package) AS packages
      FROM image_sboms s
      LEFT JOIN image_components c ON c.repository = s.repository AND c.service = s.service
      WHERE s.repository = ?
-     GROUP BY s.service, s.reference, s.digest, s.source, s.provenance
+     GROUP BY s.service, s.reference, s.digest, s.source, s.provenance, s.coverage
      ORDER BY s.service`,
     repository,
   )
@@ -362,6 +367,7 @@ async function imageCounts(database: Database, repository: string): Promise<Imag
     return {
       components: number(row.get('components')),
       computed: provenance === null ? null : provenanceOf(parse(string(provenance))),
+      coverage: nullable(row.get('coverage'), (coverage) => coverageOf(parse(string(coverage)))),
       digest: digest === null ? null : string(digest),
       packages: number(row.get('packages')),
       reference: string(row.get('reference')),

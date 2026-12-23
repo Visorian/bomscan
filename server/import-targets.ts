@@ -509,6 +509,7 @@ function parseImportedDocument(
       images: [
         {
           components,
+          coverage: null,
           digest: null,
           provenance: null,
           reference: options.referenceFallback,
@@ -691,8 +692,9 @@ async function importTarget(deps: ImportDependencies, rawRequest: unknown): Prom
           image.source,
           JSON.stringify(image.sbom),
           null,
+          image.coverage === null ? null : JSON.stringify(image.coverage),
         ],
-        sql: 'INSERT INTO image_sboms VALUES (?, ?, ?, ?, ?, ?, ?)',
+        sql: 'INSERT INTO image_sboms VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       },
       ...componentRows(storageKey, image.service, image.components),
     )

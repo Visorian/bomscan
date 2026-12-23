@@ -1,3 +1,4 @@
+import { coverageOf } from '../../shared/coverage.ts'
 import type { FeedRepository, FeedImage } from '../../shared/findings-model.ts'
 import { importStorageKey } from '../../shared/import-keys.ts'
 import { array, fields, parse, string } from '../../shared/json.ts'
@@ -94,7 +95,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
     }
     const service = string(data.get('service') ?? name)
     const archive = data.get('source') === 'archive'
-    const platform = data.get('platform') ?? undefined
+    const cataloged = fields(data.get('record') ?? {})
     return [
       {
         label: archive ? 'bomscan Wasm' : 'file',
@@ -103,7 +104,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
           reference: service,
           source: archive ? 'engine' : 'file',
           generator,
-          ...(platform === undefined ? {} : { platform }),
+          ...Object.fromEntries(cataloged),
           verification,
           sbom: document,
         },
@@ -139,6 +140,7 @@ function localTarget(body: unknown, declarations?: Inventory): ScanInput {
       components: info.components,
       unmatched: info.skipped,
       computed: false,
+      coverage: coverageOf(image.get('coverage')),
     })
   }
   const document =

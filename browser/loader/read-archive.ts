@@ -2,12 +2,12 @@ import { parse } from '../../shared/json.ts'
 
 interface ArchiveScan {
   readonly document: unknown
-  /** The platform the image's config names, or null. */
-  readonly platform: unknown
+  /** What the cataloger says of the image besides its SBOM: its platform and coverage. */
+  readonly record: unknown
 }
 type ArchiveMessage =
   | { current: number; total: number }
-  | { json: string; platform: string }
+  | { json: string; record: string }
   | { error: string }
 
 /** Give only the dedicated cataloger the selected file. Its WebAssembly loads on demand. */
@@ -36,7 +36,7 @@ export async function readArchive(
         if ('current' in data) {
           progress(`Scanning ${file.name} · Layer ${data.current} of ${data.total}`)
         } else if ('json' in data) {
-          resolve({ document: parse(data.json), platform: parse(data.platform) })
+          resolve({ document: parse(data.json), record: parse(data.record) })
         } else {
           reject(new Error(data.error))
         }

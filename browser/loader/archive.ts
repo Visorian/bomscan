@@ -26,9 +26,9 @@ async function scan(file: File): Promise<void> {
     layerProgress: (current: number, total: number) => {
       postMessage({ current, total }, [])
     },
-    scanResult: (json: string, platform: string, error: string) => {
+    scanResult: (json: string, record: string, error: string) => {
       outcome.reported = true
-      postMessage(error === '' ? { json, platform } : { error }, [])
+      postMessage(error === '' ? { json, record } : { error }, [])
     },
   })
   await go.run(instance)

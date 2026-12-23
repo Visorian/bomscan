@@ -14,6 +14,8 @@ import type { Contract } from '../server/image-artifacts.ts'
 import type { ImportKind } from '../server/import-targets.ts'
 import type { CoveredLockfile, LockfileCoverage } from '../server/lockfile-coverage.ts'
 import type { ScannedBuild } from '../server/scanned-build.ts'
+import { coverageOf } from './coverage.ts'
+import type { Coverage } from './coverage.ts'
 import { array, boolean, fields, number, oneOf, optional, string } from './json.ts'
 import { parseRemediation } from './remediation-model.ts'
 import type { Remediation } from './remediation-model.ts'
@@ -34,6 +36,8 @@ interface FeedImage {
   readonly unmatched: number
   /** Whether bomscan computed its SBOM by rebuilding the Dockerfile, instead of CI publishing it. */
   readonly computed: boolean
+  /** Whether its SBOM is complete; null for unknown. */
+  readonly coverage: Coverage | null
 }
 
 /** What bomscan read of one repository, and how far that reaches. */
@@ -202,7 +206,7 @@ function lockfileStateOf(value: unknown): CoveredLockfile['state'] {
   throw new TypeError('Invalid lockfile state.')
 }
 
-function coverageOf(value: unknown): LockfileCoverage {
+function lockfileCoverageOf(value: unknown): LockfileCoverage {
   const data = fields(value)
   return {
     checkedAt: optional(data.get('checkedAt'), number),
@@ -247,13 +251,14 @@ function repository(value: unknown): FeedRepository {
       return {
         components: number(image.get('components')),
         computed: boolean(image.get('computed')),
+        coverage: coverageOf(image.get('coverage')),
         reference: string(image.get('reference')),
         service: string(image.get('service')),
         source: string(image.get('source')),
         unmatched: number(image.get('unmatched')),
       }
     }),
-    lockfiles: coverageOf(data.get('lockfiles')),
+    lockfiles: lockfileCoverageOf(data.get('lockfiles')),
     matchError: optional(data.get('matchError'), string),
     matchedAt: optional(data.get('matchedAt'), number),
     position: optional(data.get('position'), positionOf),

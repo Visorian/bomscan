@@ -102,7 +102,8 @@ interface Upload {
   readonly document: unknown
   readonly service?: string
   readonly source?: 'archive'
-  readonly platform?: unknown
+  /** What the cataloger says of an archive's image besides its SBOM. */
+  readonly record?: unknown
 }
 
 /** Inline documents have no server path to derive a service name from. */
@@ -118,8 +119,8 @@ async function readUpload(
     }
     progress(`Opening ${file.name} in WebAssembly…`)
     const { readArchive } = await import('../../browser/loader/read-archive.ts')
-    const { document, platform } = await readArchive(file, signal, progress)
-    return { document, service, ...(direct.value ? { source: 'archive', platform } : {}) }
+    const { document, record } = await readArchive(file, signal, progress)
+    return { document, service, ...(direct.value ? { source: 'archive', record } : {}) }
   }
   if (direct.value && file.size > JSON_LIMIT) {
     throw new Error(`Choose an SBOM up to 32 MiB. “${file.name}” exceeds this limit.`)

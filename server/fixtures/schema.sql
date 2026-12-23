@@ -68,7 +68,7 @@ CREATE TABLE image_inventories (repository TEXT PRIMARY KEY, branch TEXT NOT NUL
 
 CREATE TABLE image_reads (repository TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, error TEXT);
 
-CREATE TABLE image_sboms (repository TEXT NOT NULL, service TEXT NOT NULL, reference TEXT NOT NULL, digest TEXT, source TEXT NOT NULL, sbom TEXT, provenance TEXT, PRIMARY KEY (repository, service));
+CREATE TABLE image_sboms (repository TEXT NOT NULL, service TEXT NOT NULL, reference TEXT NOT NULL, digest TEXT, source TEXT NOT NULL, sbom TEXT, provenance TEXT, coverage TEXT, PRIMARY KEY (repository, service));
 
 CREATE TABLE imported_targets (name TEXT PRIMARY KEY, kind TEXT NOT NULL, imported_at INTEGER NOT NULL, metadata TEXT);
 

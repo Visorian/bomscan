@@ -536,6 +536,22 @@ it('records the platform and guest of an unkernel build and computes again when 
   expect(covers(native, commit, target, tools, null)).toBe(false)
 })
 
+it('takes the coverage of a computed image from its receipt, unknown for an earlier engine', () => {
+  const coverage = (receipt: string) =>
+    computedImage(
+      { ...recorded.dockerfile, context: '.' },
+      { document: recorded.document, receipt: parseReceipt(receipt) },
+      recorded.checkout,
+      recorded.tools,
+    ).coverage
+  const gaps = [{ classifier: null, code: 'unsupported-ecosystem', ecosystem: 'java-archive' }]
+  const receipt = Object.fromEntries(fields(parse(recorded.receipt)))
+  expect(coverage(recorded.receipt)).toBeNull()
+  expect(
+    coverage(JSON.stringify({ ...receipt, coverage: { complete: false, gaps } })),
+  ).toStrictEqual({ complete: false, gaps })
+})
+
 it('refuses an engine receipt for another platform than the one requested', () => {
   expect(() =>
     computedImage(
