@@ -1953,7 +1953,7 @@ func hasEnv(env []string, key string) bool {
 	return false
 }
 func setEnv(env []string, key, value string, unset bool) []string {
-	result := make([]string, 0, len(env)+1)
+	result := make([]string, 0, len(env))
 	for _, item := range env {
 		k, _, _ := strings.Cut(item, "=")
 		if k != key {
