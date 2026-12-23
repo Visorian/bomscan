@@ -7,7 +7,6 @@
 
 * **client:** derive Python and Rust CycloneDX inventories from pinned dependencies ([1724a92](https://github.com/Visorian/bomscan/commit/1724a926681e8169b8f1468e42ba38701e6e944a))
 * **client:** explain Python and Rust scan coverage in Findings ([4bd181d](https://github.com/Visorian/bomscan/commit/4bd181d032196ef0e217ba35e724215d6dd92551))
-* **client:** replace the relay with direct browser builds in Findings ([8aed65f](https://github.com/Visorian/bomscan/commit/8aed65f8f2d1e173c8b4122b2a5d4b528f6c1430))
 * **client:** replace the relay with direct browser builds in Findings ([e0b17e7](https://github.com/Visorian/bomscan/commit/e0b17e7186092b796a4f92add99939c4d8548dc7))
 * **client:** scan embedded Cargo inventories in local Linux binaries ([c1f62cc](https://github.com/Visorian/bomscan/commit/c1f62cca27ee2091e1f4ea69f5191e7d24f001e7)), closes [#38](https://github.com/Visorian/bomscan/issues/38)
 * **client:** scan pinned Python and Rust dependencies in Direct browser build ([a7efd35](https://github.com/Visorian/bomscan/commit/a7efd3567d3a24a48d53600a5a1557e2d00eef66))
