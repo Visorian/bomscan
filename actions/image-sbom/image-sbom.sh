@@ -288,11 +288,11 @@ engine_fetch() {
     fi
   # An engine without error codes. Remove this once every pinned engine has them.
   elif grep -qE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?/? does not match' "${engine_err}"; then
-    engine_code=platform-mismatch
+    engine_code="platform-mismatch"
     engine_platform="$(grep -oE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?' "${engine_err}" | head -n 1)"
     engine_platform="${engine_platform#image platform }"
   elif grep -q "image contains ecosystems unsupported by native cataloger" "${engine_err}"; then
-    engine_code=unsupported-ecosystem
+    engine_code="unsupported-ecosystem"
   fi
   return 1
 }
