@@ -843,7 +843,7 @@ func ResolveDirectSBOMArtifact(ctx context.Context, defaultService, reference st
 		platform = sel.Platform
 	} else if img, err := desc.Image(); err == nil {
 		if cfg, err := img.ConfigFile(); err == nil && (cfg.OS != "" || cfg.Architecture != "") {
-			if err := checkPlatform(cfg, opts.Platform); err != nil {
+			if err := sboms.CheckPlatform(cfg, opts.Platform); err != nil {
 				return nil, fmt.Errorf("artifact %s: %w", reference, err)
 			}
 			platform = cfg.Platform()
@@ -1121,7 +1121,7 @@ func ResolveImageSBOM(ctx context.Context, service, reference string, opts SBOMR
 		// Validate single-arch container image platform when config specifies OS/Arch.
 		if img, err := desc.Image(); err == nil {
 			if cfg, err := img.ConfigFile(); err == nil && (cfg.OS != "" || cfg.Architecture != "") {
-				if err := checkPlatform(cfg, opts.Platform); err != nil {
+				if err := sboms.CheckPlatform(cfg, opts.Platform); err != nil {
 					return nil, v1.Descriptor{}, fmt.Errorf("image %s: %w", reference, err)
 				}
 				primary.Platform = cfg.Platform()
@@ -1171,7 +1171,7 @@ func selectPlatformDescriptor(idx v1.ImageIndex, platform v1.Platform) (v1.Descr
 			}
 		}
 	}
-	return v1.Descriptor{}, platformMismatch(fmt.Errorf("no manifest matching platform %s", platform.String()), nil, platform)
+	return v1.Descriptor{}, sboms.PlatformMismatch(fmt.Errorf("no manifest matching platform %s", platform.String()), nil, platform)
 }
 
 func resolveFromReferrers(

@@ -43,8 +43,12 @@ func scan() (result *imagearchive.Inventory, err error) {
 	file := browserFile{global.Get("readArchive")}
 	size := int64(global.Get("archiveSize").Float())
 	name := global.Get("archiveName").String()
-	return imagearchive.Scan(context.Background(), file, size, name, version, func(current, total int) {
-		global.Call("layerProgress", current, total)
+	return imagearchive.Scan(context.Background(), file, size, imagearchive.Options{
+		Name:    name,
+		Version: version,
+		Progress: func(current, total int) {
+			global.Call("layerProgress", current, total)
+		},
 	})
 }
 

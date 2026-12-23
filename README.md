@@ -97,7 +97,7 @@ The action also supports opt-in SARIF reporting to GitHub code scanning for high
 - [Bomscan in the browser](docs/browser.md) covers direct scans, browser builds, Tailscale setup and running the static site locally.
 - [Image SBOM action and artifact contract](docs/image-sbom-action.md): `actions/image-sbom` inputs, SARIF workflow setup, and the `bomscan.sboms/v1` contract.
 - [Findings report](docs/findings-report.md): Dependabot comparison rules, source evidence contract, publication gates, and worked example.
-- [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, caching, optional Syft fallback, and the `unkernel` runtime.
+- [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, image archive scans and their WASI module, caching, optional Syft fallback, and the `unkernel` runtime.
 - [CI integration](docs/ci.md): Running `bomscan-engine` on CI workers, cache policy, and scanner handoff.
 - [Matching package](packages/matching/README.md): Match an SBOM with OSV-Scanner output and Node.js advisories in your own software.
 - [Development](docs/development.md): Requirements, checks, test fixture recording, code standards, dependency updates, and repository structure.

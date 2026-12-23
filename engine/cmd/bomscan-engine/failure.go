@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/Visorian/bomscan/engine/internal/errcode"
@@ -28,7 +26,7 @@ func exit(ctx context.Context, err error, worker bool) {
 	case !asJSON:
 		fmt.Fprintln(os.Stderr, "bomscan-engine:", err)
 	case !errors.Is(err, errWorkerReported):
-		writeFailure(os.Stderr, err)
+		errcode.WriteJSON(os.Stderr, codeOf(err), err)
 	}
 	if asJSON && worker {
 		os.Exit(workerReported)
@@ -49,18 +47,4 @@ func codeOf(err error) string {
 		return code
 	}
 	return oci.ErrorCode(err)
-}
-
-func writeFailure(w io.Writer, err error) {
-	code := codeOf(err)
-	if code == "" {
-		code = errcode.Failed
-	}
-	encoder := json.NewEncoder(w)
-	encoder.SetEscapeHTML(false)
-	_ = encoder.Encode(struct {
-		Code    string `json:"code"`
-		Message string `json:"message"`
-		Details any    `json:"details,omitempty"`
-	}{code, err.Error(), errcode.DetailsOf(err)})
 }

@@ -16,6 +16,7 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/coverage"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 )
 
 const (
@@ -522,7 +523,7 @@ func inspectLargeELF(ctx context.Context, path string, src io.Reader, prefix []b
 	}
 	tmp, err := os.CreateTemp("", "bomscan-elf-*")
 	if err != nil {
-		return nil, fmt.Errorf("spool %s: %w", path, err)
+		return nil, tempError(fmt.Errorf("spool %s: %w", path, err))
 	}
 	defer os.Remove(tmp.Name())
 	var found []Finding
@@ -536,6 +537,10 @@ func inspectLargeELF(ctx context.Context, path string, src io.Reader, prefix []b
 	return found, nil
 }
 
+func tempError(err error) error {
+	return &errcode.Failure{Code: errcode.TempUnavailable, Err: err}
+}
+
 // spoolELF overlaps decompression with writing a large executable. The handoff
 // is unbuffered: when the writer accepts a chunk it has finished the previous
 // one, so the reader can reuse that buffer. Always join before seeking or closing.
@@ -546,11 +551,11 @@ func spoolELF(ctx context.Context, dst io.Writer, src io.Reader, size int64) err
 		for chunk := range chunks {
 			n, err := dst.Write(chunk)
 			if err != nil {
-				done <- err
+				done <- tempError(err)
 				return
 			}
 			if n != len(chunk) {
-				done <- io.ErrShortWrite
+				done <- tempError(io.ErrShortWrite)
 				return
 			}
 		}

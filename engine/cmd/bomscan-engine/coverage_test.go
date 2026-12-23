@@ -32,8 +32,8 @@ import (
 
 const apkDatabase = "P:musl\nV:1.2.5-r10\nA:x86_64\nL:MIT\n\n"
 
-// pushImage pushes a linux/amd64 image with one layer that holds files.
-func pushImage(t *testing.T, ref name.Reference, files map[string]string) v1.Descriptor {
+// testImage returns a Linux image with one layer that holds files.
+func testImage(t *testing.T, arch string, files map[string]string) v1.Image {
 	t.Helper()
 	var layer bytes.Buffer
 	tw := tar.NewWriter(&layer)
@@ -60,12 +60,18 @@ func pushImage(t *testing.T, ref name.Reference, files map[string]string) v1.Des
 	if err != nil {
 		t.Fatal(err)
 	}
-	config.OS, config.Architecture = "linux", "amd64"
+	config.OS, config.Architecture = "linux", arch
 	image, err = mutate.ConfigFile(image, config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := remote.Write(ref, image); err != nil {
+	return image
+}
+
+// pushImage pushes a linux/amd64 image with one layer that holds files.
+func pushImage(t *testing.T, ref name.Reference, files map[string]string) v1.Descriptor {
+	t.Helper()
+	if err := remote.Write(ref, testImage(t, "amd64", files)); err != nil {
 		t.Fatal(err)
 	}
 	desc, err := remote.Get(ref)

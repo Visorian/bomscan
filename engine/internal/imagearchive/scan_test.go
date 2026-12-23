@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/Visorian/bomscan/engine/internal/catalog"
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/klauspost/compress/zstd"
@@ -112,9 +113,9 @@ func TestArchiveParityAndIntegrity(t *testing.T) {
 	run := func(t *testing.T, body []byte) []byte {
 		t.Helper()
 		var events [][2]int
-		result, err := Scan(t.Context(), bytes.NewReader(body), int64(len(body)), "demo", "test", func(n, total int) {
+		result, err := Scan(t.Context(), bytes.NewReader(body), int64(len(body)), Options{Name: "demo", Version: "test", Progress: func(n, total int) {
 			events = append(events, [2]int{n, total})
-		})
+		}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -144,7 +145,7 @@ func TestArchiveParityAndIntegrity(t *testing.T) {
 
 	reject := func(t *testing.T, data []byte, want string) {
 		t.Helper()
-		got, err := Scan(t.Context(), bytes.NewReader(data), int64(len(data)), "", "", nil)
+		got, err := Scan(t.Context(), bytes.NewReader(data), int64(len(data)), Options{})
 		if got != nil || err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("expected %q without a partial result, got %v", want, err)
 		}
@@ -173,14 +174,77 @@ func TestNoPartialResults(t *testing.T) {
 		"layer.tar": raw,
 	}
 	src := bytes.NewReader(tarBytes(t, docker))
-	data, err := Scan(t.Context(), src, src.Size(), "", "", nil)
+	data, err := Scan(t.Context(), src, src.Size(), Options{})
 	if data != nil || !errors.As(err, new(*catalog.UnsupportedEcosystemError)) {
 		t.Fatalf("unsupported layer: %v", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	data, err = Scan(ctx, src, src.Size(), "", "", nil)
+	data, err = Scan(ctx, src, src.Size(), Options{})
 	if data != nil || !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled scan: %v", err)
+	}
+}
+
+func TestSelectPlatform(t *testing.T) {
+	archive := contents{}
+	layer := tarBytes(t, contents{"app": nil})
+	add := func(arch, variant string) v1.Descriptor {
+		config := encode(t, v1.ConfigFile{
+			OS: "linux", Architecture: arch, Variant: variant,
+			RootFS: v1.RootFS{Type: "layers", DiffIDs: []v1.Hash{digest(t, layer)}},
+		})
+		image := archive.addBlob(t, types.OCIManifestSchema1, encode(t, v1.Manifest{
+			SchemaVersion: 2,
+			Config:        archive.addBlob(t, types.OCIConfigJSON, config),
+			Layers:        []v1.Descriptor{archive.addBlob(t, types.OCIUncompressedLayer, layer)},
+		}))
+		image.Platform = &v1.Platform{OS: "linux", Architecture: arch, Variant: variant}
+		return image
+	}
+	index := func(images ...v1.Descriptor) []byte {
+		return encode(t, v1.IndexManifest{SchemaVersion: 2, Manifests: images})
+	}
+	as := func(image v1.Descriptor, platform *v1.Platform) v1.Descriptor {
+		image.Platform = platform
+		return image
+	}
+	amd64, armv6, armv7 := add("amd64", ""), add("arm", "v6"), add("arm", "v7")
+	attestation := as(amd64, &v1.Platform{OS: "unknown", Architecture: "unknown"})
+	nested := archive.addBlob(t, types.OCIImageIndex, index(attestation, amd64, armv7))
+	for _, test := range []struct {
+		name, platform string
+		index          []byte
+		want           v1.Descriptor
+		code           string
+	}{
+		{"nested index", "linux/arm/v7", index(nested), armv7, ""},
+		{"variant left out", "linux/arm", index(amd64, armv7), armv7, ""},
+		{"descriptor without platform", "linux/amd64", index(as(amd64, nil)), amd64, ""},
+		{"config contradicts missing platform", "linux/amd64", index(as(armv7, nil)), v1.Descriptor{}, errcode.PlatformMismatch},
+		{"config contradicts index", "linux/amd64", index(as(armv7, amd64.Platform)), v1.Descriptor{}, errcode.PlatformMismatch},
+		{"missing platform", "linux/s390x", index(nested), v1.Descriptor{}, errcode.PlatformMismatch},
+		{"several variants", "linux/arm", index(armv6, armv7), v1.Descriptor{}, errcode.InvalidArchive},
+		{"possible second match", "linux/amd64", index(amd64, as(armv7, nil)), v1.Descriptor{}, errcode.InvalidArchive},
+		{"index beside an image", "linux/amd64", index(amd64, nested), v1.Descriptor{}, errcode.InvalidArchive},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			platform, err := v1.ParsePlatform(test.platform)
+			if err != nil {
+				t.Fatal(err)
+			}
+			archive["index.json"] = test.index
+			src := bytes.NewReader(tarBytes(t, archive))
+			got, err := Scan(t.Context(), src, src.Size(), Options{Platform: platform})
+			if test.code != "" {
+				if got != nil || errcode.Of(err) != test.code {
+					t.Fatalf("expected %s, got %v, %v", test.code, got, err)
+				}
+				return
+			}
+			if err != nil || got.Digest != test.want.Digest.String() {
+				t.Fatalf("expected %s, got %+v, %v", test.want.Digest, got, err)
+			}
+		})
 	}
 }

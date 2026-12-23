@@ -23,6 +23,7 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/depcache"
 	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
+	"github.com/Visorian/bomscan/engine/internal/scanarchive"
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 )
@@ -162,6 +163,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		fmt.Fprintln(stdout, "bomscan-engine fetch --image REF --output DIRECTORY [--platform linux/amd64]")
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
 		fmt.Fprintln(stdout, "bomscan-engine merge --output FILE BUNDLE...")
+		fmt.Fprintln(stdout, scanarchive.Usage)
 		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] CONTEXT")
 		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE]")
 		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE]")
@@ -186,8 +188,16 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if args[0] == "merge" {
 		return runMerge(ctx, args, stderr)
 	}
+	if args[0] == "scan-archive" {
+		err := scanarchive.Run(ctx, args, version, stdout, stderr)
+		var usage *scanarchive.UsageError
+		if errors.As(err, &usage) {
+			return &usageError{usage.Error()}
+		}
+		return err
+	}
 	if args[0] != "build" && args[0] != "fetch" {
-		return &usageError{"expected build, build-batch, fetch, sbom, merge, check-namespaces or version"}
+		return &usageError{"expected build, build-batch, fetch, sbom, scan-archive, merge, check-namespaces or version"}
 	}
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)

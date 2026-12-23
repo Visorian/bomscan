@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 )
 
 // Artifact holds per-file evidence for a layer cache. It retains neither
@@ -210,7 +212,10 @@ func Document(files map[string]*Artifact) ([]byte, error) {
 			continue
 		}
 		if a.OversizedMap {
-			return nil, fmt.Errorf("source map /%s exceeds %d-byte evidence limit", name, maxMapBytes)
+			return nil, &errcode.Failure{
+				Code: errcode.LimitExceeded,
+				Err:  fmt.Errorf("source map /%s exceeds %d-byte evidence limit", name, maxMapBytes),
+			}
 		}
 		for _, b := range a.Boundaries {
 			if pkg, ok := locator(b.Source); ok {
