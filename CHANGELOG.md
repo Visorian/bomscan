@@ -9,7 +9,6 @@
 * **engine:** record SBOM provenance and merge bundles ([#68](https://github.com/Visorian/bomscan/issues/68)) ([61ca155](https://github.com/Visorian/bomscan/commit/61ca155d34e10ba1bad8117b315a3d56582319db)), closes [#57](https://github.com/Visorian/bomscan/issues/57)
 * **engine:** report inventory gaps and structured errors ([#70](https://github.com/Visorian/bomscan/issues/70)) ([9b58057](https://github.com/Visorian/bomscan/commit/9b58057818d662f3de2bdf3c0dac2436063d592a)), closes [#58](https://github.com/Visorian/bomscan/issues/58)
 * **engine:** scan Docker and OCI archives natively and in WASI ([#71](https://github.com/Visorian/bomscan/issues/71)) ([2783877](https://github.com/Visorian/bomscan/commit/27838771656af50af6d13ab7d6bf7c149ae17492)), closes [#59](https://github.com/Visorian/bomscan/issues/59)
-* **engine:** support the Dockerfile syntax of popular projects ([8c31739](https://github.com/Visorian/bomscan/commit/8c31739f3fcabd1310cd27da26b2e1ad516ec022))
 * **engine:** support the Dockerfile syntax of popular projects ([48341ec](https://github.com/Visorian/bomscan/commit/48341ec8eca8ab3c183a669640c439eccc2873e5))
 * **server:** package SBOM and advisory matching ([#69](https://github.com/Visorian/bomscan/issues/69)) ([cfaa1ea](https://github.com/Visorian/bomscan/commit/cfaa1ea57cdaf1439aeadd1be97bcbf5c9882241)), closes [#60](https://github.com/Visorian/bomscan/issues/60)
 
