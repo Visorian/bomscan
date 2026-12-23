@@ -1,4 +1,8 @@
-import { identityOfPurl, normalizedVersion, packageKey } from '../../../server/package-identity.ts'
+import {
+  identityOfPurl,
+  normalizedVersion,
+  packageKey,
+} from '../../../packages/matching/src/package-identity.ts'
 /*
  * The files a report reads, checked against each other: the image bundle the action wrote, the
  * scanner results the caller supplies for that bundle, the caller's source evidence, and the

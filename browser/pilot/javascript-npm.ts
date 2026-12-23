@@ -1,6 +1,6 @@
+import { compareVersions, parseRange } from '../../packages/matching/src/version-range.ts'
 import { mapping, readLayout, withoutPeers } from '../../server/pnpm-lock.ts'
 import { fields, optional, parse, string } from '../../shared/json.ts'
-import { compareVersions, parseRange } from '../../shared/version-range.ts'
 import { pnpmLockMainText } from './pnpm-lock.ts'
 import { parseYarnLock } from './yarn-lock.ts'
 

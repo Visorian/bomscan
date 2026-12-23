@@ -1,12 +1,16 @@
+import {
+  affectedAt,
+  compareVersions,
+  rangeFix,
+} from '../../packages/matching/src/fixed-versions.ts'
+import type { FindingLocation, Severity } from '../../packages/matching/src/osv-findings.ts'
+import { compareVersions as compareSemver } from '../../packages/matching/src/version-range.ts'
 /*
  * The package view and the copyable prompt group advisories by repository and package version.
  * Each group names the upgrade that fixes the most advisories.
  */
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
-import { affectedAt, compareVersions, rangeFix } from '../../shared/fixed-versions.ts'
-import type { FindingLocation, Severity } from '../../shared/osv-findings.ts'
 import type { RemediationState } from '../../shared/remediation-model.ts'
-import { compareVersions as compareSemver } from '../../shared/version-range.ts'
 import { remediationRank } from '../components/findings/finding-row.ts'
 import { severityCounts } from './findings-filters.ts'
 import { exposure, releasedFix, severityRank, tierRank } from './findings-order.ts'

@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
+import { findingsOf } from '../packages/matching/src/osv-findings.ts'
+import type { Finding } from '../packages/matching/src/osv-findings.ts'
 import { parseFindingsFeed } from '../shared/findings-model.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
-import { findingsOf } from '../shared/osv-findings.ts'
-import type { Finding } from '../shared/osv-findings.ts'
 import { writeAdvisoryDatabase } from './osv-offline.ts'
 import { matchFiles, provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'

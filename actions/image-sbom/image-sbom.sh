@@ -39,7 +39,7 @@ fail() {
 [[ "${RUNNER_OS:-}" == Linux && -n "${goarch[${RUNNER_ARCH:-}]:-}" ]] \
   || fail "runs on Linux X64 or ARM64 runners, not ${RUNNER_OS:-?} ${RUNNER_ARCH:-?}"
 arch="${goarch[${RUNNER_ARCH}]}"
-# The SHA256SUMS of the engine release this action installs. scripts/engine-pins.sh maintains it.
+# The checksums of the engine release this action installs. scripts/engine-pins.sh maintains it.
 read -r engine_sha256 engine_asset \
   < <(grep "_linux_${arch}\.tar\.gz$" "$(dirname "${BASH_SOURCE[0]}")/engine.sha256") \
   || fail "engine.sha256 has no archive for ${arch}"

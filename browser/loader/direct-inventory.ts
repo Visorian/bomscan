@@ -1,3 +1,4 @@
+import { isOsEcosystem } from '../../packages/matching/src/package-identity.ts'
 import { filterCandidates, hitsOf, parseQuery } from '../../server/inventory-query.ts'
 import type { Candidate, SearchResult } from '../../server/inventory-query.ts'
 import type {
@@ -6,7 +7,6 @@ import type {
   RepositoryInventory,
   ServiceComparison,
 } from '../../server/inventory.ts'
-import { isOsEcosystem } from '../../server/package-identity.ts'
 import type { FeedRepository } from '../../shared/findings-model.ts'
 import type { Match } from './scan.ts'
 

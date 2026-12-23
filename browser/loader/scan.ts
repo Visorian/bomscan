@@ -1,8 +1,8 @@
-import { normalizeSbomForOsv } from '../../server/osv-sbom.ts'
-import { identityOfPurl } from '../../server/package-identity.ts'
-import type { PackageIdentity } from '../../server/package-identity.ts'
+import type { FindingLocation } from '../../packages/matching/src/osv-findings.ts'
+import { normalizeSbomForOsv } from '../../packages/matching/src/osv-sbom.ts'
+import { identityOfPurl } from '../../packages/matching/src/package-identity.ts'
+import type { PackageIdentity } from '../../packages/matching/src/package-identity.ts'
 import { array, fields, string } from '../../shared/json.ts'
-import type { FindingLocation } from '../../shared/osv-findings.ts'
 
 const OSV = 'https://api.osv.dev/v1/querybatch'
 const BATCH = 300

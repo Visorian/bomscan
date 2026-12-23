@@ -1,7 +1,7 @@
 <script setup lang="ts" vapor>
 import { computed } from 'vue'
 
-import type { Severity } from '../../../shared/osv-findings.ts'
+import type { Severity } from '../../../packages/matching/src/osv-findings.ts'
 import type { FindingCounts } from '../../utils/findings-filters.ts'
 import { plural, severities } from '../../utils/findings-order.ts'
 import { severityLabels } from './finding-row.ts'

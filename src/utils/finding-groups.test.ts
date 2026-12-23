@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 
+import type { AffectedRange, RangeEvent } from '../../packages/matching/src/osv-findings.ts'
 import type { FeedFinding } from '../../shared/findings-model.ts'
-import type { AffectedRange, RangeEvent } from '../../shared/osv-findings.ts'
 import { groupFindings } from './finding-groups.ts'
 import { promptFindings } from './finding-prompt.ts'
 import { fixState } from './findings-filters.ts'

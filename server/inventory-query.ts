@@ -1,3 +1,12 @@
+import type { Scope } from '@visorian/bomscan-matching'
+
+import {
+  family,
+  normalizedName,
+  normalizedVersion,
+  packageKey,
+} from '../packages/matching/src/package-identity.ts'
+import type { PackageIdentity } from '../packages/matching/src/package-identity.ts'
 /*
  * Finds a package everywhere: in the lockfiles on each repository's default branch and in the
  * images of its newest build, with the versions each has. A query is a name, optionally followed by
@@ -5,10 +14,7 @@
  * only for ecosystems whose versions follow SemVer (see version-range.ts), and a range that can't
  * be applied to any package of that name fails with a named error instead of finding nothing.
  */
-import { isVersion, parseRange, RangeSyntaxError } from '../shared/version-range.ts'
-import type { Scope } from './bun-lock.ts'
-import { family, normalizedName, normalizedVersion, packageKey } from './package-identity.ts'
-import type { PackageIdentity } from './package-identity.ts'
+import { isVersion, parseRange, RangeSyntaxError } from '../packages/matching/src/version-range.ts'
 import { SettingsError } from './settings-error.ts'
 
 /** Ecosystems whose versions follow SemVer, so a range can order them. */

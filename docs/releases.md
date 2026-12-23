@@ -1,6 +1,6 @@
 # Releases
 
-One `vX.Y.Z` tag versions the engine, action and dashboard. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
+One `vX.Y.Z` tag versions the engine, action, dashboard and matching package. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
 
 ## Review a release
 
@@ -21,7 +21,7 @@ If `Quality` fails because the PR is behind `main`, or if the pin commit stopped
 ## Verify and publish
 
 1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
-2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and both Linux archive checksums. A dry run writes no tag, release or label.
+2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the matching package. A dry run writes no tag, release or label.
 3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
 4. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
 5. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
@@ -32,20 +32,28 @@ The latest `CI` push run on that commit must succeed. The same applies to `Engin
 
 [engine-archives.sh](../scripts/engine-archives.sh) builds the archives with the exact Go version in the `toolchain` line of [go.mod](../engine/go.mod) and a fixed timestamp. Each build uses the script and the `toolchain` line of the commit it builds. Use the Go distribution from go.dev to reproduce a checksum. A distribution package of the same version, such as the one in Nixpkgs, can produce other bytes.
 
+The build also packs `@visorian/bomscan-matching` as `visorian-bomscan-matching-X.Y.Z.tgz`. It installs the locked dependencies of the selected commit and runs that commit's [matching-package.sh](../scripts/matching-package.sh). `SHA256SUMS` covers this tarball too, while `engine.sha256` covers only the engine archives. Releases of commits without `packages/matching/` have no tarball, and a retry verifies them without it.
+
 `Image artifacts` runs the action before its engine is published, on the release PR and on the merge. It builds the archives from the commit that set the pins and puts them in the runner's tool cache, where the action checks them against the pinned checksum. For a published version, the action downloads the archive.
 
-Before writing, the publisher rechecks the selection, approval, CI, notes and archive digests. It creates an annotated tag, uploads the archives and `SHA256SUMS` to a draft, downloads and verifies them, then publishes. Only then does it add `autorelease: tagged` and remove `autorelease: pending` from that PR. GitHub locks immutable releases and their assets. Publish a new version for corrections.
+Before writing, the publisher rechecks the selection, approval, CI, notes and archive digests. It creates an annotated tag, uploads the assets and `SHA256SUMS` to a draft, downloads and verifies them, then publishes. Only then does it add `autorelease: tagged` and remove `autorelease: pending` from that PR. GitHub locks immutable releases and their assets. Publish a new version for corrections.
+
+## Publish the matching package to npm
+
+The `npm` job is off. It runs only when the Actions variable `PUBLISH_NPM` is `true`, after the `publish` job succeeds. Before you set the variable, create `@visorian/bomscan-matching` on npmjs.com and add a trusted publisher for the repository `Visorian/bomscan` and the workflow `release.yml`. The job authenticates with its OIDC token and needs no npm secret.
+
+The job downloads the tarball from the GitHub Release, checks it against `SHA256SUMS` and publishes it with provenance. It skips a release without the tarball and a version that npm already has. To publish a release from before you set the variable, run the workflow with its tag as `retry_tag` and `dry_run` unchecked. The `package.json` in the repository is private and has no version, so `npm publish` refuses to run in `packages/matching/`.
 
 ## Recover a release
 
 - **No tag yet** — fix the failed check and run the workflow again with `retry_tag` empty.
 - **Tag exists** — enter that exact `vX.Y.Z` as `retry_tag`. Check the dry run first, then uncheck `dry_run` to resume. A retry resolves the existing annotated tag. It cannot create or move a tag. The four original tags from `v0.5.0` through `v0.7.0` predate the manifest and are recognized by tag object ID. Later tags still require the reviewed release PR. Tags up to `v0.8.0` have no `engine.sha256`, so a retry skips the pin comparison for them.
-- **Already published** — a retry verifies the published archives against their own `SHA256SUMS` and completes any missed label update. It leaves released assets, a newer Latest release and any newer pending PR alone.
+- **Already published** — a retry verifies the published assets against their own `SHA256SUMS` and completes any missed label update. It leaves released assets, a newer Latest release and any newer pending PR alone.
 
-To verify a download on Linux amd64, put both archives and `SHA256SUMS` in the same directory and substitute the release version.
+To verify a download on Linux amd64, put the archive and `SHA256SUMS` in the same directory and substitute the release version.
 
 ```nu
-sha256sum --check SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
 tar -xzf bomscan-engine_0.8.0_linux_amd64.tar.gz
 ./bomscan-engine version
 ```

@@ -6,7 +6,7 @@
  * form. Names compare without case, which only joins names no registry would tell apart.
  */
 
-import { compareVersions } from '../shared/version-range.ts'
+import { compareVersions } from './version-range.ts'
 
 interface PackageIdentity {
   readonly ecosystem: string

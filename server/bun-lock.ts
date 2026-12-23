@@ -2,8 +2,9 @@
  * Walk the bun.lock dependency graph to tell which packages each workspace needs at runtime
  * and which it needs only for development.
  */
+import type { Scope } from '@visorian/bomscan-matching'
+
 type Fields = ReadonlyMap<string, unknown>
-type Scope = 'runtime' | 'dev'
 /** A walk's next step: the package key it starts from and the dependency name it needs. */
 type Step = readonly [from: string, name: string]
 
@@ -297,4 +298,3 @@ export {
   workspaceNames,
   workspaceScopes,
 }
-export type { Scope }

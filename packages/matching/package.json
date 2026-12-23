@@ -1,0 +1,16 @@
+{
+  "name": "@visorian/bomscan-matching",
+  "private": true,
+  "description": "Matches the packages of CycloneDX SBOMs with the output of OSV-Scanner and Node.js advisories.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Visorian/bomscan.git",
+    "directory": "packages/matching"
+  },
+  "type": "module",
+  "exports": "./src/index.ts",
+  "engines": {
+    "node": ">=24.24.0"
+  }
+}

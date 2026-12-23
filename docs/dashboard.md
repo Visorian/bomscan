@@ -111,7 +111,7 @@ Saving the connection or the selection first checks with GitHub that the connect
 
 The lockfile collector reads every lockfile on the default branch of each selected repository and stores all of its packages, transitive ones included, with repository, path, and commit. Bomscan does not parse lockfiles itself. It runs the pinned `osv-scanner` offline on each file, the same release that matches image SBOMs, so lockfiles and image SBOMs go through the same extractors.
 
-- **osv-scanner.** `server/osv-scanner.ts` holds the single pin: version 2.7.1 and the checksums of its `linux/amd64` and `linux/arm64` release binaries. On first use Bomscan downloads the binary for the host's architecture to `.data/tools/`, checks its checksum and the version it reports, and reuses it on later runs. A cached file with another checksum is downloaded again before anything runs it. On other platforms, or to take it from Nix, point `BOMSCAN_OSV_SCANNER` at an `osv-scanner` 2.7.1 binary; Bomscan checks its version before use:
+- **osv-scanner.** Bomscan pins version 2.7.1. `packages/matching/src/match.ts` holds the version and `server/osv-scanner.ts` the checksums of its `linux/amd64` and `linux/arm64` release binaries. On first use Bomscan downloads the binary for the host's architecture to `.data/tools/`, checks its checksum and the version it reports, and reuses it on later runs. A cached file with another checksum is downloaded again before anything runs it. On other platforms, or to take it from Nix, point `BOMSCAN_OSV_SCANNER` at an `osv-scanner` 2.7.1 binary; Bomscan checks its version before use:
 
   ```nu
   $env.BOMSCAN_OSV_SCANNER = $"(nix build --no-link --print-out-paths nixpkgs#osv-scanner | str trim)/bin/osv-scanner"

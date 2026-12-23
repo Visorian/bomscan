@@ -6,9 +6,9 @@
 import { posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
+import type { PackageIdentity } from '@visorian/bomscan-matching'
 
 import { array, fields, string } from '../shared/json.ts'
-import type { PackageIdentity } from '../shared/osv-findings.ts'
 import { builtCommit, contentPackages, repositorySnapshots } from './lockfile-store.ts'
 import type { LockfilePackage } from './lockfile-store.ts'
 

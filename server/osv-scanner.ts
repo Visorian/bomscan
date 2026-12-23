@@ -7,6 +7,8 @@ import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
+import { OSV_SCANNER_VERSION } from '@visorian/bomscan-matching'
+
 import { array, fields, parse, string } from '../shared/json.ts'
 import type { NodeAdvisorySource } from './node-advisories.ts'
 import { ProcessError, runProcess } from './run-process.ts'
@@ -26,7 +28,7 @@ const OSV_SCANNER = {
       sha256: 'fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8',
     },
   },
-  version: '2.7.1',
+  version: OSV_SCANNER_VERSION,
 } as const
 
 const DOWNLOAD_TIMEOUT = 300_000

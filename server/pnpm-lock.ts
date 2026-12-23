@@ -1,3 +1,5 @@
+import type { Scope } from '@visorian/bomscan-matching'
+
 import { fields, optional, parse, string } from '../shared/json.ts'
 /*
  * Runtime or dev for the packages of a pnpm-lock.yaml. osv-scanner reports no dependency groups for
@@ -5,7 +7,6 @@ import { fields, optional, parse, string } from '../shared/json.ts'
  * optionalDependencies are runtime, its devDependencies dev, and every package one of them reaches
  * through `snapshots` (v9) or `packages` (v6) inherits that scope.
  */
-import type { Scope } from './bun-lock.ts'
 
 /** A mapping of the lockfile; sequences and flow values are kept as their text, unparsed. */
 type Node = ReadonlyMap<string, Node | string>

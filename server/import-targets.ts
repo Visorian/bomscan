@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
+import { normalizeSbomForOsv } from '@visorian/bomscan-matching'
 
 import { importStorageKey } from '../shared/import-keys.ts'
 import { array, fields, number, parse, string } from '../shared/json.ts'
@@ -22,7 +23,6 @@ import type { MatchState } from './findings.ts'
 import { components as extractComponents, IMPORTED, parseSboms } from './image-artifacts.ts'
 import type { Component, InventoryImage } from './image-artifacts.ts'
 import { componentRows } from './image-inventory.ts'
-import { normalizeSbomForOsv } from './osv-sbom.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 import { SettingsError } from './settings-error.ts'
 

@@ -1,4 +1,4 @@
-import type { FindingLocation } from '../../shared/osv-findings.ts'
+import type { FindingLocation } from '../../packages/matching/src/osv-findings.ts'
 import type { WorkspaceOption } from './pnpm-workspace.ts'
 
 export interface Inventory {

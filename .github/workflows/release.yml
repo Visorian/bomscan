@@ -95,7 +95,7 @@ jobs:
         run: bash scripts/engine-pins.sh commit
 
   build:
-    name: Verify the release and build both Linux archives
+    name: Verify the release and build its assets
     needs: candidate
     # A tag retry selects its own commit, even if a different release is pending.
     if: >-
@@ -140,7 +140,12 @@ jobs:
           go-version-file: engine/go.mod
           cache-dependency-path: engine/go.sum
 
-      - name: Build static engine archives and release notes
+      - name: Set up Node.js for the TypeScript compiler
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Build static engine archives, the matching package and release notes
         id: build
         env:
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -211,3 +216,35 @@ jobs:
           SUMS_SHA256: ${{ needs.build.outputs.sums_sha256 }}
           ASSETS_DIR: ${{ runner.temp }}/release-assets
         run: bash scripts/release.sh publish
+
+  # Off until a maintainer sets the variable, after creating the package and its trusted publisher
+  # on npmjs.com. npm accepts the job's OIDC token, so there is no npm secret.
+  npm:
+    name: Publish the matching package to npm
+    needs: [build, publish]
+    if: >-
+      !cancelled() && vars.PUBLISH_NPM == 'true' && needs.publish.result == 'success' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      - name: Publish the tarball of the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_PLAN: ${{ needs.build.outputs.plan }}
+        run: bash scripts/release.sh npm

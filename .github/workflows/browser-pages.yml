@@ -19,9 +19,11 @@ on:
       - package.json
       - server/**
       - shared/**
+      - packages/**
       - src/**
       - '!server/**/*.test.ts'
       - '!shared/**/*.test.ts'
+      - '!packages/**/*.test.ts'
       - '!src/**/*.test.ts'
       - tools/build-engine.ts
       - tools/engine-version.ts
@@ -48,6 +50,7 @@ on:
       - server/**
       - '!server/fixtures/**'
       - shared/**
+      - packages/**
       - src/**
       - '!**/*.test.ts'
       - tools/build-engine.ts

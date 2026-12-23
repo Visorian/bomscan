@@ -139,10 +139,9 @@ const scenarios: Built[] = []
 beforeAll(async () => {
   // GitHub downloads the whole repository for an action; nothing is installed in it.
   download = mkdtempSync(join(tmpdir(), 'bomscan-action-download-'))
-  for (const path of ['actions', 'shared', 'server', 'package.json']) {
+  for (const path of ['actions', 'shared', 'packages', 'package.json']) {
     cpSync(join(root, path), join(download, path), {
-      filter: (source) =>
-        !source.includes('node_modules') && !source.includes(join('server', 'fixtures')),
+      filter: (source) => !source.includes('node_modules'),
       recursive: true,
     })
   }

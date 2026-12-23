@@ -1,7 +1,7 @@
 import type { Transaction } from '@tursodatabase/database'
 
+import { nodeRuntimeVersion } from '../packages/matching/src/package-identity.ts'
 import { array, fields, number, string } from '../shared/json.ts'
-import { nodeRuntimeVersion } from './package-identity.ts'
 
 /** One schema change. Each runs once, in its own transaction, recorded in schema_version. */
 interface Migration {

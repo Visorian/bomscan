@@ -10,6 +10,14 @@ import { posix } from 'node:path'
 
 import type { Database } from '@tursodatabase/database'
 
+import {
+  identityOfPurl,
+  isOsEcosystem,
+  NODE_ECOSYSTEM,
+  normalizedVersion,
+  packageKey,
+} from '../packages/matching/src/package-identity.ts'
+import type { PackageIdentity } from '../packages/matching/src/package-identity.ts'
 import { array, fields, string } from '../shared/json.ts'
 import type { Component, ComputedProvenance, Contract } from './image-artifacts.ts'
 import { imageInventory, storedComponents } from './image-inventory.ts'
@@ -26,14 +34,6 @@ import {
   repositorySnapshots,
 } from './lockfile-store.ts'
 import type { LockfilePackage } from './lockfile-store.ts'
-import {
-  identityOfPurl,
-  isOsEcosystem,
-  NODE_ECOSYSTEM,
-  normalizedVersion,
-  packageKey,
-} from './package-identity.ts'
-import type { PackageIdentity } from './package-identity.ts'
 import type { ScannedBuild } from './scanned-build.ts'
 
 /** Where a package the lockfile doesn't declare came from, as far as the SBOM tells. */

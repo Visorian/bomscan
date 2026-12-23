@@ -2,6 +2,9 @@
   "name": "bomscan",
   "private": true,
   "license": "Apache-2.0",
+  "workspaces": [
+    "packages/matching"
+  ],
   "type": "module",
   "scripts": {
     "dev": "bun server/index.ts",
@@ -15,7 +18,7 @@
     "fmt:check": "oxfmt --check",
     "import": "bun scripts/import.ts",
     "inventory": "bun scripts/inventory.ts",
-    "typecheck": "vue-tsc --noEmit",
+    "typecheck": "vue-tsc --noEmit && tsc --noEmit -p packages/matching/tsconfig.build.json",
     "test": "vitest run",
     "check:unused": "knip --treat-config-hints-as-errors --treat-tag-hints-as-errors",
     "check": "bun run fmt:check && bun run lint && bun run typecheck && bun run test && bun run check:unused",
@@ -26,6 +29,7 @@
   "dependencies": {
     "@tanstack/vue-table": "^9.3.1",
     "@tursodatabase/database": "^0.8.4",
+    "@visorian/bomscan-matching": "workspace:*",
     "vue": "3.6.0-rc.19"
   },
   "devDependencies": {

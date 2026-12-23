@@ -7,7 +7,7 @@
  * `actions/image-sbom/osv-sbom.jq` so computed SBOMs and CI-published SBOMs give OSV-Scanner the
  * same input at every depth.
  */
-import { fields } from '../shared/json.ts'
+import { fields } from './json.ts'
 
 const ASCII_PERCENT = /%[0-7][0-9a-f]/giu
 const UPSTREAM_QUALIFIER = /(?:^|&)upstream=(?<source>[^&]+)/u

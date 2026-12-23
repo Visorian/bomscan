@@ -46,7 +46,7 @@ The step fails for a broken input contract and when GitHub rejects or fails to p
 The report runs on the same Linux runner as the action. GitHub downloads the whole Bomscan repository for `uses: Visorian/bomscan/actions/image-sbom@3dc138aa0724306cab0eaa7715b83f3bb5aec339`, and the report step runs its TypeScript from that download with Node.js type stripping. Nothing is installed and no checkout of Bomscan is needed. The runner needs Node.js 24 or newer and `git` on `PATH`.
 Check out the caller's repository at the build commit. `actions/checkout` on a push already has it. A pull request checks out a merge commit by default, so a preview on a pull request needs `ref: ${{ github.event.pull_request.head.sha }}`.
 
-A workflow that checks out only `actions/image-sbom` with a sparse checkout and uses the local path can't run the report, because the report also reads `shared/` and `server/package-identity.ts`.
+A workflow that checks out only `actions/image-sbom` with a sparse checkout and uses the local path can't run the report, because the report also reads `shared/` and `packages/matching/`.
 
 ## Scanner results
 

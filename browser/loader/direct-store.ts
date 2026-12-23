@@ -1,6 +1,6 @@
+import { findingKey } from '../../packages/matching/src/osv-findings.ts'
 import type { FeedFinding } from '../../shared/findings-model.ts'
 import { array, fields, number } from '../../shared/json.ts'
-import { findingKey } from '../../shared/osv-findings.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import type { BrowserRecord } from './direct-inventory.ts'
 

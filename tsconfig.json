@@ -21,6 +21,7 @@
     "src/**/*.vue",
     "server/**/*.ts",
     "shared/**/*.ts",
+    "packages/**/*.ts",
     "scripts/**/*.ts",
     "tools/**/*.ts",
     "*.config.ts",
