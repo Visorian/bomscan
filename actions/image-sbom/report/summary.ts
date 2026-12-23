@@ -112,6 +112,12 @@ function summaryOf({
     '',
     'Candidates are not new alerts. GitHub decides after an upload which candidates open new code scanning alerts and which match alerts it already has.',
   ]
+  if (selection.unknownCoverage.length > 0) {
+    lines.push(
+      '',
+      `The bundle does not say whether the SBOM of these images is complete, so findings can be missing: ${escape(selection.unknownCoverage.join(', '), 600)}.`,
+    )
+  }
   if (reasons.length > 0) {
     lines.push(
       '',

@@ -10,6 +10,8 @@ import {
  * fails the step. Data that is valid but does not fit the build, such as results for another
  * commit, becomes a Reason that withholds publication instead.
  */
+import { coverageOf, incompleteImages } from '../../../shared/coverage.ts'
+import type { Coverage } from '../../../shared/coverage.ts'
 import { array, fields, number, oneOf, optional, string } from '../../../shared/json.ts'
 
 const SHA = /^[0-9a-f]{40}$/u
@@ -32,6 +34,7 @@ type ReasonCode =
   | 'missing-services'
   | 'unexpected-services'
   | 'stale-bundle'
+  | 'inventory-incomplete'
   | 'stale-findings'
   | 'findings-incomplete'
   | 'matching-failed'
@@ -50,7 +53,7 @@ type ReasonCode =
   | 'build-not-current'
   | 'upload-unavailable'
 
-/** Why a report can't be published, in bomscan's words, naming only validated service names. */
+/** Why a report can't be published, in bomscan's words, naming validated services and their gaps. */
 interface Reason {
   readonly code: ReasonCode
   readonly message: string
@@ -62,6 +65,8 @@ interface BundleImage {
   readonly service: string
   readonly digest: string
   readonly packages: ReadonlySet<string>
+  /** Whether the SBOM is complete; null for unknown. */
+  readonly coverage: Coverage | null
 }
 
 interface Bundle {
@@ -245,6 +250,7 @@ function parseBundle(value: unknown): Bundle {
         throw new ContractError('The image reference and digest must agree.')
       }
       return {
+        coverage: coverageOf(image.get('coverage')),
         digest,
         reference,
         packages,
@@ -392,6 +398,13 @@ function consistencyReasons(
   }
   if (bundle.sha !== buildSha) {
     reasons.push({ code: 'stale-bundle', message: 'The bundle was built from another commit.' })
+  }
+  const partial = incompleteImages(bundle.images)
+  if (partial.length > 0) {
+    reasons.push({
+      code: 'inventory-incomplete',
+      message: `The SBOM of ${String(partial.length)} image(s) is incomplete: ${partial.join(', ')}.`,
+    })
   }
   const scanned = new Map(results.images.map((entry) => [entry.service, entry.digest]))
   const stale =

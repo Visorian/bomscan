@@ -83,6 +83,8 @@ interface Selection {
   readonly groups: readonly Group[]
   readonly counts: Counts
   readonly limit: number
+  /** Services whose bundle does not say whether their SBOM is complete. */
+  readonly unknownCoverage: readonly string[]
 }
 
 interface Occurrence {
@@ -389,6 +391,10 @@ function select(input: SelectInput): Selection {
     limit: RESULT_LIMIT,
     publishable: reasons.length === 0,
     reasons,
+    unknownCoverage: bundle.images
+      .filter((image) => image.coverage === null)
+      .map((image) => image.service)
+      .toSorted(byCode),
   }
 }
 
