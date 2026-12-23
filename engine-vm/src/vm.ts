@@ -280,7 +280,7 @@ function exitStatus(end: PtyEnd): number {
 
 /** Runs the engine with output streamed as it arrives; returns its exit status. */
 async function runEngine(vm: WorkerKernel, task: VmTask, signal: AbortSignal): Promise<number> {
-  const env = new Map<string, string>()
+  const env = new Map([['BOMSCAN_FLUSH_CACHE', '1']])
   for (const name of FORWARDED) {
     const value = process.env[name]
     if (value !== undefined) {

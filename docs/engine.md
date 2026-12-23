@@ -139,6 +139,10 @@ evidence from linked code, such as Syft's Go cryptography settings. If a
 Dockerfile copies an executable built outside the recipe, provide that file
 in the build context.
 
+Unless the image sets them, the engine also passes `PIP_COMPILE=0` and
+`npm_config_audit=false` to `RUN`. An exported image then has no bytecode for
+packages that pip installed. `--no-shims` turns this off too.
+
 The default `--cataloger auto` uses the native cataloger first. It applies
 file replacements and whiteouts before resolving dependencies and combines
 locations for repeated packages. If it detects an unsupported ecosystem in
@@ -174,9 +178,17 @@ Tags still resolve at the registry. Omit the flag to export the OCI layout.
 
 ## Reuse
 
-OCI blobs are verified at admission. A cached build trusts its local OCI inputs
-and unpacked bases. Cache entries publish atomically. Failed downloads,
-commands and cancelled work do not become completed snapshots.
+OCI blobs are verified at admission. A first build unpacks base layers while they
+download and publishes the base only after every layer matches its digest. A
+cached build trusts its local OCI inputs and unpacked bases. Cache entries
+publish atomically. Failed downloads, commands and cancelled work do not become
+completed snapshots.
+
+The engine leaves writing the cache to disk to the kernel. It ignores `fsync` in
+`RUN` and does not flush the filesystem after each instruction. Delete the cache
+after a power failure or kernel crash, or set `BOMSCAN_FLUSH_CACHE=1` to flush it
+after instructions such as `RUN`. The browser and virtual machine guests do that,
+because closing one stops its disk without a shutdown.
 
 The host checks whether it can reuse the entire build or batch before entering
 user namespaces. Digest references work offline. For each distinct tag and

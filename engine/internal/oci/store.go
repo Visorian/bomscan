@@ -2,11 +2,13 @@ package oci
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,46 +89,63 @@ func (s Store) Pull(ctx context.Context, reference string, platform v1.Platform)
 }
 
 func (s Store) pull(ctx context.Context, reference string, platform v1.Platform, reuse bool) (v1.Image, error) {
-	if err := ctx.Err(); err != nil {
+	_, commit, err := s.open(ctx, reference, platform, reuse)
+	if err != nil {
 		return nil, err
+	}
+	return commit(ctx)
+}
+
+// open resolves an image whose missing layers download when they are read.
+// commit downloads any others and publishes the image to the cache.
+func (s Store) open(ctx context.Context, reference string, platform v1.Platform, reuse bool) (_ v1.Image, commit func(context.Context) (v1.Image, error), _ error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	ref, err := name.ParseReference(reference)
 	if err != nil {
-		return nil, fmt.Errorf("image reference: %w", err)
+		return nil, nil, fmt.Errorf("image reference: %w", err)
+	}
+	cached := func(img v1.Image, selection string) (v1.Image, func(context.Context) (v1.Image, error), error) {
+		return img, func(ctx context.Context) (v1.Image, error) { return selectedBase(ctx, selection, img) }, nil
 	}
 	var selection string
 	if pinned, ok := ref.(name.Digest); ok && reuse {
 		hash, err := v1.NewHash(pinned.DigestStr())
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if img, err := s.baseImage(ctx, hash, platform); !errors.Is(err, os.ErrNotExist) {
-			return img, err
+		if img, err := s.baseImage(ctx, hash, platform); err == nil {
+			return cached(img, "")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
 		}
 		selection, err = s.selectionPath(hash, platform)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		data, err := os.ReadFile(selection)
 		if err == nil {
 			selected, err := v1.NewHash(string(bytes.TrimSpace(data)))
 			if err != nil {
-				return nil, fmt.Errorf("cached base selection %s: %w", selection, err)
+				return nil, nil, fmt.Errorf("cached base selection %s: %w", selection, err)
 			}
-			if img, err := s.baseImage(ctx, selected, platform); !errors.Is(err, os.ErrNotExist) {
-				return img, err
+			if img, err := s.baseImage(ctx, selected, platform); err == nil {
+				return cached(img, "")
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return nil, nil, err
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	root, err := remote.Get(ref, sharedPlatformRemoteOptions(ctx, platform)...)
 	if err != nil {
-		return nil, fmt.Errorf("pull %s: %w", reference, err)
+		return nil, nil, fmt.Errorf("pull %s: %w", reference, err)
 	}
 	img, err := root.Image()
 	if err != nil {
-		return nil, fmt.Errorf("pull %s: %w", reference, err)
+		return nil, nil, fmt.Errorf("pull %s: %w", reference, err)
 	}
 	if reuse {
 		// HEAD returns the index digest. Record the platform image selected
@@ -134,32 +153,73 @@ func (s Store) pull(ctx context.Context, reference string, platform v1.Platform,
 		if selection == "" && root.MediaType.IsIndex() {
 			selection, err = s.selectionPath(root.Digest, platform)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
+		}
+		digest, err := img.Digest()
+		if err != nil {
+			return nil, nil, err
+		}
+		if local, err := s.baseImage(ctx, digest, platform); err == nil {
+			return cached(local, selection)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, err
+		}
+	}
+	if err := s.checkConfig(ctx, img, platform); err != nil {
+		return nil, nil, err
+	}
+	return streamedImage{img, s, ctx}, func(ctx context.Context) (v1.Image, error) {
+		dir, err := s.CacheLayout(ctx, img, platform)
+		if err != nil {
+			return nil, err
 		}
 		digest, err := img.Digest()
 		if err != nil {
 			return nil, err
 		}
-		if local, err := s.baseImage(ctx, digest, platform); err == nil {
-			return selectedBase(ctx, selection, local)
-		} else if !errors.Is(err, os.ErrNotExist) {
+		local, err := layout.Path(dir).Image(digest)
+		if err != nil {
 			return nil, err
 		}
-	}
-	dir, err := s.CacheLayout(ctx, img, platform)
+		return selectedBase(ctx, selection, storeImage{Image: local, blobsDir: filepath.Join(s.Root, "blobs")})
+	}, nil
+}
+
+// streamedImage stores its layers while they are read.
+type streamedImage struct {
+	v1.Image
+	store Store
+	ctx   context.Context
+}
+
+func (i streamedImage) Layers() ([]v1.Layer, error) {
+	manifest, err := i.Manifest()
 	if err != nil {
 		return nil, err
 	}
-	digest, err := img.Digest()
+	layers, err := i.Image.Layers()
 	if err != nil {
 		return nil, err
 	}
-	local, err := layout.Path(dir).Image(digest)
-	if err != nil {
-		return nil, err
+	if len(layers) != len(manifest.Layers) {
+		return nil, errors.New("image layer count differs from manifest")
 	}
-	return selectedBase(ctx, selection, storeImage{Image: local, blobsDir: filepath.Join(s.Root, "blobs")})
+	result := make([]v1.Layer, len(layers))
+	for n, layer := range layers {
+		result[n] = streamedLayer{layer, i, manifest.Layers[n]}
+	}
+	return result, nil
+}
+
+type streamedLayer struct {
+	v1.Layer
+	image streamedImage
+	desc  v1.Descriptor
+}
+
+func (l streamedLayer) Compressed() (io.ReadCloser, error) {
+	return l.image.store.stream(l.image.ctx, l.desc, l.Layer.Compressed)
 }
 
 // Cache the verified config even for SBOM-only scans. Subsequent requests
@@ -370,31 +430,84 @@ func (s Store) put(ctx context.Context, desc v1.Descriptor, open func() (io.Read
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	r, err := s.download(ctx, desc, open)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, r)
+	return cmp.Or(err, r.Close())
+}
+
+// stream returns a blob from the store, or downloads it while it is read.
+func (s Store) stream(ctx context.Context, desc v1.Descriptor, open func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+	path := filepath.Join(s.Root, "blobs", desc.Digest.Algorithm, desc.Digest.Hex)
+	if _, err := os.Stat(path); err == nil {
+		if err := s.put(ctx, desc, open); err != nil {
+			return nil, err
+		}
+		return os.Open(path)
+	}
+	return s.download(ctx, desc, open)
+}
+
+// A download enters the store on Close, after its reader reached the end and
+// its size and digest match. Until then a caller must not trust its content.
+type download struct {
+	io.Reader
+	source io.Closer
+	hash   hash.Hash
+	tmp    *os.File
+	ctx    context.Context
+	store  Store
+	desc   v1.Descriptor
+}
+
+func (s Store) download(ctx context.Context, desc v1.Descriptor, open func() (io.ReadCloser, error)) (io.ReadCloser, error) {
+	h, err := v1.Hasher(desc.Digest.Algorithm)
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(s.Root, "blobs", desc.Digest.Algorithm)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return nil, err
+	}
 	r, err := open()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer r.Close()
 	tmp, err := os.CreateTemp(dir, ".download-*")
+	if err != nil {
+		return nil, cmp.Or(err, r.Close())
+	}
+	reader := io.TeeReader(contextReader{ctx, r}, io.MultiWriter(h, tmp))
+	return &download{Reader: reader, source: r, hash: h, tmp: tmp, ctx: ctx, store: s, desc: desc}, nil
+}
+
+func (d *download) Close() error {
+	defer os.Remove(d.tmp.Name())
+	defer d.source.Close()
+	defer d.tmp.Close()
+	if n, err := io.Copy(io.Discard, io.LimitReader(d, 1)); err != nil {
+		return err
+	} else if n != 0 {
+		return errors.New("blob download was not read to its end")
+	}
+	size, err := d.tmp.Seek(0, io.SeekCurrent)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	if err := verify(ctx, io.TeeReader(r, tmp), desc); err != nil {
+	if size != d.desc.Size || hex.EncodeToString(d.hash.Sum(nil)) != d.desc.Digest.Hex {
+		return fmt.Errorf("blob %s failed integrity verification", d.desc.Digest)
+	}
+	if err := cmp.Or(d.tmp.Close(), d.ctx.Err()); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	path := filepath.Join(filepath.Dir(d.tmp.Name()), d.desc.Digest.Hex)
+	if err := os.Rename(d.tmp.Name(), path); err != nil {
 		return err
 	}
 	if info, err := os.Stat(path); err == nil {
-		s.writeVerifiedStamp(ctx, desc, info)
+		d.store.writeVerifiedStamp(d.ctx, d.desc, info)
 	}
 	return nil
 }

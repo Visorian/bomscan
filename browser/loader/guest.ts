@@ -251,6 +251,7 @@ async function startServer(vm: WorkerKernel, guest: EngineGuest, log: Log): Prom
       }),
       BOMSCAN_CACHE_DIR: '/scratch/cache',
       BOMSCAN_DATA_DIR: DATA,
+      BOMSCAN_FLUSH_CACHE: '1',
       BOMSCAN_SYFT_PATH: '',
       PORT: String(PORT),
       TMPDIR: '/scratch/tmp',

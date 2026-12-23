@@ -859,6 +859,7 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 	s := state{Args: make(map[string]string)}
 	var digest string
 	var img v1.Image
+	commit := func(context.Context) (v1.Image, error) { return img, nil }
 	if reference == "scratch" {
 		digest = "scratch"
 		s.Config.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
@@ -876,7 +877,7 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 			}
 		} else {
 			pinned := e.options.PrecheckedBases.resolve(reference, e.options.Platform)
-			img, err = store.ResolveBase(ctx, pinned, e.options.Platform)
+			img, commit, err = store.OpenBase(ctx, pinned, e.options.Platform)
 			if err != nil {
 				return s, "", false, err
 			}
@@ -939,6 +940,9 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 			return s, "", false, err
 		}
 		e.options.Batch.markUnpackedBase(e.options.Cache, s.Key)
+	}
+	if _, err := commit(ctx); err != nil {
+		return s, "", false, err
 	}
 	s.Layers = []string{filepath.Join(directory, "root")}
 	if s.Config.WorkingDir == "" {
@@ -1436,8 +1440,10 @@ func mountLayers(workspace string, srcLayers []string, upper string) (string, er
 	}
 	attrs := unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOSUID
 	if upper != "" {
-		work := upper + "-work"
-		if err := os.Mkdir(work, 0700); err != nil {
+		// The kernel leaves an unreadable directory here. The workspace is removed
+		// with the privileges that takes, unlike the cache.
+		work, err := os.MkdirTemp(workspace, "overlay-")
+		if err != nil {
 			return "", err
 		}
 		if err := unix.FsconfigSetString(fd, "upperdir", upper); err != nil {
@@ -1445,6 +1451,14 @@ func mountLayers(workspace string, srcLayers []string, upper string) (string, er
 		}
 		if err := unix.FsconfigSetString(fd, "workdir", work); err != nil {
 			return "", err
+		}
+		// Unmounting would otherwise flush the cache's whole filesystem to disk,
+		// including a base image unpacked just before. RUN ignores fsync too.
+		// Guests keep the flush, since closing one cuts the power of its disk.
+		if os.Getenv("BOMSCAN_FLUSH_CACHE") == "" {
+			if err := unix.FsconfigSetFlag(fd, "volatile"); err != nil {
+				return "", err
+			}
 		}
 	} else {
 		attrs |= unix.MOUNT_ATTR_RDONLY
@@ -1525,11 +1539,13 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
 			}
 		}
-		if !hasEnv(spec.Env, "NEXT_TELEMETRY_DISABLED") {
-			spec.Env = append(spec.Env, "NEXT_TELEMETRY_DISABLED=1")
-		}
-		if !hasEnv(spec.Env, "DO_NOT_TRACK") {
-			spec.Env = append(spec.Env, "DO_NOT_TRACK=1")
+		// Skip work that never changes which packages a build installs.
+		for _, setting := range []string{
+			"NEXT_TELEMETRY_DISABLED=1", "DO_NOT_TRACK=1", "PIP_COMPILE=0", "npm_config_audit=false",
+		} {
+			if name, _, _ := strings.Cut(setting, "="); !hasEnv(spec.Env, name) {
+				spec.Env = append(spec.Env, setting)
+			}
 		}
 	}
 	if e.goProxyCfg.Enabled() && !hasEnv(spec.Env, "GOPROXY") {

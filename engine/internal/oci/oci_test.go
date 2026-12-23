@@ -24,6 +24,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/tarball"
+
+	"github.com/Visorian/bomscan/engine/internal/rootfs"
 )
 
 type observedImage struct {
@@ -208,6 +210,99 @@ func TestCorruptDownloadIsNotPublished(t *testing.T) {
 	}
 }
 
+func TestOpenBaseStoresLayersWhileTheyAreUnpacked(t *testing.T) {
+	var layers []v1.Layer
+	for _, name := range []string{"first", "second", "third"} {
+		layers = append(layers, testLayer(t, name, name))
+	}
+	img, err := mutate.AppendLayers(testImage(t, "amd64", "production"), layers...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := layers[2].Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid, err := layers[2].Compressed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong, err := io.ReadAll(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrong[9]++ // The gzip header's operating system does not affect decompression.
+	handler := registry.New(registry.Logger(log.New(io.Discard, "", 0)))
+	var corrupt atomic.Bool
+	var reads atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/blobs/") {
+			reads.Add(1)
+			if corrupt.Load() && strings.HasSuffix(r.URL.Path, last.String()) {
+				_, _ = w.Write(wrong)
+				return
+			}
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	ref, err := name.NewTag(strings.TrimPrefix(server.URL, "http://") + "/bases/streamed:production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Write(ref, img); err != nil {
+		t.Fatal(err)
+	}
+	platform := v1.Platform{OS: "linux", Architecture: "amd64"}
+	store := Store{Root: t.TempDir()}
+
+	// A valid archive with the wrong digest unpacks, but must not be accepted.
+	corrupt.Store(true)
+	base, _, err := store.OpenBase(t.Context(), ref.Name(), platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rootfs.Unpack(t.Context(), t.TempDir(), base); err == nil || !strings.Contains(err.Error(), "verif") {
+		t.Fatalf("unpacked a corrupt layer: %v", err)
+	}
+	blob := filepath.Join(store.Root, "blobs", last.Algorithm, last.Hex)
+	if _, err := os.Stat(blob); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stored a corrupt layer: %v", err)
+	}
+	if leftovers, err := filepath.Glob(filepath.Join(filepath.Dir(blob), ".download-*")); err != nil || len(leftovers) > 0 {
+		t.Fatalf("partial downloads remain: %v, %v", leftovers, err)
+	}
+
+	corrupt.Store(false)
+	base, commit, err := store.OpenBase(t.Context(), ref.Name(), platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := rootfs.Unpack(t.Context(), root, base); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "third")); err != nil || string(data) != "third" {
+		t.Fatalf("unpacked %q: %v", data, err)
+	}
+	before := reads.Load()
+	committed, err := commit(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reads.Load() != before {
+		t.Fatalf("commit downloaded %d blobs again", reads.Load()-before)
+	}
+	digest, err := committed.Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.Close()
+	if _, err := store.ResolveBase(t.Context(), ref.Context().Digest(digest.String()).Name(), platform); err != nil {
+		t.Fatalf("committed base is not available offline: %v", err)
+	}
+}
+
 func TestBuildBasesResolvePinnedPlatformsOffline(t *testing.T) {
 	server := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
 	defer server.Close()
@@ -301,11 +396,11 @@ func TestBuildBasesResolvePinnedPlatformsOffline(t *testing.T) {
 	}
 }
 
-func testImage(t *testing.T, arch, content string) v1.Image {
+func testLayer(t *testing.T, name, content string) v1.Layer {
 	t.Helper()
 	var buffer bytes.Buffer
 	tw := tar.NewWriter(&buffer)
-	if err := tw.WriteHeader(&tar.Header{Name: "runtime", Mode: 0644, Size: int64(len(content))}); err != nil {
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Uid: os.Getuid(), Gid: os.Getgid(), Size: int64(len(content))}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.WriteString(tw, content); err != nil {
@@ -320,7 +415,12 @@ func testImage(t *testing.T, arch, content string) v1.Image {
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := mutate.AppendLayers(empty.Image, layer)
+	return layer
+}
+
+func testImage(t *testing.T, arch, content string) v1.Image {
+	t.Helper()
+	img, err := mutate.AppendLayers(empty.Image, testLayer(t, "runtime", content))
 	if err != nil {
 		t.Fatal(err)
 	}
