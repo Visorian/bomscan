@@ -23,7 +23,7 @@ type sliceAnalysis struct {
 	// for that specific RUN command.
 	cmdAllowGoStub [][]bool
 	// cargoUses[stageIdx][cmdIdx] says what the recipe takes from the stage when
-	// that RUN may stub `cargo build`, and is nil when Cargo has to compile.
+	// that RUN may stub its Cargo command, and is nil when Cargo has to compile.
 	cargoUses [][]*shim.CargoUses
 	// skipCmd[stageIdx][cmdIdx] marks a command as safely skippable in SBOM mode.
 	skipCmd [][]bool
@@ -132,7 +132,7 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 				a.cmdAllowGoStub[idx][j] = true
 				// Running a Cargo stub fails, so no later RUN may see it, not even
 				// one that looks like it only runs a package manager.
-				if !a.stageHasDownstreamRun[idx] && endsWithCargoBuild(cmds[j].(*instructions.RunCommand)) {
+				if !a.stageHasDownstreamRun[idx] && endsWithCargoOutput(cmds[j].(*instructions.RunCommand)) {
 					a.cargoUses[idx][j] = stageUses(r, plan, idx)
 				}
 				break
@@ -175,10 +175,10 @@ func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx int) *shim.CargoUse
 	return uses
 }
 
-// endsWithCargoBuild reports whether a shell RUN only prepares the system and
-// then runs `cargo build` as its last command, so nothing in the RUN can use
-// the build output.
-func endsWithCargoBuild(c *instructions.RunCommand) bool {
+// endsWithCargoOutput reports whether a shell RUN only prepares the system and
+// then runs `cargo build` or `cargo install --path` as its last command, so
+// nothing in the RUN can use the output.
+func endsWithCargoOutput(c *instructions.RunCommand) bool {
 	script := strings.TrimSpace(strings.Join(c.CmdLine, " "))
 	if !c.PrependShell || len(c.Files) > 0 || strings.ContainsAny(script, "|><`\n") || strings.Contains(script, "$(") {
 		return false
@@ -194,7 +194,8 @@ func endsWithCargoBuild(c *instructions.RunCommand) bool {
 		}
 		switch words[0] {
 		case "cargo":
-			if len(words) < 2 || words[1] != "build" {
+			local := func(word string) bool { return word == "--path" || strings.HasPrefix(word, "--path=") }
+			if len(words) < 2 || words[1] != "build" && (words[1] != "install" || !slices.ContainsFunc(words, local)) {
 				return false
 			}
 			built = true

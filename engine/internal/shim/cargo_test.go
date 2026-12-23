@@ -3,10 +3,13 @@
 package shim
 
 import (
+	"cmp"
 	"compress/zlib"
 	"context"
 	"debug/elf"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -50,12 +53,16 @@ var cargoFixture = map[string]string{
 	"devonly/Cargo.toml":   "[package]\nname = \"devonly\"\nversion = \"0.8.0\"\n",
 	"devonly/src/lib.rs":   "",
 	".test/wrapper/rustc":  "#!/bin/sh\necho \"bootstrap=$RUSTC_BOOTSTRAP $*\" >> \"$TEST_LOG\"\nexec rustc \"$@\"\n",
+	".test/oldcargo/cargo": "#!/bin/sh\ncase \"$*\" in *-C*) exit 1;; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
+	// Cargo 1.93 rejects the flag for a lockfile path and ignores the setting.
+	".test/cargo193/cargo": "#!/bin/sh\ncase \"$*\" in *'-Z lockfile-path'*) exit 1;; --version) echo 'cargo 1.93.0'; exit;; esac\nfor arg; do shift; case $arg in resolver.lockfile-path=*) arg=term.quiet=false;; esac; set -- \"$@\" \"$arg\"; done\nexec \"$TEST_CARGO\" \"$@\"\n",
+	".test/nightly/cargo":  "#!/bin/sh\ncase \"$*\" in --version) echo 'cargo 1.100.0-nightly';; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
 	".test/newgraph/cargo": "#!/bin/sh\ncase \"$*\" in *--unit-graph*) \"$TEST_CARGO\" \"$@\" | sed 's/\"version\":1,/\"version\":2,/';; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
 }
 
 // runCargoShim runs the shim as RUN does, in its own process, and returns the
-// commands it gave rustc.
-func runCargoShim(t *testing.T, dir string, args []string, uses *CargoUses, pathDir string) string {
+// commands it gave rustc. The Cargo home is .test/home.
+func runCargoShim(t *testing.T, dir string, args []string, uses *CargoUses, pathDir string, env ...string) string {
 	t.Helper()
 	cargo, err := exec.LookPath("cargo")
 	if err != nil {
@@ -67,7 +74,11 @@ func runCargoShim(t *testing.T, dir string, args []string, uses *CargoUses, path
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], append([]string{"__shim", "cargo"}, args...)...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "RUSTC="+filepath.Join(dir, ".test/wrapper/rustc"), "TEST_LOG="+log, "TEST_CARGO="+cargo)
+	cmd.Env = append(os.Environ(), "RUSTC="+filepath.Join(dir, ".test/wrapper/rustc"), "TEST_LOG="+log, "TEST_CARGO="+cargo,
+		"CARGO_HOME="+filepath.Join(dir, ".test/home"))
+	const secret = "sentinel-secret"
+	cmd.Env = append(cmd.Env, "CARGO_REGISTRY_TOKEN="+secret, "CARGO_REGISTRIES_PRIVATE_TOKEN="+secret, "CARGO_HTTP_PROXY=http://user:"+secret+"@127.0.0.1:1")
+	cmd.Env = append(cmd.Env, env...)
 	if pathDir != "" {
 		cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, ".test", pathDir)+":"+os.Getenv("PATH"))
 	}
@@ -78,8 +89,12 @@ func runCargoShim(t *testing.T, dir string, args []string, uses *CargoUses, path
 		}
 		cmd.Env = append(cmd.Env, EnvCargoUses+"="+string(value))
 	}
-	if out, err := cmd.CombinedOutput(); err != nil {
+	out, err := cmd.CombinedOutput()
+	if err != nil {
 		t.Fatalf("cargo %v: %v\n%s", args, err, out)
+	}
+	if strings.Contains(string(out), secret) {
+		t.Errorf("cargo %v printed credentials:\n%s", args, out)
 	}
 	data, err := os.ReadFile(log)
 	if err != nil {
@@ -232,6 +247,268 @@ func TestCargoShimCompiles(t *testing.T) {
 	}
 }
 
+// installFixture is a package whose lockfile pins picked 1.1.0, as its
+// dev-dependency requires. An install that ignores both picks 1.2.0, which needs
+// another crate. Building the workspace without -p builds only dep.
+var installFixture = map[string]string{
+	"Cargo.toml": strings.Replace(cargoManifest, "[dependencies]\n", "[dependencies]\npicked = \"1\"\n", 1) +
+		"picked = \"=1.1.0\"\n[workspace]\nmembers = [\"dep\"]\ndefault-members = [\"dep\"]\n",
+	"src/lib.rs":                        "pub fn value() -> i32 { dep::value() + macros::one!() + picked::zero() }\n",
+	".cargo/config.toml":                installConfig,
+	"vendor/old/Cargo.toml":             "[package]\nname = \"picked\"\nversion = \"1.1.0\"\n",
+	"vendor/old/src/lib.rs":             "pub fn zero() -> i32 { 0 }\n",
+	"vendor/old/.cargo-checksum.json":   `{"files":{}}`,
+	"vendor/new/Cargo.toml":             "[package]\nname = \"picked\"\nversion = \"1.2.0\"\n[dependencies]\nextra = \"2\"\n",
+	"vendor/new/src/lib.rs":             "extern crate extra;\npub fn zero() -> i32 { extra::zero() }\n",
+	"vendor/new/.cargo-checksum.json":   `{"files":{}}`,
+	"vendor/extra/Cargo.toml":           "[package]\nname = \"extra\"\nversion = \"2.0.0\"\n",
+	"vendor/extra/src/lib.rs":           "pub fn zero() -> i32 { 0 }\n",
+	"vendor/extra/.cargo-checksum.json": `{"files":{}}`,
+	"Cargo.lock.bomscan":                "",
+	".test/home/bin/existing":           "",
+}
+
+const installConfig = "[source.crates-io]\nreplace-with = \"vendor\"\n[source.vendor]\ndirectory = \"vendor\"\n"
+
+// memberFixture moves the package of installFixture to crates/cli. Cargo finds
+// its configuration only if it looks in the directory of the package.
+func memberFixture() map[string]string {
+	files := maps.Clone(installFixture)
+	manifest, _, _ := strings.Cut(files["Cargo.toml"], "[workspace]")
+	files["crates/cli/Cargo.toml"] = strings.ReplaceAll(manifest, "path = \"", "path = \"../../")
+	files["crates/cli/src/lib.rs"] = files["src/lib.rs"]
+	files["crates/cli/src/main.rs"] = cargoFixture["src/main.rs"]
+	files["crates/cli/.cargo/config.toml"] = strings.Replace(installConfig, "directory = \"", "directory = \"../../", 1)
+	files["Cargo.toml"] = "[workspace]\nresolver = \"2\"\nmembers = [\"crates/cli\"]\n"
+	delete(files, ".cargo/config.toml")
+	return files
+}
+
+// writeInstallFixture also lets Cargo write the lockfile.
+func writeInstallFixture(t *testing.T, files map[string]string, path string) string {
+	t.Helper()
+	dir := writeCargoFixture(t, files)
+	cmd := exec.Command("cargo", "generate-lockfile")
+	cmd.Dir = filepath.Join(dir, path)
+	cmd.Env = append(os.Environ(), "CARGO_HOME="+filepath.Join(dir, ".test/home"))
+	if out, err := cmd.CombinedOutput(); errors.Is(err, exec.ErrNotFound) {
+		t.Skip("needs Cargo and a C linker on PATH")
+	} else if err != nil {
+		t.Fatalf("cargo generate-lockfile: %v\n%s", err, out)
+	}
+	return dir
+}
+
+// projectState describes every file and directory of the project. Moving a file
+// away and back changes the time of its directory.
+func projectState(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	state := make(map[string]string)
+	err := filepath.WalkDir(dir, func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entry.Name() == ".test" {
+			return filepath.SkipDir
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		var data []byte
+		if !entry.IsDir() {
+			if data, err = os.ReadFile(name); err != nil {
+				return err
+			}
+		}
+		state[name] = info.Mode().String() + info.ModTime().String() + string(data)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
+}
+
+// installedPackages runs `cargo install` without the shim and returns the
+// packages that Cargo reports as compiled.
+func installedPackages(t *testing.T, dir string, args []string) []string {
+	t.Helper()
+	cmd := exec.Command("cargo", append(args, "--message-format", "json")...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "CARGO_HOME="+filepath.Join(dir, ".test/home"))
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("cargo %v: %v\n%s", args, err, &stderr)
+	}
+	var packages []string
+	for line := range strings.Lines(string(out)) {
+		var message struct {
+			Reason    string `json:"reason"`
+			PackageID string `json:"package_id"`
+		}
+		if err := json.Unmarshal([]byte(line), &message); err != nil {
+			t.Fatal(err)
+		}
+		if message.Reason == "compiler-artifact" {
+			pkg, ok := parsePackageID(message.PackageID)
+			if !ok {
+				t.Fatalf("unknown package ID %q", message.PackageID)
+			}
+			packages = append(packages, pkg.Name+"@"+pkg.Version)
+		}
+	}
+	slices.Sort(packages)
+	return slices.Compact(packages)
+}
+
+// requireCargo skips a test if Cargo is missing or older than 1.minor. It
+// returns the minor version.
+func requireCargo(t *testing.T, minor int) int {
+	t.Helper()
+	out, err := exec.Command("cargo", "--version").Output()
+	if errors.Is(err, exec.ErrNotFound) {
+		t.Skip("needs Cargo and a C linker on PATH")
+	}
+	var got int
+	if _, scanErr := fmt.Sscanf(string(out), "cargo 1.%d.", &got); err != nil || scanErr != nil {
+		t.Fatalf("cargo --version printed %q: %v", out, errors.Join(err, scanErr))
+	}
+	if got < minor {
+		t.Skipf("needs Cargo 1.%d, found 1.%d", minor, got)
+	}
+	return got
+}
+
+func TestCargoInstallStubMatchesInstall(t *testing.T) {
+	for _, shape := range []struct {
+		name, path string
+		files      map[string]string
+	}{
+		{"workspace root", ".", installFixture},
+		{"subdirectory", "./crates/cli", memberFixture()},
+	} {
+		for _, mode := range []struct {
+			name  string
+			minor int // The oldest Cargo 1.x that the shim supports.
+			flags []string
+			want  []string
+		}{
+			{"unlocked", 94, nil, []string{"extra@2.0.0", "picked@1.2.0"}},
+			{"locked", 77, []string{"--locked"}, []string{"picked@1.1.0"}},
+		} {
+			t.Run(shape.name+" "+mode.name, func(t *testing.T) {
+				t.Parallel()
+				picked := mode.want
+				if requireCargo(t, mode.minor) >= 100 {
+					picked = []string{"picked@1.1.0"} // Every install uses Cargo.lock.
+				}
+				args := append([]string{"install", "--path", shape.path}, mode.flags...)
+				const output = ".test/home/bin/app"
+
+				real := writeInstallFixture(t, shape.files, shape.path)
+				installed := installedPackages(t, real, args)
+				if out, err := exec.Command(filepath.Join(real, output)).CombinedOutput(); err != nil || string(out) != "42\n" {
+					t.Fatalf("installed binary printed %q: %v", out, err)
+				}
+				want := append([]string{"app@1.2.3", "dep@0.4.0", "helper@0.5.0", "macros@0.6.0"}, picked...)
+				if slices.Sort(want); !slices.Equal(installed, want) {
+					t.Fatalf("Cargo installed %v, want %v", installed, want)
+				}
+
+				dir := writeInstallFixture(t, shape.files, shape.path)
+				before := projectState(t, dir)
+				uses := &CargoUses{Copies: []string{filepath.Join(dir, output)}, Mounts: []string{filepath.Join(dir, ".test/home/registry")}}
+				if log := runCargoShim(t, dir, args, uses, ""); compiled(log) {
+					t.Errorf("the shim compiled:\n%s", log)
+				}
+				var listed []string
+				for _, pkg := range readAuditPackages(t, filepath.Join(dir, output)) {
+					listed = append(listed, pkg.Name+"@"+pkg.Version)
+					if build := pkg.Name == "helper" || pkg.Name == "macros"; build != (pkg.Kind == "build") {
+						t.Errorf("%s has kind %q", pkg.Name, pkg.Kind)
+					}
+				}
+				if slices.Sort(listed); !slices.Equal(listed, installed) {
+					t.Errorf("the stub lists %v, but Cargo installs %v", listed, installed)
+				}
+				if after := projectState(t, dir); !maps.Equal(after, before) {
+					t.Errorf("the shim changed the project from\n%v\nto\n%v", before, after)
+				}
+			})
+		}
+	}
+}
+
+func TestCargoInstallCompiles(t *testing.T) {
+	const output = ".test/home/bin/app"
+	install := []string{"install", "--path", "."}
+	config := func(extra string) map[string]string {
+		return map[string]string{".cargo/config.toml": installConfig + extra}
+	}
+	for _, tc := range []struct {
+		name    string
+		changes map[string]string
+		args    []string
+		uses    CargoUses
+		path    string
+		env     string
+		output  string
+	}{
+		{name: "Cargo without -C", args: install, path: "oldcargo"},
+		{name: "Cargo without a lockfile setting", args: install, path: "cargo193"},
+		{name: "Cargo that may use the lockfile or not", args: install, path: "nightly"},
+		{name: "two binaries", changes: map[string]string{"src/bin/other.rs": "fn main() {}\n"}, args: install},
+		{name: "existing output", changes: map[string]string{output: "old"}, args: append(install, "--force")},
+		{name: "flag that moves the output", args: append(install, "--target-dir", "out")},
+		{name: "named package", args: append(install, "app")},
+		{name: "path behind a symlink", args: []string{"install", "--path", ".test/link"}},
+		{name: "copied bin directory", args: install, uses: CargoUses{Copies: []string{".test/home/bin"}}},
+		{name: "copied install record", changes: map[string]string{".test/home/.crates.toml": ""}, args: install, uses: CargoUses{Copies: []string{".test/home/.crates.toml"}}},
+		{name: "copied target directory", changes: map[string]string{"target/keep": ""}, args: install, uses: CargoUses{Copies: []string{"target"}}},
+		{name: "mounted Cargo home", args: install, uses: CargoUses{Mounts: []string{".test/home"}}},
+		{name: "relative target directory", args: install, env: "CARGO_TARGET_DIR=out"},
+		{name: "unstable variable", args: install, env: "CARGO_UNSTABLE_MINIMAL_VERSIONS=true"},
+		{name: "unstable configuration", changes: config("[unstable]\nminimal-versions = true\n"), args: install},
+		{name: "configured lockfile", changes: config("[resolver]\nlockfile-path = \"other/Cargo.lock\"\n"), args: install},
+		{name: "configured install root", changes: config("[install]\nroot = \".test/configured/\"\n"), args: install, uses: CargoUses{Shipped: true}, output: ".test/configured/bin/app"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			files := maps.Clone(installFixture)
+			// Without build scripts, only the case itself can make Cargo compile.
+			files["dep/Cargo.toml"] = "[package]\nname = \"dep\"\nversion = \"0.4.0\"\nbuild = false\n"
+			maps.Copy(files, tc.changes)
+			dir := writeInstallFixture(t, files, ".")
+			if err := os.Symlink(dir, filepath.Join(dir, ".test/link")); err != nil {
+				t.Fatal(err)
+			}
+			binary := cmp.Or(tc.output, output)
+			if !tc.uses.Shipped {
+				tc.uses.Copies = append(tc.uses.Copies, binary)
+			}
+			for _, names := range [][]string{tc.uses.Copies, tc.uses.Mounts} {
+				for i, name := range names {
+					names[i] = filepath.Join(dir, name)
+				}
+			}
+			var env []string
+			if tc.env != "" {
+				env = []string{tc.env}
+			}
+			log := runCargoShim(t, dir, tc.args, &tc.uses, tc.path, env...)
+			if !compiled(log) {
+				t.Errorf("Cargo did not compile:\n%s", log)
+			}
+			if out, err := exec.Command(filepath.Join(dir, binary)).CombinedOutput(); err != nil || string(out) != "42\n" {
+				t.Errorf("installed binary printed %q: %v", out, err)
+			}
+		})
+	}
+}
+
 func TestCargoStubFollowsSymlinks(t *testing.T) {
 	dir := writeCargoFixture(t, map[string]string{"target/keep": ""})
 	link := filepath.Join(t.TempDir(), "link")
@@ -240,10 +517,10 @@ func TestCargoStubFollowsSymlinks(t *testing.T) {
 	}
 	target := filepath.Join(dir, "target")
 	output := filepath.Join(target, "release/app")
-	if uses := (CargoUses{Copies: []string{filepath.Join(link, "release/app")}}); !uses.onlyBinary(output, target, false) {
+	if uses := (CargoUses{Copies: []string{filepath.Join(link, "release/app")}}); !uses.onlyBinary(output, []string{target}, false) {
 		t.Error("did not recognize the binary behind a symlink")
 	}
-	if uses := (CargoUses{Copies: []string{link}}); uses.onlyBinary(output, target, false) {
+	if uses := (CargoUses{Copies: []string{link}}); uses.onlyBinary(output, []string{target}, false) {
 		t.Error("missed the target directory behind a symlink")
 	}
 }

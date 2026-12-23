@@ -7,6 +7,8 @@ import (
 	"cmp"
 	"compress/zlib"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -62,24 +64,73 @@ type auditPackage struct {
 	Root    bool   `json:"root,omitempty"`
 }
 
-// tryCargoStub writes the binary of a `cargo build` as an ELF file that only
-// lists its crates. It returns false, having changed nothing, if Cargo has to
-// compile.
+// cargoGraphCall says how to ask Cargo for the units that a command compiles.
+type cargoGraphCall struct {
+	global   []string // Options before the subcommand.
+	build    []string // The `cargo build` arguments.
+	manifest []string // The --manifest-path flag, which `cargo metadata` needs too.
+	env      []string // The environment of `cargo metadata`.
+	install  *cargoInstall
+}
+
+// cargoInstall is a `cargo install --path`.
+type cargoInstall struct {
+	dir  string // The package directory.
+	root string // The directory that contains bin.
+}
+
+// tryCargoStub writes the binary of a `cargo build` or `cargo install --path` as
+// an ELF file that only lists its crates. It returns false, having changed
+// nothing, if Cargo has to compile.
 func tryCargoStub(realCargo string, args, env []string) bool {
 	var uses CargoUses
-	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil {
+	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil || len(args) == 0 {
 		return false
 	}
-	manifest, ok := cargoManifestArgs(args)
-	if !ok {
+	// The flags for the unit graph and for `cargo install` are unstable.
+	// RUSTC_BOOTSTRAP must not reach a compilation, because crates probe it and
+	// rustc's answers to those probes are cached.
+	unstableEnv := slices.Concat(env, []string{"RUSTC_BOOTSTRAP=1", "CARGO_CACHE_RUSTC_INFO=0"})
+	var call *cargoGraphCall
+	switch args[0] {
+	case "build":
+		call = cargoBuildCall(args, env)
+	case "install":
+		call = cargoInstallCall(realCargo, args, unstableEnv)
+	}
+	if call == nil {
 		return false
 	}
 
-	// --unit-graph is unstable. RUSTC_BOOTSTRAP must not reach a compilation,
-	// because crates probe it and rustc's answers to those probes are cached.
+	var metadata struct {
+		Packages []struct {
+			ID           string `json:"id"`
+			ManifestPath string `json:"manifest_path"`
+		} `json:"packages"`
+		TargetDirectory string `json:"target_directory"`
+	}
+	if !cargoJSON(realCargo, slices.Concat(call.global, []string{"metadata", "--no-deps", "--format-version", "1"}, call.manifest), call.env, os.Stderr, &metadata) ||
+		!filepath.IsAbs(metadata.TargetDirectory) {
+		return false
+	}
+	targetDir := resolvePath(metadata.TargetDirectory)
+
+	graphArgs := slices.Concat(call.global, call.build, []string{"--unit-graph", "-Z", "unstable-options"})
+	if call.install != nil {
+		// Without -p, `cargo build` can select other members of the workspace. The
+		// manifest is not listed if the path goes through a symlink. An install
+		// then searches other parents for the workspace and the configuration.
+		for _, pkg := range metadata.Packages {
+			if pkg.ManifestPath == filepath.Join(call.install.dir, "Cargo.toml") {
+				graphArgs = append(graphArgs, "--package", pkg.ID)
+			}
+		}
+		if !slices.Contains(graphArgs, "--package") {
+			return false
+		}
+	}
 	var graph cargoUnitGraph
-	if !cargoJSON(realCargo, slices.Concat(args, []string{"--unit-graph", "-Z", "unstable-options"}),
-		slices.Concat(env, []string{"RUSTC_BOOTSTRAP=1", "CARGO_CACHE_RUSTC_INFO=0"}), &graph) {
+	if !cargoJSON(realCargo, graphArgs, unstableEnv, os.Stderr, &graph) {
 		return false
 	}
 	binary, packages, ok := graph.binary()
@@ -87,23 +138,24 @@ func tryCargoStub(realCargo string, args, env []string) bool {
 		return false
 	}
 
-	var metadata struct {
-		TargetDirectory string `json:"target_directory"`
+	// written are the paths of everything that Cargo would leave behind.
+	written := []string{targetDir}
+	var output string
+	if call.install != nil {
+		root := resolvePath(call.install.root)
+		output = filepath.Join(root, "bin", binary.Target.Name)
+		written = append(written, output, filepath.Join(root, ".crates.toml"), filepath.Join(root, ".crates2.json"))
+	} else {
+		profile := binary.Profile.Name
+		switch profile {
+		case "dev":
+			profile = "debug"
+		case "", "test", "bench":
+			return false
+		}
+		output = filepath.Join(targetDir, binary.Platform, profile, binary.Target.Name)
 	}
-	if !cargoJSON(realCargo, slices.Concat([]string{"metadata", "--no-deps", "--format-version", "1"}, manifest), env, &metadata) ||
-		!filepath.IsAbs(metadata.TargetDirectory) {
-		return false
-	}
-	targetDir := resolvePath(metadata.TargetDirectory)
-	profile := binary.Profile.Name
-	switch profile {
-	case "dev":
-		profile = "debug"
-	case "", "test", "bench":
-		return false
-	}
-	output := filepath.Join(targetDir, binary.Platform, profile, binary.Target.Name)
-	if _, err := os.Lstat(output); !os.IsNotExist(err) || !uses.onlyBinary(output, targetDir, graph.hasLocalBuildScript()) {
+	if _, err := os.Lstat(output); !os.IsNotExist(err) || !uses.onlyBinary(output, written, graph.hasLocalBuildScript()) {
 		return false
 	}
 
@@ -129,41 +181,169 @@ func tryCargoStub(realCargo string, args, env []string) bool {
 	return true
 }
 
-// cargoManifestArgs accepts `cargo build` with flags that select packages,
-// features, a profile or a target. It returns the --manifest-path flag, which
-// `cargo metadata` needs too.
-func cargoManifestArgs(args []string) ([]string, bool) {
-	if len(args) == 0 || args[0] != "build" {
-		return nil, false
+// cargoBuildCall accepts `cargo build` with flags that select packages,
+// features, a profile or a target.
+func cargoBuildCall(args, env []string) *cargoGraphCall {
+	flags, ok := cargoFlags(args[1:], []string{"--release", "-r", "--workspace"}, []string{"--package", "-p", "--manifest-path"})
+	if !ok {
+		return nil
 	}
-	var manifest []string
-	for i := 1; i < len(args); i++ {
+	call := &cargoGraphCall{build: args, env: env}
+	for _, flag := range flags {
+		if flag[0] == "--manifest-path" {
+			call.manifest = flag
+		}
+	}
+	return call
+}
+
+// cargoInstallCall accepts `cargo install --path` with the same kinds of flags.
+// It returns the `cargo build` that resolves dependencies like the install does:
+// without dev-dependencies, and with the Cargo configuration of the package
+// instead of the one of the working directory.
+func cargoInstallCall(realCargo string, args, unstableEnv []string) *cargoGraphCall {
+	flags, ok := cargoFlags(args[1:], []string{"--debug", "--force", "-f", "--no-track"}, []string{"--path", "--root"})
+	if !ok {
+		return nil
+	}
+	install := &cargoInstall{root: cmp.Or(os.Getenv("CARGO_INSTALL_ROOT"), os.Getenv("CARGO_HOME"))}
+	if home := os.Getenv("HOME"); install.root == "" && home != "" {
+		install.root = filepath.Join(home, ".cargo")
+	}
+	var dir string
+	var locked bool
+	profile := "release"
+	build := []string{"build"}
+	for _, flag := range flags {
+		switch flag[0] {
+		case "--path":
+			dir = flag[1]
+		case "--root":
+			install.root = flag[1]
+		case "--debug":
+			profile = "dev"
+		case "--profile":
+			profile = flag[1]
+		case "--force", "-f", "--no-track":
+		case "--locked", "--frozen":
+			locked = true
+			build = append(build, flag...)
+		default:
+			build = append(build, flag...)
+		}
+	}
+	cwd, err := os.Getwd()
+	if err != nil || dir == "" || install.root == "" {
+		return nil
+	}
+	if cwd, err = filepath.EvalSymlinks(cwd); err != nil {
+		return nil
+	}
+	absolute := func(p string) string {
+		if filepath.IsAbs(p) {
+			return filepath.Clean(p)
+		}
+		return filepath.Join(cwd, p)
+	}
+	install.dir, install.root = absolute(dir), absolute(install.root)
+	for _, variable := range os.Environ() {
+		name, value, _ := strings.Cut(variable, "=")
+		switch {
+		case name == "CARGO_HOME", name == "CARGO_TARGET_DIR", name == "CARGO_BUILD_TARGET_DIR":
+			// -C changes what a relative path means.
+			if !filepath.IsAbs(value) {
+				return nil
+			}
+		case name == "CARGO_RESOLVER_LOCKFILE_PATH", name == "CARGO_RESOLVER_FEATURE_UNIFICATION", strings.HasPrefix(name, "CARGO_UNSTABLE_"):
+			return nil
+		}
+	}
+
+	// -C keeps the toolchain that rustup selects for the working directory.
+	global := []string{"-Z", "unstable-options", "-C", install.dir}
+	query := slices.Concat(global, []string{"config", "get", "--format", "json-value"})
+	if !locked {
+		ignoresLock, ok := unlockedInstallIgnoresLock(realCargo)
+		if !ok {
+			return nil
+		}
+		if ignoresLock {
+			// Point `cargo build` to a lockfile that cannot exist. Cargo before 1.94
+			// ignores the setting, but rejects the flag.
+			query = slices.Concat([]string{"-Z", "lockfile-path"}, query)
+			build = append(build, "-Z", "lockfile-path", "--config", `resolver.lockfile-path="/dev/null/Cargo.lock"`)
+		}
+	}
+	// `cargo install` ignores these resolver settings, and stable Cargo ignores
+	// the unstable table unless RUSTC_BOOTSTRAP is set.
+	var config struct {
+		Unstable any `json:"unstable"`
+		Install  struct {
+			Root any `json:"root"`
+		} `json:"install"`
+		Resolver struct {
+			LockfilePath       any `json:"lockfile-path"`
+			FeatureUnification any `json:"feature-unification"`
+		} `json:"resolver"`
+	}
+	// `cargo config get` prints environment variables to stderr, including tokens.
+	if !cargoJSON(realCargo, query, unstableEnv, nil, &config) ||
+		config.Unstable != nil || config.Install.Root != nil || config.Resolver.LockfilePath != nil || config.Resolver.FeatureUnification != nil {
+		return nil
+	}
+	return &cargoGraphCall{
+		global:  global,
+		build:   append(build, "--profile", profile, "-Z", "avoid-dev-deps"),
+		env:     unstableEnv,
+		install: install,
+	}
+}
+
+// unlockedInstallIgnoresLock reports whether `cargo install` without --locked
+// ignores Cargo.lock, as it did before Cargo 1.100. It is not ok if the version
+// does not tell, as for a nightly from the time of that change.
+func unlockedInstallIgnoresLock(realCargo string) (ignores, ok bool) {
+	out, err := exec.Command(realCargo, "--version").Output()
+	var minor int
+	if err != nil || strings.HasPrefix(string(out), "cargo 1.100.0-") {
+		return false, false
+	}
+	_, err = fmt.Sscanf(string(out), "cargo 1.%d.", &minor)
+	return minor < 100, err == nil
+}
+
+// cargoFlags splits arguments into flags, each with its value if it has one. It
+// refuses a flag that it does not know. switches and values are the names that
+// only one subcommand accepts.
+func cargoFlags(args, switches, values []string) ([][]string, bool) {
+	switches = append(switches, "--locked", "--offline", "--frozen", "--bins", "--all-features",
+		"--no-default-features", "--verbose", "-v", "--quiet", "-q")
+	values = append(values, "--bin", "--features", "-F", "--profile", "--target", "--jobs", "-j", "--color")
+	var flags [][]string
+	for i := 0; i < len(args); i++ {
 		name, value, hasValue := strings.Cut(args[i], "=")
-		switch name {
-		case "--release", "-r", "--locked", "--offline", "--frozen", "--workspace", "--bins",
-			"--all-features", "--no-default-features", "--verbose", "-v", "--quiet", "-q":
-		case "--package", "-p", "--bin", "--features", "-F", "--profile", "--target",
-			"--jobs", "-j", "--color", "--manifest-path":
+		switch {
+		case slices.Contains(switches, name):
+			flags = append(flags, []string{args[i]})
+		case slices.Contains(values, name):
 			if !hasValue {
 				if i++; i == len(args) {
 					return nil, false
 				}
 				value = args[i]
 			}
-			if name == "--manifest-path" {
-				manifest = []string{name, value}
-			}
+			flags = append(flags, []string{name, value})
 		default:
 			return nil, false
 		}
 	}
-	return manifest, true
+	return flags, true
 }
 
-func cargoJSON(realCargo string, args, env []string, out any) bool {
+func cargoJSON(realCargo string, args, env []string, stderr io.Writer, out any) bool {
 	cmd := exec.Command(realCargo, args...)
 	cmd.Env = env
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 	data, err := cmd.Output()
 	return err == nil && json.Unmarshal(data, out) == nil
 }
@@ -296,9 +476,11 @@ func parsePackageID(id string) (auditPackage, bool) {
 }
 
 // onlyBinary reports whether the recipe takes nothing from the stage that
-// compiling would have produced, other than the binary at output.
-func (uses CargoUses) onlyBinary(output, targetDir string, localBuildScript bool) bool {
-	overlapsTarget := func(p string) bool { return isWithin(targetDir, p) || isWithin(p, targetDir) }
+// compiling would have written, other than the binary at output.
+func (uses CargoUses) onlyBinary(output string, written []string, localBuildScript bool) bool {
+	overlaps := func(p string) bool {
+		return slices.ContainsFunc(written, func(w string) bool { return isWithin(w, p) || isWithin(p, w) })
+	}
 	if uses.Shipped && localBuildScript {
 		return false
 	}
@@ -307,11 +489,11 @@ func (uses CargoUses) onlyBinary(output, targetDir string, localBuildScript bool
 		if p == output {
 			continue
 		}
-		if _, err := os.Stat(p); err != nil || localBuildScript || overlapsTarget(p) {
+		if _, err := os.Stat(p); err != nil || localBuildScript || overlaps(p) {
 			return false
 		}
 	}
-	return !slices.ContainsFunc(uses.Mounts, func(mount string) bool { return overlapsTarget(resolvePath(mount)) })
+	return !slices.ContainsFunc(uses.Mounts, func(mount string) bool { return overlaps(resolvePath(mount)) })
 }
 
 func isWithin(dir, p string) bool {

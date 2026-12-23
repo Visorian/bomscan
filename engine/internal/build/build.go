@@ -81,7 +81,7 @@ const (
 	// replace a build. The key hashes neither the shim scripts nor the engine
 	// binary, so any change in shim behaviour needs a bump.
 	sbomShimMarker = "sbom-shim-v1"
-	// cargoStubMarker is in the key of a RUN that may stub `cargo build`,
+	// cargoStubMarker is in the key of a RUN that may stub its Cargo command,
 	// followed by the paths that decide it. Bump it when the Cargo stub changes.
 	cargoStubMarker = "cargostub-v1"
 )

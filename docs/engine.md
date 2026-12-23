@@ -272,7 +272,7 @@ still resolves and downloads the crates, and writes a small ELF file with a
 `.dep-v0` section in place of the binary. `cargo-auditable` embeds crates in the
 same format. Build scripts, procedural macros and their dependencies are recorded
 as build dependencies. The unit graph is an unstable Cargo feature, so the engine
-sets `RUSTC_BOOTSTRAP=1` for that one Cargo call.
+sets `RUSTC_BOOTSTRAP=1`, but only for Cargo calls that do not compile.
 
 A Rust build is eligible if it builds one binary and nothing else uses the build
 output:
@@ -287,6 +287,26 @@ FROM scratch
 COPY --from=builder /src/target/release/app /app
 ```
 
+A local install is eligible too, at the workspace root or in a subdirectory:
+
+```dockerfile
+FROM rust:alpine AS builder
+WORKDIR /src
+COPY . .
+RUN cargo install --path ./crates/app
+
+FROM scratch
+COPY --from=builder /usr/local/cargo/bin/app /app
+```
+
+`cargo install` cannot print a unit graph. The engine asks `cargo build` for it
+with `-Z avoid-dev-deps` and the Cargo configuration of the package directory, so
+Cargo resolves dependencies as the install does. Before Cargo 1.100, an install
+without `--locked` ignores `Cargo.lock`. The engine then points `cargo build` to a
+lockfile that does not exist, with `resolver.lockfile-path`, so the SBOM has the
+versions that the install selects, not the locked ones. Since 1.100 every install
+uses `Cargo.lock`. The engine does not change any project file.
+
 Cargo compiles as usual in these cases:
 
 - The unit graph has an unknown version, or Cargo cannot print one.
@@ -296,7 +316,7 @@ Cargo compiles as usual in these cases:
   dependencies.
 - The command has a flag that the engine does not recognize, such as
   `--target-dir`, or targets another operating system or CPU.
-- `cargo build` is not the last command in the last `RUN` of its stage, or the
+- The Cargo command is not the last command in the last `RUN` of its stage, or the
   same `RUN` first runs anything other than package manager, file or environment
   commands.
 - A later stage has any `RUN` after it copies from or mounts the build stage. A
@@ -307,8 +327,19 @@ Cargo compiles as usual in these cases:
   stage copies or the final image contains.
 - The `RUN` mounts the target directory, for example as a cache.
 
-`cargo install` always compiles. Without `--locked` it ignores `Cargo.lock`, so the
-unit graph can list other versions than it installs.
+These cases apply only to `cargo install`:
+
+- It installs from a registry or Git, or names a package in addition to `--path`.
+- Cargo is older than 1.94, or older than 1.77 with `--locked` or `--frozen`.
+- Cargo is a prerelease of 1.100 and the install has neither flag.
+- The path goes through a symlink.
+- A later stage copies the whole `bin` directory, or the `RUN` mounts the directory
+  that contains it. A cache mount for only the Cargo registry does not count.
+- The Cargo configuration sets `install.root`, `resolver.lockfile-path`,
+  `resolver.feature-unification` or an `unstable` table.
+- `CARGO_HOME` or the variable for the target directory is a relative path.
+
+The stub does not add the install to `.crates.toml` and `.crates2.json`.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.
