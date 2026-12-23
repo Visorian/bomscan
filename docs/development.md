@@ -3,7 +3,7 @@
 ## Requirements
 
 - Bun, at the version named by `packageManager` in `package.json` (aligned with `nixpkgs-unstable`).
-- Node.js 24.23.0 or newer for checks (lint configs load via Node type stripping, and Vitest runs on Node).
+- Node.js 24.24.0 or newer for checks (lint configs load via Node type stripping, and Vitest runs on Node).
 - Go 1.27.4 or newer to build `engine/` or the browser WebAssembly cataloger.
 
 ## Run from a source checkout
