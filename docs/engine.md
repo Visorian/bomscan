@@ -301,10 +301,11 @@ COPY --from=builder /usr/local/cargo/bin/app /app
 
 `cargo install` cannot print a unit graph. The engine asks `cargo build` for it
 with `-Z avoid-dev-deps` and the Cargo configuration of the package directory, so
-Cargo resolves dependencies as the install does. Without `--locked` an install
-ignores `Cargo.lock`, so the engine points `cargo build` to a lockfile that does not
-exist, with `resolver.lockfile-path`. It does not change any project file.
-The SBOM then has the versions that the install selects, not the locked ones.
+Cargo resolves dependencies as the install does. Before Cargo 1.100, an install
+without `--locked` ignores `Cargo.lock`. The engine then points `cargo build` to a
+lockfile that does not exist, with `resolver.lockfile-path`, so the SBOM has the
+versions that the install selects, not the locked ones. Since 1.100 every install
+uses `Cargo.lock`. The engine does not change any project file.
 
 Cargo compiles as usual in these cases:
 
@@ -330,6 +331,7 @@ These cases apply only to `cargo install`:
 
 - It installs from a registry or Git, or names a package in addition to `--path`.
 - Cargo is older than 1.94, or older than 1.77 with `--locked` or `--frozen`.
+- Cargo is a prerelease of 1.100 and the install has neither flag.
 - The path goes through a symlink.
 - A later stage copies the whole `bin` directory, or the `RUN` mounts the directory
   that contains it. A cache mount for only the Cargo registry does not count.

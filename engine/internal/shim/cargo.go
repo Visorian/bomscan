@@ -7,6 +7,7 @@ import (
 	"cmp"
 	"compress/zlib"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -262,10 +263,16 @@ func cargoInstallCall(realCargo string, args, unstableEnv []string) *cargoGraphC
 	global := []string{"-Z", "unstable-options", "-C", install.dir}
 	query := slices.Concat(global, []string{"config", "get", "--format", "json-value"})
 	if !locked {
-		// An unlocked install ignores Cargo.lock, so point `cargo build` to one that
-		// cannot exist. Cargo before 1.94 ignores the setting, but rejects the flag.
-		query = slices.Concat([]string{"-Z", "lockfile-path"}, query)
-		build = append(build, "-Z", "lockfile-path", "--config", `resolver.lockfile-path="/dev/null/Cargo.lock"`)
+		ignoresLock, ok := unlockedInstallIgnoresLock(realCargo)
+		if !ok {
+			return nil
+		}
+		if ignoresLock {
+			// Point `cargo build` to a lockfile that cannot exist. Cargo before 1.94
+			// ignores the setting, but rejects the flag.
+			query = slices.Concat([]string{"-Z", "lockfile-path"}, query)
+			build = append(build, "-Z", "lockfile-path", "--config", `resolver.lockfile-path="/dev/null/Cargo.lock"`)
+		}
 	}
 	// `cargo install` ignores these resolver settings, and stable Cargo ignores
 	// the unstable table unless RUSTC_BOOTSTRAP is set.
@@ -290,6 +297,19 @@ func cargoInstallCall(realCargo string, args, unstableEnv []string) *cargoGraphC
 		env:     unstableEnv,
 		install: install,
 	}
+}
+
+// unlockedInstallIgnoresLock reports whether `cargo install` without --locked
+// ignores Cargo.lock, as it did before Cargo 1.100. It is not ok if the version
+// does not tell, as for a nightly from the time of that change.
+func unlockedInstallIgnoresLock(realCargo string) (ignores, ok bool) {
+	out, err := exec.Command(realCargo, "--version").Output()
+	var minor int
+	if err != nil || strings.HasPrefix(string(out), "cargo 1.100.0-") {
+		return false, false
+	}
+	_, err = fmt.Sscanf(string(out), "cargo 1.%d.", &minor)
+	return minor < 100, err == nil
 }
 
 // cargoFlags splits arguments into flags, each with its value if it has one. It

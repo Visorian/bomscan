@@ -55,7 +55,8 @@ var cargoFixture = map[string]string{
 	".test/wrapper/rustc":  "#!/bin/sh\necho \"bootstrap=$RUSTC_BOOTSTRAP $*\" >> \"$TEST_LOG\"\nexec rustc \"$@\"\n",
 	".test/oldcargo/cargo": "#!/bin/sh\ncase \"$*\" in *-C*) exit 1;; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
 	// Cargo 1.93 rejects the flag for a lockfile path and ignores the setting.
-	".test/cargo193/cargo": "#!/bin/sh\ncase \"$*\" in *'-Z lockfile-path'*) exit 1;; esac\nfor arg; do shift; case $arg in resolver.lockfile-path=*) arg=term.quiet=false;; esac; set -- \"$@\" \"$arg\"; done\nexec \"$TEST_CARGO\" \"$@\"\n",
+	".test/cargo193/cargo": "#!/bin/sh\ncase \"$*\" in *'-Z lockfile-path'*) exit 1;; --version) echo 'cargo 1.93.0'; exit;; esac\nfor arg; do shift; case $arg in resolver.lockfile-path=*) arg=term.quiet=false;; esac; set -- \"$@\" \"$arg\"; done\nexec \"$TEST_CARGO\" \"$@\"\n",
+	".test/nightly/cargo":  "#!/bin/sh\ncase \"$*\" in --version) echo 'cargo 1.100.0-nightly';; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
 	".test/newgraph/cargo": "#!/bin/sh\ncase \"$*\" in *--unit-graph*) \"$TEST_CARGO\" \"$@\" | sed 's/\"version\":1,/\"version\":2,/';; *) exec \"$TEST_CARGO\" \"$@\";; esac\n",
 }
 
@@ -247,8 +248,8 @@ func TestCargoShimCompiles(t *testing.T) {
 }
 
 // installFixture is a package whose lockfile pins picked 1.1.0, as its
-// dev-dependency requires. An unlocked install ignores both and picks 1.2.0,
-// which needs another crate. Building the workspace without -p builds only dep.
+// dev-dependency requires. An install that ignores both picks 1.2.0, which needs
+// another crate. Building the workspace without -p builds only dep.
 var installFixture = map[string]string{
 	"Cargo.toml": strings.Replace(cargoManifest, "[dependencies]\n", "[dependencies]\npicked = \"1\"\n", 1) +
 		"picked = \"=1.1.0\"\n[workspace]\nmembers = [\"dep\"]\ndefault-members = [\"dep\"]\n",
@@ -363,8 +364,9 @@ func installedPackages(t *testing.T, dir string, args []string) []string {
 	return slices.Compact(packages)
 }
 
-// requireCargo skips a test if Cargo is missing or older than 1.minor.
-func requireCargo(t *testing.T, minor int) {
+// requireCargo skips a test if Cargo is missing or older than 1.minor. It
+// returns the minor version.
+func requireCargo(t *testing.T, minor int) int {
 	t.Helper()
 	out, err := exec.Command("cargo", "--version").Output()
 	if errors.Is(err, exec.ErrNotFound) {
@@ -377,6 +379,7 @@ func requireCargo(t *testing.T, minor int) {
 	if got < minor {
 		t.Skipf("needs Cargo 1.%d, found 1.%d", minor, got)
 	}
+	return got
 }
 
 func TestCargoInstallStubMatchesInstall(t *testing.T) {
@@ -398,7 +401,10 @@ func TestCargoInstallStubMatchesInstall(t *testing.T) {
 		} {
 			t.Run(shape.name+" "+mode.name, func(t *testing.T) {
 				t.Parallel()
-				requireCargo(t, mode.minor)
+				picked := mode.want
+				if requireCargo(t, mode.minor) >= 100 {
+					picked = []string{"picked@1.1.0"} // Every install uses Cargo.lock.
+				}
 				args := append([]string{"install", "--path", shape.path}, mode.flags...)
 				const output = ".test/home/bin/app"
 
@@ -407,7 +413,7 @@ func TestCargoInstallStubMatchesInstall(t *testing.T) {
 				if out, err := exec.Command(filepath.Join(real, output)).CombinedOutput(); err != nil || string(out) != "42\n" {
 					t.Fatalf("installed binary printed %q: %v", out, err)
 				}
-				want := append([]string{"app@1.2.3", "dep@0.4.0", "helper@0.5.0", "macros@0.6.0"}, mode.want...)
+				want := append([]string{"app@1.2.3", "dep@0.4.0", "helper@0.5.0", "macros@0.6.0"}, picked...)
 				if slices.Sort(want); !slices.Equal(installed, want) {
 					t.Fatalf("Cargo installed %v, want %v", installed, want)
 				}
@@ -453,6 +459,7 @@ func TestCargoInstallCompiles(t *testing.T) {
 	}{
 		{name: "Cargo without -C", args: install, path: "oldcargo"},
 		{name: "Cargo without a lockfile setting", args: install, path: "cargo193"},
+		{name: "Cargo that may use the lockfile or not", args: install, path: "nightly"},
 		{name: "two binaries", changes: map[string]string{"src/bin/other.rs": "fn main() {}\n"}, args: install},
 		{name: "existing output", changes: map[string]string{output: "old"}, args: append(install, "--force")},
 		{name: "flag that moves the output", args: append(install, "--target-dir", "out")},
