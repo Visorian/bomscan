@@ -1,6 +1,7 @@
 import { array, fields, parse, string } from '../../shared/json.ts'
 import { dependencyBuild } from './dependency-build.ts'
-import { goList } from './go-driver.ts'
+import { goList, loadDriver } from './go-driver.ts'
+import type { GoDriver } from './go-driver.ts'
 import { makeGoBuild } from './go-make.ts'
 import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
 import type { GoRevision } from './go-sdk.ts'
@@ -15,7 +16,8 @@ import { hasProjectBuild, projectBuild } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
 import type { BuildRequest } from './repository.ts'
 import { downloadRuntimeFiles } from './runtime-downloads.ts'
-import { assembleRuntime } from './runtime.ts'
+import { assembleRuntime, loadBase } from './runtime.ts'
+import type { RuntimeBase } from './runtime.ts'
 import { rustBuild } from './rust-evidence.ts'
 import { targetFor } from './target.ts'
 
@@ -90,6 +92,8 @@ async function goBuild(
   module: WebAssembly.Module,
   sources: ReadonlyMap<string, Uint8Array>,
   target: ReturnType<typeof targetFor>,
+  preloaded: GoDriver | undefined,
+  builderSDK: Promise<string> | undefined,
   revision?: GoRevision,
 ) {
   const plan = target.runtime
@@ -102,10 +106,7 @@ async function goBuild(
       files.set(`/s/${path}`, bytes)
     }
   }
-  const requested =
-    plan?.inventoryOnly === true && plan.builder !== undefined
-      ? await inventorySDK(plan.builder, log)
-      : requestedSDK(sources, plan?.builder)
+  const requested = await (builderSDK ?? requestedSDK(sources, plan?.builder))
   const manifest = await fetch('./go-versions.json')
   if (!manifest.ok) {
     throw new Error('Cannot read the Go SDK manifest.')
@@ -154,7 +155,8 @@ async function goBuild(
     command || target.entry
       ? await select(target.entry)
       : { requireSingle: plan !== undefined, select }
-  const { output: listing, downloaded } = await goList(files, sdk.directory, log, selection)
+  const driver = preloaded?.directory === sdk.directory ? preloaded : loadDriver(sdk.directory)
+  const { output: listing, downloaded } = await goList(files, driver, log, selection)
   // The native shim inspects Git after go list. At the official image's
   // GOPATH root, downloaded modules are untracked files inside the checkout.
   const modified = revision?.modified === true || (plan?.workDir === '/go' && downloaded)
@@ -190,7 +192,11 @@ async function goBuild(
   return data
 }
 
+const loadScanner = async () => await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
+
 async function run(request: BuildRequest): Promise<void> {
+  let scanner: Promise<WebAssembly.Module> | undefined
+  let goDriver: GoDriver | undefined
   const {
     files,
     executables,
@@ -199,7 +205,11 @@ async function run(request: BuildRequest): Promise<void> {
     time,
     workspace,
     input: dependency,
-  } = await checkout(request, log)
+  } = await checkout(request, log, (go) => {
+    scanner = loadScanner()
+    void Promise.allSettled([scanner])
+    goDriver = go ? loadDriver('./') : undefined
+  })
   if (dependency) {
     const result = await dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
     postMessage({ outputs: [result], sha })
@@ -216,7 +226,7 @@ async function run(request: BuildRequest): Promise<void> {
   }
   log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
-  const module = await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
+  const module = await (scanner ?? loadScanner())
   const dockerfile = files.get('Dockerfile')
   let recipe: Uint8Array | undefined
   let driver: ReadonlyMap<string, unknown> | undefined
@@ -386,7 +396,18 @@ async function run(request: BuildRequest): Promise<void> {
       : undefined
   let data: Uint8Array<ArrayBuffer>
   let scope: string
+  let base: Promise<RuntimeBase> | undefined
   if (go) {
+    const plan = target.runtime
+    const sdk =
+      plan?.inventoryOnly === true && plan.builder !== undefined
+        ? inventorySDK(plan.builder, log)
+        : undefined
+    if (plan && plan.base !== 'scratch' && !plan.base.startsWith('gcr.io/distroless/')) {
+      base = loadBase(plan.base, plan.inventoryOnly === true, log)
+    }
+    // Both are awaited later. A failed Go build must not leave them unhandled.
+    void Promise.allSettled([sdk, base])
     if (!(generated instanceof Map) && files.has('package.json')) {
       log(
         direct
@@ -442,6 +463,8 @@ async function run(request: BuildRequest): Promise<void> {
       module,
       sources,
       target,
+      goDriver,
+      sdk,
       revision ? { ...revision, sha, modified } : undefined,
     )
     scope = 'Scanned Go build information only. The ELF is not runnable.'
@@ -537,7 +560,7 @@ async function run(request: BuildRequest): Promise<void> {
         plan.downloads && plan.downloads.length > 0
           ? await downloadRuntimeFiles(plan.downloads, approve, log)
           : undefined
-      const root = await assembleRuntime(plan, data, log, { files, executables }, downloads)
+      const root = await assembleRuntime(plan, data, log, { files, executables }, downloads, base)
       let description = `Runtime filesystem from ${plan.base} with ${plan.binary}.${coverage}`
       if (plan.downloads && plan.downloads.length > 0) {
         description += ` Includes ${plan.downloads.map((entry) => entry.path).join(', ')}.`

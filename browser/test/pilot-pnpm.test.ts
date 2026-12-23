@@ -225,7 +225,7 @@ test('rejects unknown tar signatures and damaged GNU headers even with a matchin
   )
 })
 
-test('rejects tampered archives, symlinks, path traversal and executable escapes', async () => {
+test('rejects tampered archives, path traversal and executable escapes, and ignores symlinks', async () => {
   const valid = archive('plugin')
   await assert.rejects(
     install(project(), onePlugin(valid), new Map([[pluginURL, archive('other')]])),
@@ -237,10 +237,11 @@ test('rejects tampered archives, symlinks, path traversal and executable escapes
     invalidTar,
   )
   const symlink = archive('plugin', 'cli', entry('package/danger', '', '2'))
-  await assert.rejects(
-    install(project(), onePlugin(symlink), new Map([[pluginURL, symlink]])),
-    invalidTar,
-  )
+  const source = project()
+  await install(source, onePlugin(symlink), new Map([[pluginURL, symlink]]))
+  const target = local(source.readlink('node_modules/plugin'))
+  assert.equal(source.exists(`${target}/package.json`), true)
+  assert.equal(source.exists(`${target}/danger`), false)
   const bin = archive('plugin', '../escape')
   await assert.rejects(install(project(), onePlugin(bin), new Map([[pluginURL, bin]])), invalidBin)
 })

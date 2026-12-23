@@ -6,8 +6,9 @@ import { registryPin, packageAt, requirement } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import { nextRoutes } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
+import { unpackPackage } from './npm-archive.ts'
 import { pnpmLockDocument } from './pnpm-lock.ts'
-import { archives, readPnpmLock, setup } from './project-script.ts'
+import { buildTools, readPnpmLock, setup } from './project-script.ts'
 import { runnerImports } from './runner-imports.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
 
@@ -382,7 +383,7 @@ export function traceRegistry(
 
 export async function runnerNext(
   files: ReadonlyMap<string, Uint8Array>,
-  tool: Uint8Array,
+  tool: Uint8Array<ArrayBuffer>,
   log: BuildLog,
   signal: AbortSignal,
 ): Promise<Map<string, Uint8Array>> {
@@ -399,9 +400,10 @@ export async function runnerNext(
     throw new Error('Missing locked Next.js dependency.')
   }
   log('Preparing the Next.js server trace in a separate guest', 35)
-  const inputs = await archives(new Map(), log, signal)
+  const inputs = new MemoryFs()
+  await buildTools(inputs, signal)
   signal.throwIfAborted()
-  inputs.writeFile('pnpm', tool)
+  await unpackPackage(tool, ['pnpm'], inputs)
   inputs.writeFile('pnpm-lock.yaml', lock)
   inputs.writeFile('project', manifest)
   let registry: ReturnType<typeof traceRegistry> | undefined
@@ -448,15 +450,12 @@ export async function runnerNext(
       [
         '-ec',
         `${setup}
-tar -xzf /archives/pnpm -C /tmp package/pnpm
-ln -s /tmp/package/pnpm /bin/pnpm
+ln -s /archives/pnpm/pnpm /bin/pnpm
 mkdir -p /tmp/builder`,
       ],
       '/tmp',
     )
-    inputs.rm('bun')
     inputs.rm('libs')
-    inputs.rm('pnpm')
     log('Reading the Next.js lockfile', 38)
     const original = await readPnpmLock(vm, '/archives', signal)
     inputs.rm('pnpm-lock.yaml')

@@ -2,11 +2,12 @@
 package modfetch
 
 import (
-	"bytes"
+	"archive/zip"
 	"context"
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"syscall/js"
 
 	"golang.org/x/mod/module"
@@ -21,57 +22,64 @@ func (p *proxyRepo) originZip(ctx context.Context, dst io.Writer, version string
 		return p.versionError(version, cause)
 	}
 	origin := info.Origin
-	entries := awaitOrigin(js.Global().Call("bomscanReadOrigin", origin.URL, origin.Hash, origin.Subdir))
-	if !entries.InstanceOf(js.Global().Get("Array")) {
-		return p.versionError(version, fmt.Errorf("reading module source: %s", entries.Call("toString").String()))
-	}
-	files := make([]modzip.File, entries.Length())
-	for i := range files {
-		entry := entries.Index(i)
-		files[i] = originFile{
-			dataFile: dataFile{name: entry.Get("path").String()},
-			source:   entry,
-		}
-	}
-	return modzip.Create(dst, module.Version{Path: p.path, Version: version}, files)
-}
-
-func awaitOrigin(promise js.Value) js.Value {
 	result := make(chan js.Value, 1)
 	done := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		result <- args[0]
 		return nil
 	})
 	defer done.Release()
-	promise.Call("then", done, done)
-	return <-result
-}
-
-// Only copy the file Create is reading. The Wasm heap cannot shrink
-// after the archive is written.
-type originFile struct {
-	dataFile
-	source js.Value
-}
-
-type originInfo struct {
-	fs.FileInfo
-	size int64
-}
-
-func (i originInfo) Size() int64 { return i.size }
-
-func (f originFile) Lstat() (fs.FileInfo, error) {
-	info, err := f.dataFile.Lstat()
-	return originInfo{info, int64(f.source.Get("size").Int())}, err
-}
-
-func (f originFile) Open() (io.ReadCloser, error) {
-	source := awaitOrigin(f.source.Call("open"))
-	if !source.InstanceOf(js.Global().Get("Uint8Array")) {
-		return nil, fmt.Errorf("reading module file: %s", source.Call("toString").String())
+	js.Global().Call("bomscanReadOrigin", origin.URL, origin.Hash, origin.Subdir).Call("then", done, done)
+	archive := <-result
+	if archive.Type() != js.TypeString {
+		return p.versionError(version, fmt.Errorf("reading module source: %s", archive.Call("toString").String()))
 	}
-	data := make([]byte, source.Length())
-	js.CopyBytesToGo(data, source)
-	return io.NopCloser(bytes.NewReader(data)), nil
+	defer os.Remove(archive.String())
+	source, err := zip.OpenReader(archive.String())
+	if err != nil {
+		return err
+	}
+	defer source.Close()
+	return moduleZip(dst, module.Version{Path: p.path, Version: version}, source.File)
+}
+
+type archived struct{ *zip.File }
+
+func (f archived) Path() string                { return f.Name }
+func (f archived) Lstat() (fs.FileInfo, error) { return f.FileInfo(), nil }
+
+// moduleZip applies the same rules as modzip.Create, but keeps the files the
+// browser already compressed.
+func moduleZip(dst io.Writer, mod module.Version, source []*zip.File) error {
+	files := make(map[string]*zip.File, len(source))
+	list := make([]modzip.File, len(source))
+	for i, file := range source {
+		files[file.Name] = file
+		list[i] = archived{file}
+	}
+	checked, err := modzip.CheckFiles(list)
+	if err != nil {
+		return err
+	}
+	out := zip.NewWriter(dst)
+	for _, name := range checked.Valid {
+		file := files[name]
+		reader, err := file.OpenRaw()
+		if err != nil {
+			return err
+		}
+		writer, err := out.CreateRaw(&zip.FileHeader{
+			Name:               mod.String() + "/" + name,
+			Method:             file.Method,
+			CRC32:              file.CRC32,
+			CompressedSize64:   file.CompressedSize64,
+			UncompressedSize64: file.UncompressedSize64,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(writer, reader); err != nil {
+			return err
+		}
+	}
+	return out.Close()
 }

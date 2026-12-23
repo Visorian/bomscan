@@ -1,3 +1,6 @@
+import { sha256 } from './inputs.ts'
+import { inflate } from './zip.ts'
+
 // In-memory callback interface for the Go driver’s syscall/js filesystem.
 export interface FileData {
   readonly inode: number
@@ -26,6 +29,15 @@ const flags = {
 let inode = 0
 export function file(data: Uint8Array): FileData {
   return { inode: ++inode, data, size: data.length }
+}
+
+async function expand(data: Uint8Array, size: number, deflated: boolean) {
+  const copy = data.slice()
+  const bytes = deflated ? await inflate(copy) : copy
+  if (bytes.length !== size) {
+    throw new Error('Unexpected size of a compressed file.')
+  }
+  return bytes
 }
 
 function stat(info: FileData | undefined, done: Reply): void {
@@ -114,6 +126,24 @@ export function mount(
       register(name, { ...file(zip.data.subarray(offset, offset + length)), size, deflated })
       return true
     },
+    // Returns an error instead of rejecting for the Go caller.
+    async hashZip(
+      archive: string,
+      entries: [offset: number, length: number, size: number, deflated: boolean][],
+    ) {
+      try {
+        const zip = files.get(archive)?.data ?? new Uint8Array()
+        const sums: Promise<string>[] = []
+        for (const [offset, length, size, deflated] of entries) {
+          const data = zip.subarray(offset, offset + length)
+          // oxlint-disable-next-line no-await-in-loop -- keep few expanded files in memory.
+          sums.push(sha256(await expand(data, size, deflated)))
+        }
+        return await Promise.all(sums)
+      } catch (error) {
+        return error
+      }
+    },
     stat: byName,
     lstat: byName,
     fstat(fd: number, done: Reply) {
@@ -138,14 +168,7 @@ export function mount(
       // releases it while the verified ZIP stays available for later reads.
       if (entry.deflated === true) {
         try {
-          const stream = new Blob([entry.data.slice()]).stream()
-          const bytes = new Response(stream.pipeThrough(new DecompressionStream('deflate-raw')))
-          const data = new Uint8Array(await bytes.arrayBuffer())
-          if (data.length !== entry.size) {
-            done({ code: 'EIO' })
-            return
-          }
-          entry = { ...entry, data }
+          entry = { ...entry, data: await expand(entry.data, entry.size, true) }
         } catch {
           done({ code: 'EIO' })
           return

@@ -1,18 +1,13 @@
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { buildCache, download, inputKey } from './inputs.ts'
 import type { BuildLog } from './messages.ts'
+import { zipFiles } from './zip.ts'
 
 const ORIGIN = /^https:\/\/(?<host>github\.com|gitlab\.com)\/(?<repo>[\w.-]+(?:\/[\w.-]+)+)$/u
 const BAD_PATH = /(?:^|\/)\.{0,2}(?:\/|$)|[\\\p{Cc}]/u
 const HASH = /^[a-f\d]{40}$/u
 const SUFFIX = /\.git$/u
 const MAX_BYTES = 500 * 1024 * 1024
-
-interface OriginFile {
-  path: string
-  size: number
-  open: () => Promise<Uint8Array>
-}
 
 interface Source {
   path: string
@@ -184,43 +179,52 @@ async function gitlabBatches(repo: string, hash: string, unique: Source[]) {
   const cache = await buildCache()
   const cached = new Set((await cache?.keys())?.map((key) => key.url))
   const missing = unique.filter((file) => !cached.has(inputKey(file)))
+  // 90 paths keep a blob query below the public complexity limit of 200.
+  const pages = Array.from({ length: Math.ceil(missing.length / 90) }, (_, page) =>
+    missing.slice(page * 90, (page + 1) * 90),
+  )
+  const queue = pages.values()
+  async function measure() {
+    for (const files of queue) {
+      // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
+      const sizes = await blobs(files, 'size')
+      for (const file of files) {
+        const size = Number(sizes.get(file.path))
+        if (!Number.isSafeInteger(size) || size < 0) {
+          throw new Error('Invalid GitLab file size.')
+        }
+        file.size = size
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(pages.length, 6) }, measure))
   let chunk: Source[] = []
   let total = 0
-  // 90 paths keep a blob query below the public complexity limit of 200.
   // Data batches can span size pages when large files split an earlier page.
-  for (let i = 0; i < missing.length; i += 90) {
-    const files = missing.slice(i, i + 90)
-    // oxlint-disable-next-line no-await-in-loop -- limit pending GitLab metadata requests.
-    const sizes = await blobs(files, 'size')
-    for (const file of files) {
-      const size = Number(sizes.get(file.path))
-      if (!Number.isSafeInteger(size) || size < 0) {
-        throw new Error('Invalid GitLab file size.')
-      }
-      file.size = size
-      if (size > 10 * 1024 ** 2) {
-        continue
-      }
-      if (chunk.length === 90 || total + size > 20 * 1024 ** 2) {
-        batch(chunk)
-        total = 0
-        chunk = []
-      }
-      chunk.push(file)
-      total += size
+  for (const file of missing) {
+    const size = file.size ?? 0
+    if (size > 10 * 1024 ** 2) {
+      continue
     }
+    if (chunk.length === 90 || total + size > 20 * 1024 ** 2) {
+      batch(chunk)
+      total = 0
+      chunk = []
+    }
+    chunk.push(file)
+    total += size
   }
   batch(chunk)
 }
 
-/** The module proxy supplies the Git commit. cmd/go creates a canonical module
- * ZIP from regular files, excluding nested modules, vendored code and links. */
+/** The module proxy supplies the Git commit. Returns a ZIP of its regular files.
+ * cmd/go applies the module's file rules and checks the result against go.sum. */
 export async function readOrigin(
   url: string,
   hash: string,
   subdir: string,
   log: BuildLog,
-): Promise<OriginFile[]> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const origin = ORIGIN.exec(url)?.groups
   const repo = origin?.['repo']?.replace(SUFFIX, '')
   const lab = origin?.['host'] === 'gitlab.com'
@@ -258,64 +262,56 @@ export async function readOrigin(
       selected.push(license)
     }
   }
-  if (selected.reduce((total, file) => total + (file.size ?? 0), 0) > MAX_BYTES) {
-    throw new Error('Module exceeds 500 MiB.')
+  let total = 0
+  function count(size: number, copies: number) {
+    total += size * copies
+    if (total > MAX_BYTES) {
+      throw new Error('Module exceeds 500 MiB.')
+    }
   }
   // Repeated paths in generated SDKs often share a Git object. Download and
   // verify it once, but keep all paths in Go's module checksum and size limit.
-  // Go opens go.mod first to check the language version. Keep it in the
-  // first batch for the second read when writing the archive in tree order.
-  const mod = `${prefix}go.mod`
-  const ordered = selected.toSorted((a, b) => Number(b.path === mod) - Number(a.path === mod))
-  const groups = [...Map.groupBy(ordered, (file) => `${file.blob}:${String(file.size)}`).values()]
-  const filesByBlob = groups.flatMap((group) => group.slice(0, 1))
+  const groups = [...Map.groupBy(selected, (file) => `${file.blob}:${String(file.size)}`).values()]
   if (lab) {
-    await gitlabBatches(repo, hash, filesByBlob)
+    await gitlabBatches(
+      repo,
+      hash,
+      groups.flatMap((group) => group.slice(0, 1)),
+    )
   }
-  // modzip.Create checks sizes first, then reads files in order. Retain
-  // only one batch of verified blobs while the archive is being written.
-  const result: OriginFile[] = []
-  let current: Source[] | undefined
-  let pending: Promise<Uint8Array[]>
-  let total = 0
+  for (const group of groups) {
+    count(group[0]?.size ?? 0, group.length)
+  }
+  const archive = zipFiles()
+  const queue = groups.values()
   let completed = 0
-  function reader(batch: Source[], index: number) {
-    return async () => {
-      if (current !== batch) {
-        current = batch
-        pending = Promise.all(batch.map(async (file) => await download(file, file.request)))
-        await pending
-        completed += batch.length
-        if (completed % 100 < batch.length || completed === filesByBlob.length) {
-          log(
-            `${repo} · ${String(completed)} / ${String(filesByBlob.length)} blobs`,
-            43 + (16 * completed) / filesByBlob.length,
-          )
-        }
+  async function worker() {
+    for (const group of queue) {
+      const [file] = group
+      if (!file) {
+        return
       }
-      const data = (await pending)[index]
-      if (!data) {
-        throw new Error('Missing module source.')
+      // oxlint-disable-next-line no-await-in-loop -- bound parallel downloads.
+      const bytes = await download(file, file.request)
+      if (file.size === undefined) {
+        // GitLab omits cached blobs from the size query.
+        count(bytes.length, group.length)
       }
-      return data
-    }
-  }
-  const parallel = lab ? 12 : 24
-  for (let i = 0; i < filesByBlob.length; i += parallel) {
-    const batch = filesByBlob.slice(i, i + parallel)
-    for (const [index, file] of batch.entries()) {
-      // GitLab omits cached blobs from the size query.
-      // oxlint-disable-next-line no-await-in-loop -- count cached bytes without retaining their bodies.
-      const size = file.size ?? (await download(file)).length
-      const open = reader(batch, index)
-      for (const { path } of groups[i + index] ?? []) {
-        total += size
-        if (total > MAX_BYTES) {
-          throw new Error('Module exceeds 500 MiB.')
-        }
-        result.push({ path: path === 'LICENSE' ? path : path.slice(prefix.length), size, open })
+      // oxlint-disable-next-line no-await-in-loop -- keep few uncompressed files in memory.
+      await archive.add(
+        group.map(({ path }) => (path === 'LICENSE' ? path : path.slice(prefix.length))),
+        bytes,
+      )
+      completed++
+      if (completed % 100 === 0 || completed === groups.length) {
+        log(
+          `${repo} · ${String(completed)} / ${String(groups.length)} blobs`,
+          43 + (16 * completed) / groups.length,
+        )
       }
     }
   }
-  return result
+  // GitLab files share batched requests. More workers keep three in flight.
+  await Promise.all(Array.from({ length: Math.min(groups.length, lab ? 270 : 64) }, worker))
+  return archive.finish()
 }

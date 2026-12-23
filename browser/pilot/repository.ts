@@ -223,6 +223,7 @@ function resolveLinks(
 export async function checkout(
   request: Checkout,
   log: BuildLog,
+  started?: (go: boolean) => void,
 ): Promise<{
   files: Map<string, Uint8Array>
   executables: Set<string>
@@ -256,6 +257,9 @@ export async function checkout(
     request,
   )
   log(`Reading ${String(list.length)} files at ${sha}`, 3)
+  if (!input && !probe) {
+    started?.(list.some((item) => item.path === 'go.mod'))
+  }
   let checkingWorkspace = probe
   const files = new Map<string, Uint8Array>()
   const links = new Map<string, Uint8Array>()
@@ -295,8 +299,9 @@ export async function checkout(
     }
   }
   const name = (prefix ? dir : repo).split('/').at(-1) ?? 'build'
+  // Most files take one round trip. HTTP/2 multiplexes them on one connection.
   const fetchBatch = async () =>
-    await Promise.all(Array.from({ length: Math.min(list.length - next, 12) }, fetchFiles))
+    await Promise.all(Array.from({ length: Math.min(list.length - next, 64) }, fetchFiles))
   await fetchBatch()
   if (probe) {
     const workspace = links.size === 0 ? workspacePlan(files) : undefined

@@ -7,7 +7,7 @@ import type { Remediation, RemediationState } from '../../shared/remediation-mod
 import type { BuildLog } from '../pilot/messages.ts'
 import type { Match, ScanRequest } from './scan.ts'
 
-const CONCURRENCY = 8
+const CONCURRENCY = 32
 export const UNAVAILABLE = 'OSV matched this package, but advisory details could not be loaded.'
 
 interface Advisory {
