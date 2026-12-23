@@ -4,11 +4,11 @@
  * own `<ecosystem>/all.zip` exports. Tests and recordings use it to replay advisories that were
  * fetched from api.osv.dev; the app itself matches online.
  */
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 
-import { array, fields, string } from '../shared/json.ts'
+import { array, fields, parse, string } from '../shared/json.ts'
 
 const LOCAL_HEADER = 0x04_03_4b_50
 const CENTRAL_HEADER = 0x02_01_4b_50
@@ -101,6 +101,20 @@ async function writeAdvisoryDatabase(
   )
 }
 
+/** The advisories of scripts/record-advisories.ts and the ecosystems its inventories need databases for. */
+async function recordedAdvisories(): Promise<{ ecosystems: string[]; records: unknown[] }> {
+  const recording = new URL('fixtures/osv/advisories.json', import.meta.url)
+  const recorded = fields(parse(await readFile(recording, 'utf8')))
+  return {
+    // The recording has no BellSoft advisories, but the scanner needs a database to match them.
+    ecosystems: [
+      ...array(recorded.get('ecosystems')).map((name) => string(name)),
+      'BellSoft Hardened Containers',
+    ],
+    records: array(recorded.get('records')),
+  }
+}
+
 /** The ecosystems of an output's packages, without their release, as the databases are named. */
 function ecosystemsIn(output: unknown): string[] {
   const names = array(fields(output).get('results') ?? []).flatMap((result) =>
@@ -127,4 +141,4 @@ function recordsOf(output: unknown): unknown[] {
   )
 }
 
-export { ecosystemsIn, recordsOf, writeAdvisoryDatabase }
+export { ecosystemsIn, recordedAdvisories, recordsOf, writeAdvisoryDatabase }

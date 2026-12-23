@@ -5,16 +5,27 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import { afterAll, beforeAll, expect, it } from 'vitest'
 
-import { OSV_SCANNER, osvScannerRelease, provideOsvScanner } from './osv-scanner.ts'
+import { findingsOf } from '../packages/matching/src/osv-findings.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
+import {
+  matchFiles,
+  OSV_SCANNER,
+  osvScannerRelease,
+  provideOsvScanner,
+  scanLockfile,
+} from './osv-scanner.ts'
 
 const RELEASES = `https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER.version}`
 
 /** A stand-in release binary: a script that reports the pinned version, as the real one does. */
 const RELEASE_BINARY = `#!/bin/sh\necho 'osv-scanner version: ${OSV_SCANNER.version}'\n`
 const RELEASE_SHA256 = createHash('sha256').update(RELEASE_BINARY).digest('hex')
+
+const tools = fileURLToPath(new URL('../.data/tools', import.meta.url))
 
 let work = ''
 let origin = ''
@@ -88,3 +99,67 @@ it('rejects a download whose checksum is not the pinned one and caches nothing',
   )
   expect(existsSync(join(directory, `osv-scanner-${OSV_SCANNER.version}`))).toBe(false)
 })
+
+/** Yarn Berry lockfile entries: each entry's descriptors, and the package it resolves to. */
+const berry = (
+  [
+    ['minimatch@npm:latest', 'minimatch', '10.2.5'],
+    ['@babel/core@npm:next', '@babel/core', '8.0.0'],
+    ['node-gyp@npm:7-next', 'node-gyp', '7.0.0'],
+    ['node-fetch@npm:cjs, node-fetch@npm:v2', 'node-fetch', '2.6.7'],
+    ['semver@npm:^7.0.0, semver@npm:latest', 'semver', '7.7.0'],
+    ['chokidar@npm:2.1.8-no-fsevents.3', 'chokidar', '2.1.8-no-fsevents.3'],
+    // Aliases, which the scanner names after the package they install.
+    ['brace@npm:brace-expansion@^5.0.0', 'brace-expansion', '5.0.9'],
+    ['lru@npm:lru-cache', 'lru-cache', '11.0.0'],
+    ['types@npm:@types/node@latest', '@types/node', '24.0.0'],
+  ] as const
+).map(([descriptors, name, version]) => ({
+  entry: `"${descriptors}":\n  version: ${version}\n  resolution: "${name}@npm:${version}"\n  languageName: node\n  linkType: hard\n`,
+  installed: `${name}@${version}`,
+}))
+const berryLock = ['__metadata:\n  version: 8\n', ...berry.map(({ entry }) => entry)].join('\n')
+const classicLock = `# yarn lockfile v1
+
+
+lru@npm:lru-cache:
+  version "11.0.0"
+  resolved "https://registry.yarnpkg.com/lru-cache/-/lru-cache-11.0.0.tgz#abc"
+
+node-gyp@latest:
+  version "13.0.2"
+  resolved "https://registry.yarnpkg.com/node-gyp/-/node-gyp-13.0.2.tgz#def"
+`
+
+it('names yarn.lock packages locked by a dist-tag after the package, and aliases after their target', async () => {
+  const scanner = await provideOsvScanner(tools)
+  const scan = async (content: string): Promise<string[]> =>
+    (await scanLockfile(scanner, 'app/yarn.lock', content)).map(
+      ({ name, version }) => `${name}@${version}`,
+    )
+  const installed = berry.map((entry) => entry.installed).toSorted()
+  expect((await scan(berryLock)).toSorted()).toStrictEqual(installed)
+  expect((await scan(berryLock.replaceAll('\n', '\r\n'))).toSorted()).toStrictEqual(installed)
+  expect((await scan(classicLock)).toSorted()).toStrictEqual([
+    'lru-cache@11.0.0',
+    'node-gyp@13.0.2',
+  ])
+}, 300_000)
+
+it('matches the advisories of a yarn.lock package locked by a dist-tag', async () => {
+  const advisoryDatabase = join(work, 'osv')
+  const { ecosystems, records } = await recordedAdvisories()
+  await writeAdvisoryDatabase(advisoryDatabase, records, ecosystems)
+  const output = await matchFiles({ ...(await provideOsvScanner(tools)), advisoryDatabase }, [
+    { content: berryLock, path: 'lockfiles/yarn.lock' },
+  ])
+  const found = findingsOf(output, (path) => ({ kind: 'lockfile', path, scope: null }))
+  expect(
+    found.map(({ advisory, name, version }) => `${advisory} ${name}@${version}`).toSorted(),
+  ).toStrictEqual([
+    'GHSA-6j4f-fj2g-mc7p brace-expansion@5.0.9',
+    'GHSA-g3hv-75wg-m249 minimatch@10.2.5',
+    'GHSA-q2hr-2g5m-vwhr brace-expansion@5.0.9',
+    'GHSA-qhr7-859c-m2p7 brace-expansion@5.0.9',
+  ])
+}, 300_000)

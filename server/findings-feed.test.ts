@@ -10,7 +10,7 @@ import { fixedIn } from '../packages/matching/src/fixed-versions.ts'
 import { findingsOf } from '../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../shared/findings-model.ts'
 import { parseFindingsFeed } from '../shared/findings-model.ts'
-import { array, fields, parse, string } from '../shared/json.ts'
+import { parse } from '../shared/json.ts'
 import { groupFindings } from '../src/utils/finding-groups.ts'
 import { investigationPrompt } from '../src/utils/finding-prompt.ts'
 import {
@@ -33,7 +33,7 @@ import { parseArtifact } from './image-artifacts.ts'
 import { refreshImageInventories, saveInventory } from './image-inventory.ts'
 import { recordBuiltCommit, refreshLockfiles, storedLockfiles } from './lockfile-collector.ts'
 import { blobText, builtLockfile } from './lockfile-store.ts'
-import { writeAdvisoryDatabase } from './osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
 import { matchFiles, provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 
@@ -90,16 +90,8 @@ beforeAll(async () => {
   }).trim()
   database = await openDatabase(join(directory, 'bomscan.db'))
   const provided = await provideOsvScanner(join(root, '.data', 'tools'))
-  const recorded = fields(parse(await readFile(fixture('osv/advisories.json'), 'utf8')))
-  await writeAdvisoryDatabase(
-    join(directory, 'osv'),
-    array(recorded.get('records')),
-    // The recording has no BellSoft advisories, but the scanner needs a database to match them.
-    [
-      ...array(recorded.get('ecosystems')).map((name) => string(name)),
-      'BellSoft Hardened Containers',
-    ],
-  )
+  const { ecosystems, records } = await recordedAdvisories()
+  await writeAdvisoryDatabase(join(directory, 'osv'), records, ecosystems)
   scanner = { ...provided, advisoryDatabase: join(directory, 'osv') }
 
   const collector = {

@@ -20,7 +20,7 @@ import { refreshImageInventories, saveInventory } from './image-inventory.ts'
 import { searchInventories } from './inventory-search.ts'
 import { refreshLockfiles, storedLockfiles } from './lockfile-collector.ts'
 import { saveBuilt } from './lockfile-store.ts'
-import { writeAdvisoryDatabase } from './osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
 import { provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 import { refresh, refreshRepositories } from './refresh.ts'
@@ -61,15 +61,7 @@ let database: Database
 
 beforeAll(async () => {
   scanner = await provideOsvScanner(join(root, '.data', 'tools'))
-  const recorded = fields(parse(await readFile(fixture('osv/advisories.json'), 'utf8')))
-  advisories = {
-    // The recording has no BellSoft advisories, but the scanner needs a database to match them.
-    ecosystems: [
-      ...array(recorded.get('ecosystems')).map((name) => string(name)),
-      'BellSoft Hardened Containers',
-    ],
-    records: array(recorded.get('records')),
-  }
+  advisories = await recordedAdvisories()
 }, 300_000)
 
 beforeEach(async () => {

@@ -11,7 +11,7 @@ import { openDatabase } from '../server/database.ts'
 import { matchInputs, matchRepository, repositoryFindings } from '../server/findings.ts'
 import { parseArtifact } from '../server/image-artifacts.ts'
 import { imageInventory, saveInventory, storedSbom } from '../server/image-inventory.ts'
-import { writeAdvisoryDatabase } from '../server/osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from '../server/osv-offline.ts'
 import { matchFiles, provideOsvScanner } from '../server/osv-scanner.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
 
@@ -73,7 +73,6 @@ it(
   'gives the findings of the server from a checkout under Bun and Node.js, with types',
   async () => {
     const repository = 'example/checkout'
-    const advisories = fields(recorded('osv/advisories.json'))
     const cve = {
       containers: {
         cna: {
@@ -90,15 +89,8 @@ it(
     }
     const advisory = parseMitreCve(cve)
     const advisoryDatabase = join(dir, 'osv')
-    await writeAdvisoryDatabase(
-      advisoryDatabase,
-      array(advisories.get('records')),
-      // The recording has no BellSoft advisories, but the scanner needs a database to match them.
-      [
-        ...array(advisories.get('ecosystems')).map((name) => string(name)),
-        'BellSoft Hardened Containers',
-      ],
-    )
+    const { ecosystems, records } = await recordedAdvisories()
+    await writeAdvisoryDatabase(advisoryDatabase, records, ecosystems)
     const scanner = {
       ...(await provideOsvScanner(join(root, '.data', 'tools'))),
       advisoryDatabase,

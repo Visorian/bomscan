@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
 import { OSV_SCANNER_VERSION } from '@visorian/bomscan-matching'
 
@@ -42,6 +42,12 @@ const MAX_OUTPUT = 256 * 1024 * 1024
 const NO_PACKAGES = 128
 const VERSION_LINE = /^osv-scanner version: (?<version>\S+)$/mu
 const ERROR_LINE = /^(?:Error|could not)/u
+/**
+ * A Yarn Berry entry whose first descriptor, such as `node-gyp@npm:latest`, names the package the
+ * entry resolves to. An alias resolves to another package, or names its target before a second `@`.
+ */
+const BERRY_TAG =
+  /^"(?<name>@?[^@"\n]+)@npm:(?=[\dA-Za-z][^@",\n]*(?:,[^"\n]*)?":\r?\n {2}version: .+\r?\n {2}resolution: "\k<name>@npm:)/gmu
 
 /** Where a release binary is downloaded from, and the checksum it and its cached copy must have. */
 interface OsvScannerRelease {
@@ -181,6 +187,14 @@ function packagesOf(output: string): ScannedPackage[] {
   )
 }
 
+/**
+ * The content the scanner gets for a file. osv-scanner 2.8.1 takes the dist-tag of a Yarn Berry entry
+ * for an alias and names the package after the tag. Without `npm:`, it keeps the package's name.
+ */
+function scannerInput(path: string, content: string): string {
+  return basename(path) === 'yarn.lock' ? content.replaceAll(BERRY_TAG, '"$<name>@') : content
+}
+
 /** The scanner's own reason for a failure, without the temporary directory it wrote to. */
 function failure(error: ProcessError, directory: string): string {
   const lines = error.stderr.split('\n')
@@ -216,7 +230,7 @@ async function scanLockfile(
   try {
     const file = join(directory, relative)
     await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, content)
+    await writeFile(file, scannerInput(file, content))
     const { stdout } = await runProcess(
       scanner.path,
       [
@@ -294,7 +308,7 @@ async function matchFiles(
         }
         const target = join(directory, relative)
         await mkdir(dirname(target), { recursive: true })
-        await writeFile(target, file.content)
+        await writeFile(target, scannerInput(target, file.content))
         return target
       }),
     )
