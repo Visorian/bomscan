@@ -10,9 +10,11 @@ Review the root version in [the manifest](../.release-please-manifest.json), [ve
 
 [Release Please](../release-please-config.json) reads conventional commits, including changes inside merges. A breaking change (`!` or a `BREAKING CHANGE:` footer) bumps the major version even before 1.0. A feature bumps the minor version. Fixes and performance improvements bump the patch version. The old planner proposed a patch for any change. Documentation or CI changes alone no longer trigger a release.
 
-The same run then builds both Linux archives from the release PR as merged into the current `main`. If their checksums differ from [engine.sha256](../actions/image-sbom/engine.sha256), `bomscan-release[bot]` commits the new file to the PR. The action reads its engine version and checksums from that file, so the action at a release tag installs the engine of that release. Release Please drops the commit whenever it rewrites its branch, and the run adds it again. When `main` has moved, the commit also merges `main` into the PR.
+The same run then builds both Linux archives from the release PR head. If their checksums differ from [engine.sha256](../actions/image-sbom/engine.sha256), `bomscan-release[bot]` commits the new file to the PR. The action reads its engine version and checksums from that file, so the action at a release tag installs the engine of that release.
 
-The run stops if the PR head moves during the build. Rerun the **Release** push run in that case. The required `Quality` check rebuilds the archives from the proposed merge and fails while the pins are missing or stale.
+Every push to `main` makes Release Please rewrite its branch on the current `main`, which drops the pin commit. The run then adds it again. `always-update` in the Release Please configuration also covers pushes that leave the release notes unchanged. The required `Quality` check rebuilds the archives from the proposed merge and fails if the pins don't match.
+
+If `Quality` fails because the PR is behind `main`, or if the pin commit stopped because the PR head moved, rerun the latest **Release** push run. Release Please rewrites the branch and the run pins it again.
 
 **Merging the release PR yourself counts as approval** if you have write access or higher. If a bot will merge it, approve the final revision on GitHub first. Review again after the bot updates the PR. The publisher checks the merge or review against the exact revision and verifies that the maintainer still has write access.
 

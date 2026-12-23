@@ -77,13 +77,15 @@ function successful(command: string): string {
 }
 
 /** The commit step reads what prepare left behind, so it must not start from a clean directory. */
-function pinCommit(env: Record<string, string> = {}) {
-  return run('bash', ['scripts/engine-pins.sh', 'commit'], env)
+function pinCommit(head: string, env: Record<string, string> = {}) {
+  return run('bash', ['scripts/engine-pins.sh', 'commit'], { PR_HEAD: head, ...env })
 }
 
 function pinRelease(): string {
-  expect(successful('prepare')).toBe('changed=true\n')
-  expect(pinCommit()).toMatchObject({ status: 0 })
+  git('fetch', '-q', 'origin')
+  const head = git('rev-parse', `origin/${branch}`)
+  expect(successful('prepare')).toBe(`head=${head}\n`)
+  expect(pinCommit(head)).toMatchObject({ status: 0 })
   git('fetch', '-q', 'origin')
   return git('rev-parse', `origin/${branch}`)
 }
@@ -213,7 +215,6 @@ it(
     successful('check')
 
     git('switch', '-q', 'main')
-    pushMain('docs: unrelated', { 'README.md': 'docs' })
     expect(successful('prepare')).toBe('')
     expect(git('ls-remote', 'origin', branch)).toContain(pinned)
   },
@@ -238,22 +239,19 @@ it(
 )
 
 it(
-  'rejects stale pins on the proposed merge when main changes the engine, then pins the merge',
+  'rejects the proposed merge after an engine change on main until Release Please refreshes its PR',
   () => {
     releasePlease('0.9.0')
     const stale = pinRelease()
-    const main = pushMain('refactor: engine', {
-      'CHANGELOG.md': 'line one\n',
-      'engine/engine.go': 'engine-two',
-    })
+    pushMain('refactor: engine', { 'engine/engine.go': 'engine-two' })
+    // The pins still match the PR head, so only the check of the proposed merge can catch this.
+    expect(successful('prepare')).toBe('')
     checkoutMerge(stale)
     expect(pinsCommand('check').stderr).toContain('does not match the engine')
-    git('switch', '-q', 'main')
 
+    git('switch', '-q', 'main')
+    releasePlease('0.9.0')
     const pinned = pinRelease()
-    expect(git('show', '-s', '--format=%P', pinned)).toBe(`${stale} ${main}`)
-    expect(git('show', `${pinned}:engine/engine.go`)).toBe('engine-two')
-    expect(git('show', `${pinned}:version.txt`)).toBe('0.9.0')
     expect(git('show', `${pinned}:${pins}`)).not.toBe(git('show', `${stale}:${pins}`))
     checkoutMerge(pinned)
     successful('check')
@@ -262,16 +260,28 @@ it(
 )
 
 it(
-  'stops without moving the branch if the head moved or GitHub did not sign the commit',
+  'stops without moving the branch if its head advanced, was rewritten or was rolled back',
+  () => {
+    const head = releasePlease('0.9.0')
+    expect(successful('prepare')).toBe(`head=${head}\n`)
+    git('switch', '-q', 'release')
+    const advanced = commit('docs: advance', { 'README.md': 'docs' })
+    git('switch', '-q', 'main')
+    for (const moved of [advanced, git('rev-parse', 'main'), releasePlease('0.10.0')]) {
+      git('push', '-qf', 'origin', `${moved}:refs/heads/${branch}`)
+      expect(pinCommit(head)).toMatchObject({ status: 1 })
+      expect(git('ls-remote', 'origin', branch)).toBe(`${moved}\trefs/heads/${branch}`)
+    }
+  },
+  timeout,
+)
+
+it(
+  'fails if GitHub did not sign the pin commit',
   () => {
     const head = releasePlease('0.9.0')
     successful('prepare')
-    expect(pinCommit({ SIGNED: 'false' }).stderr).toContain('did not sign')
-    expect(git('ls-remote', 'origin', branch)).toContain(head)
-
-    const moved = releasePlease('0.10.0')
-    expect(pinCommit().stderr).toContain('head moved')
-    expect(git('ls-remote', 'origin', branch)).toContain(moved)
+    expect(pinCommit(head, { SIGNED: 'false' }).stderr).toContain('did not sign')
   },
   timeout,
 )

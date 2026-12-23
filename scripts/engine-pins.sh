@@ -4,15 +4,14 @@
 #
 #   archives <commit or tree> <version> <output directory>   build with that revision's own recipe
 #   check     fail unless HEAD's pins match the archives built from HEAD
-#   prepare   build the open release PR as merged into main and report whether its pins changed
-#   commit    commit the pins from prepare to the release PR
+#   prepare   build the head of the open release PR and output it as head if its pins are stale
+#   commit    commit the pins from prepare to the release PR if PR_HEAD is still its head
 #   seed      put the pinned archive in RUNNER_TOOL_CACHE if its release is not published yet
 set -euo pipefail
 shopt -s inherit_errexit
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PINS=actions/image-sbom/engine.sha256
-ZERO=0000000000000000000000000000000000000000
 cd "${RELEASE_REPO_DIR:-$SCRIPT_DIR/..}"
 
 die() {
@@ -48,9 +47,8 @@ cmd_check() {
     die "$PINS does not match the engine this pull request would release. The Release run on main updates it."
 }
 
-# Release Please can leave its PR alone when main changes, so build what a merge would release.
 cmd_prepare() {
-  local out_dir="${OUT_DIR:?}" pulls number head base merged version tree
+  local out_dir="${OUT_DIR:?}" pulls number head version
   pulls="$(gh api --method GET "repos/$GITHUB_REPOSITORY/pulls" \
     -f state=open -f base=main -f head="${GITHUB_REPOSITORY%%/*}:$RELEASE_BRANCH" |
     jq -c --arg author "$RELEASE_AUTHOR" '[.[] | select(.user.login == $author)]')"
@@ -61,64 +59,38 @@ cmd_prepare() {
   esac
   number="$(jq -er '.[0].number' <<<"$pulls")"
   head="$(jq -er '.[0].head.sha' <<<"$pulls")"
-  git fetch --quiet --no-tags origin \
-    "+refs/heads/main:refs/remotes/origin/main" \
-    "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH"
-  [[ "$(git rev-parse "refs/remotes/origin/$RELEASE_BRANCH")" == "$head" ]] || die "The head of #$number moved."
-  base="$(git rev-parse refs/remotes/origin/main)"
-  merged="$(git merge-tree --write-tree "$base" "$head")" || die "#$number conflicts with main."
+  git fetch --quiet --no-tags origin "$head"
 
-  version="$(git show "$merged:version.txt")"
+  version="$(git show "$head:version.txt")"
   mkdir -p "$out_dir"
-  archives "$merged" "$version" "$out_dir"
-  if git show "$merged:$PINS" | cmp -s - "$out_dir/SHA256SUMS"; then
+  archives "$head" "$version" "$out_dir"
+  if git show "$head:$PINS" | cmp -s - "$out_dir/SHA256SUMS"; then
     echo "The pins of #$number already match v$version."
     return
   fi
-  tree="$(
-    export GIT_INDEX_FILE="$out_dir/index"
-    git read-tree "$merged"
-    git update-index --add --cacheinfo "100644,$(git hash-object -w "$out_dir/SHA256SUMS"),$PINS"
-    git write-tree
-  )"
-  jq -n --arg base "$base" --arg head "$head" --arg tree "$tree" --arg version "$version" \
-    '{$base, $head, $tree, $version}' > "$out_dir/pins.json"
-  echo 'changed=true' >> "$GITHUB_OUTPUT"
+  echo "head=$head" >> "$GITHUB_OUTPUT"
 }
 
-# GitHub signs commits an App creates through its API without an author. The files and the merge of
-# main go into one commit, so the commit that sets a pin always has the engine source it was built from.
+# GitHub signs this commit as the App. It compares expectedHeadOid with the branch in the same step,
+# so any other head stops the commit, including one the branch was reset to.
 cmd_commit() {
-  local out_dir="${OUT_DIR:?}" base head tree version entries created commit parents
-  read -r base head tree version < <(jq -r '"\(.base) \(.head) \(.tree) \(.version)"' "$out_dir/pins.json")
-
-  entries="$(
-    git diff-tree -r --no-renames "$base" "$tree" | while IFS=$'\t' read -r change path; do
-      read -r _ mode _ blob _ <<<"$change"
-      if [[ "$blob" == "$ZERO" ]]; then
-        jq -n --arg path "$path" '{$path, mode: "100644", type: "blob", sha: null}'
-      else
-        git cat-file blob "$blob" |
-          jq -Rs --arg path "$path" --arg mode "$mode" '{$path, $mode, type: "blob", content: .}'
-      fi
-    done
-  )"
-  created="$(jq -s --arg base "$(git rev-parse "$base^{tree}")" '{base_tree: $base, tree: .}' <<<"$entries" |
-    gh api --method POST "repos/$GITHUB_REPOSITORY/git/trees" --input - | jq -er .sha)"
-  [[ "$created" == "$tree" ]] || die 'GitHub created a different tree than the one built.'
-
-  parents="$(jq -nc --arg head "$head" --arg base "$base" '[$head, $base]')"
-  if git merge-base --is-ancestor "$base" "$head"; then
-    parents="$(jq -nc --arg head "$head" '[$head]')"
-  fi
-  commit="$(jq -n --arg message "chore(release): pin the v$version engine archives" \
-    --arg tree "$tree" --argjson parents "$parents" '{$message, $tree, $parents}' |
-    gh api --method POST "repos/$GITHUB_REPOSITORY/git/commits" --input - |
-    jq -er 'select(.verification.verified) | .sha')" || die 'GitHub did not sign the pin commit.'
-  # Without force, GitHub refuses the update if the head moved, since the commit then drops its changes.
-  gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/$RELEASE_BRANCH" \
-    -f sha="$commit" -F force=false --silent || die 'The release PR head moved.'
-  echo "Pinned the v$version engine archives in $commit."
+  local head="${PR_HEAD:?}" version commit
+  version="$(git show "$head:version.txt")"
+  # shellcheck disable=SC2016 # GraphQL variables.
+  commit="$(jq -n --rawfile sums "${OUT_DIR:?}/SHA256SUMS" --arg path "$PINS" --arg head "$head" \
+    --arg repo "$GITHUB_REPOSITORY" --arg branch "$RELEASE_BRANCH" \
+    --arg headline "chore(release): pin the v$version engine archives" '{
+      query: "mutation($input: CreateCommitOnBranchInput!) {
+        createCommitOnBranch(input: $input) { commit { oid signature { isValid } } } }",
+      variables: {input: {
+        branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+        expectedHeadOid: $head,
+        message: {$headline},
+        fileChanges: {additions: [{$path, contents: ($sums | @base64)}]}}}}' |
+    gh api graphql --input -)" || die "GitHub refused the pin commit. The release PR head may have moved from $head."
+  jq -e '.data.createCommitOnBranch.commit.signature.isValid' <<<"$commit" >/dev/null ||
+    die 'GitHub did not sign the pin commit.'
+  echo "Pinned the v$version engine archives in $(jq -r .data.createCommitOnBranch.commit.oid <<<"$commit")."
 }
 
 cmd_seed() {
