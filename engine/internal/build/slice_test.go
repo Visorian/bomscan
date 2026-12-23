@@ -206,6 +206,7 @@ func TestSliceCargoUses(t *testing.T) {
 		{name: "copied binary", dockerfile: "RUN cargo build --release\n" + final, want: copied},
 		{name: "setup in the same RUN", dockerfile: "RUN apk add musl-dev && cd /src && RUSTFLAGS=-g cargo build --release\n" + final, want: copied},
 		{name: "setup in an earlier RUN", dockerfile: "RUN ./configure\nRUN cargo build --release\n" + final, want: copied},
+		{name: "RUN that cannot see the binary", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN apk add tzdata\nCOPY --from=builder " + binary + " /app\nRUN chown 1000 /app\n", want: copied},
 		{name: "every copy counts", dockerfile: "RUN cargo build --release\nFROM builder AS mid\nFROM scratch\nCOPY --from=mid " + binary + " /src/assets/ /srv/\nCOPY --from=0 " + binary + " /app\n",
 			want: &shim.CargoUses{Copies: []string{"/src/assets", binary}}},
 		{name: "final stage", dockerfile: "RUN cargo build --release\n", want: &shim.CargoUses{Shipped: true}},
@@ -222,6 +223,9 @@ func TestSliceCargoUses(t *testing.T) {
 		{name: "here-document", dockerfile: "RUN <<EOF\ncargo build --release\nEOF\n" + final},
 		{name: "later RUN in the stage", dockerfile: "RUN cargo build --release\nRUN cp target/release/app /app\n" + final},
 		{name: "RUN in a consumer", dockerfile: "RUN cargo build --release\n" + final + "RUN /app --version\n"},
+		// Unlike a Go stub, a Cargo stub cannot turn into the real binary when it runs.
+		{name: "binary named like a package command", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder " + binary + " /usr/local/bin/install\nRUN /usr/local/bin/install\n"},
+		{name: "project script named like a package command", dockerfile: "RUN ./install && cargo build --release\n" + final},
 		{name: "RUN that mounts the stage", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN --mount=from=builder,target=/b /b/src/target/release/app\n"},
 		{name: "wildcard copy", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder /src/target/release/a* /\n"},
 		{name: "variable copy", dockerfile: "RUN cargo build --release\nFROM scratch\nARG DIR=/src\nCOPY --from=builder $DIR/target/release/app /\n"},

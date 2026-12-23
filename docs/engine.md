@@ -299,7 +299,8 @@ Cargo compiles as usual in these cases:
 - `cargo build` is not the last command in the last `RUN` of its stage, or the
   same `RUN` first runs anything other than package manager, file or environment
   commands.
-- A later stage runs a command that could use the binary.
+- A later stage has any `RUN` after it copies from or mounts the build stage. A
+  final `RUN` that only changes file owners does not count.
 - A later stage copies other files from the target directory, a file that does not
   exist before the build, or a path with a wildcard or variable.
 - A build script of the project itself could have changed other files that a later

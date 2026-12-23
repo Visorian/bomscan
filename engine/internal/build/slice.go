@@ -130,7 +130,9 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 				// Only the final non-skipped RUN in this stage may emit stubs;
 				// any earlier RUN in the same stage may be executed by this one.
 				a.cmdAllowGoStub[idx][j] = true
-				if endsWithCargoBuild(cmds[j].(*instructions.RunCommand)) {
+				// Running a Cargo stub fails, so no later RUN may see it, not even
+				// one that looks like it only runs a package manager.
+				if !a.stageHasDownstreamRun[idx] && endsWithCargoBuild(cmds[j].(*instructions.RunCommand)) {
 					a.cargoUses[idx][j] = stageUses(r, plan, idx)
 				}
 				break
@@ -198,7 +200,8 @@ func endsWithCargoBuild(c *instructions.RunCommand) bool {
 			built = true
 		case "cd", "export", "rustup":
 		default:
-			if !isPackageOrMetadataCommand(words[0]) {
+			// A path can name a script of the project instead of the command.
+			if strings.Contains(words[0], "/") || !isPackageOrMetadataCommand(words[0]) {
 				return false
 			}
 		}
