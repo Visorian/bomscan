@@ -43,11 +43,12 @@ const NO_PACKAGES = 128
 const VERSION_LINE = /^osv-scanner version: (?<version>\S+)$/mu
 const ERROR_LINE = /^(?:Error|could not)/u
 /**
- * A Yarn Berry entry whose first descriptor, such as `node-gyp@npm:latest`, names the package the
- * entry resolves to. An alias resolves to another package, or names its target before a second `@`.
+ * A Yarn Berry entry whose first descriptor has a dist-tag, such as `node-gyp@npm:latest`, and names
+ * the package the entry resolves to. An alias resolves to another package, or names its target before
+ * a second `@`. The first lookahead leaves out versions and ranges, but not tags such as `7-next`.
  */
 const BERRY_TAG =
-  /^"(?<name>@?[^@"\n]+)@npm:(?=[\dA-Za-z][^@",\n]*(?:,[^"\n]*)?":\r?\n {2}version: .+\r?\n {2}resolution: "\k<name>@npm:)/gmu
+  /^"(?<name>@?[^@"\n]+)@npm:(?!v?(?:\d+|[Xx])(?:\.(?:\d+|[*Xx])){0,2}[ ",|]|v?\d+(?:\.\d+){2}[+-])(?=[\dA-Za-z][^@",\n]*(?:,[^"\n]*)?":\r?\n {2}version: .+\r?\n {2}resolution: "\k<name>@npm:)/gmu
 
 /** Where a release binary is downloaded from, and the checksum it and its cached copy must have. */
 interface OsvScannerRelease {

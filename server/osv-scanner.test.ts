@@ -146,6 +146,29 @@ it('names yarn.lock packages locked by a dist-tag after the package, and aliases
   ])
 }, 300_000)
 
+it('changes only the entries locked by a dist-tag in the yarn.lock the scanner reads', async () => {
+  const recorded = new URL('fixtures/inventory/verdaccio/build/yarn.lock.fixture', import.meta.url)
+  const versions = ['1', '1.x', '1.2.3', '1.2.3-rc.1', 'v1.2.3', '1 || 2', '1.2.3 - 2', '^1.2.3']
+  const ordinary = versions.map(
+    (range) => `"semver@npm:${range}":\n  version: 1.2.3\n  resolution: "semver@npm:1.2.3"\n`,
+  )
+  const lock = [await readFile(recorded, 'utf8'), ...ordinary].join('\n')
+  // A stand-in scanner that keeps the file it is given last.
+  const copy = join(work, 'scanned-yarn.lock')
+  const path = join(work, 'copying-scanner')
+  const script = `#!/bin/sh\nfor last; do :; done\ncp "\${last#--lockfile=:}" '${copy}'\necho '{}'\n`
+  await writeFile(path, script, { mode: 0o700 })
+  const changes = async (): Promise<string[]> => {
+    const lines = lock.split('\n')
+    return (await readFile(copy, 'utf8')).split('\n').filter((line, index) => line !== lines[index])
+  }
+  await scanLockfile({ path }, 'yarn.lock', lock)
+  await expect(changes()).resolves.toStrictEqual(['"node-fetch@cjs":', '"node-gyp@latest":'])
+  await rm(copy)
+  await matchFiles({ path }, [{ content: lock, path: 'yarn.lock' }])
+  await expect(changes()).resolves.toStrictEqual(['"node-fetch@cjs":', '"node-gyp@latest":'])
+})
+
 it('matches the advisories of a yarn.lock package locked by a dist-tag', async () => {
   const advisoryDatabase = join(work, 'osv')
   const { ecosystems, records } = await recordedAdvisories()
