@@ -4,7 +4,7 @@
  */
 
 /**
- * Lockfiles osv-scanner 2.7.1 extracts without network access, by file name. Manifests it also
+ * Lockfiles osv-scanner 2.8.1 extracts without network access, by file name. Manifests it also
  * reads (`pom.xml`, `requirements.txt`, `packages.config`, `*.deps.json`, `package_config.json`)
  * don't record the installed versions and are left out.
  */
@@ -38,7 +38,7 @@ const supported = new Set([
 /** Gradle's verification metadata only counts in its `gradle/` directory. */
 const gradleVerification = 'gradle/verification-metadata.xml'
 
-/** Lockfiles osv-scanner 2.7.1 has no extractor for; they are reported, not downloaded. */
+/** Lockfiles osv-scanner 2.8.1 has no extractor for; they are reported, not downloaded. */
 const unsupported = new Set(['bun.lockb', 'deno.lock'])
 
 type LockfileSupport = 'supported' | 'unsupported'

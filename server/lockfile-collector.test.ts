@@ -52,7 +52,7 @@ const commitSha = /^[\da-f]{40}$/u
 const storedOutcome = /^stored/u
 const V6_PACKAGE = /^ {2}\/(?<key>.+):$/u
 const V6_DEV = /^ {4}dev: (?<dev>true|false)$/u
-const empty = 'osv-scanner 2.7.1 could not read test/fixtures/lockfile/npm/package-lock.json'
+const empty = 'osv-scanner 2.8.1 could not read test/fixtures/lockfile/npm/package-lock.json'
 
 let scanner: OsvScanner
 let directory = ''
@@ -132,8 +132,9 @@ it('stores every package of each public lockfile, and reads no file again withou
   const reports = await refreshLockfiles(reader, repositories)
   // Counts from the lockfiles themselves: jq over bun.lock (trailing commas removed, unique
   // `.packages[][0]`) and package-lock.json (unique name@version of `.packages`), yq over
-  // pnpm-lock.yaml (`.packages | keys`) and Cargo.lock (`.package`), `go mod edit -json` (Require),
-  // Bundler's LockfileParser (specs) and the `name@version` entries of yarn.lock.
+  // pnpm-lock.yaml (`.packages | keys`) and Cargo.lock (`.package` with a `source`, so without the
+  // workspace's own crates), `go mod edit -json` (Require), Bundler's LockfileParser (specs) and the
+  // `name@version` entries of yarn.lock.
   expect(
     reports.map((report) => [report.repository, report.status, outcomes(report)]),
   ).toStrictEqual([
@@ -145,9 +146,9 @@ it('stores every package of each public lockfile, and reads no file again withou
         'test/fixtures/catalog/pnpm-default-only/pnpm-lock.yaml': 'stored 0',
         'test/fixtures/catalog/pnpm/pnpm-lock.yaml': 'stored 0',
         'test/fixtures/lockfile/bun/bun.lockb':
-          'unsupported -: osv-scanner 2.7.1 has no extractor for bun.lockb.',
+          'unsupported -: osv-scanner 2.8.1 has no extractor for bun.lockb.',
         'test/fixtures/lockfile/deno/deno.lock':
-          'unsupported -: osv-scanner 2.7.1 has no extractor for deno.lock.',
+          'unsupported -: osv-scanner 2.8.1 has no extractor for deno.lock.',
         'test/fixtures/lockfile/npm/package-lock.json': `unreadable -: ${empty}`,
         'test/fixtures/lockfile/pnpm-rush/common/config/rush/pnpm-lock.yaml': 'stored 0',
         'test/fixtures/lockfile/pnpm/pnpm-lock.yaml': 'stored 0',
@@ -163,11 +164,11 @@ it('stores every package of each public lockfile, and reads no file again withou
         'bun.lock': 'stored 287',
         'test/cloudflare/package-lock.json': 'stored 58',
         'test/node/cjs/bun.lockb':
-          'unsupported -: osv-scanner 2.7.1 has no extractor for bun.lockb.',
+          'unsupported -: osv-scanner 2.8.1 has no extractor for bun.lockb.',
         // Only a link to the repository itself.
         'test/node/cjs/pnpm-lock.yaml': 'stored 0',
         'test/node/esm/bun.lockb':
-          'unsupported -: osv-scanner 2.7.1 has no extractor for bun.lockb.',
+          'unsupported -: osv-scanner 2.8.1 has no extractor for bun.lockb.',
         'test/node/esm/pnpm-lock.yaml': 'stored 0',
       },
     ],
@@ -177,7 +178,7 @@ it('stores every package of each public lockfile, and reads no file again withou
       'refreshed',
       {
         'bun.lock': 'stored 673',
-        'packages/rust/Cargo.lock': 'stored 207',
+        'packages/rust/Cargo.lock': 'stored 204',
         'packages/solid/examples/.plugin/bun.lock': 'stored 75',
       },
     ],
@@ -393,7 +394,7 @@ it('reports a lockfile left with merge conflict markers by its path and keeps th
       packages: 4,
       path: 'package-lock.json',
       problem:
-        "osv-scanner 2.7.1 could not read package-lock.json: Error during extraction: (extracting as javascript/packagelockjson) package-lock.json: could not extract: invalid character '<' looking for beginning of object key string",
+        "osv-scanner 2.8.1 could not read package-lock.json: Error running javascript/packagelockjson extractor: package-lock.json: could not extract: invalid character '<' looking for beginning of object key string",
       status: 'unreadable',
     },
   ])
@@ -443,7 +444,7 @@ it('keeps the lockfiles of a scanned build, reusing stored ones, and reports an 
     lockfileAtBuild(database, 'elysiajs/elysia', 'test/node/cjs/bun.lockb'),
   ).resolves.toStrictEqual({
     commit: merge.parent,
-    problem: 'osv-scanner 2.7.1 has no extractor for bun.lockb.',
+    problem: 'osv-scanner 2.8.1 has no extractor for bun.lockb.',
     status: 'unknown',
   })
   await expect(lockfileAtBuild(database, 'elysiajs/elysia', 'yarn.lock')).resolves.toStrictEqual({

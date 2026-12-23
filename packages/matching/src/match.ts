@@ -11,7 +11,7 @@ import type { Finding, FindingLocation, PackageIdentity, Scope } from './osv-fin
 import { nodeRuntimeVersion } from './package-identity.ts'
 
 /** The OSV-Scanner release whose output this code is tested with. */
-const OSV_SCANNER_VERSION = '2.7.1'
+const OSV_SCANNER_VERSION = '2.8.1'
 
 /** An image's CycloneDX SBOM. The scanner reads it as `normalizeSbomForOsv` returns it. */
 interface ImageInput {

@@ -518,7 +518,11 @@ it(
     await writeAdvisoryDatabase(
       location,
       array(recorded.get('records')),
-      array(recorded.get('ecosystems')).map((name) => string(name)),
+      // The recording has no BellSoft advisories, but the scanner needs a database to match them.
+      [
+        ...array(recorded.get('ecosystems')).map((name) => string(name)),
+        'BellSoft Hardened Containers',
+      ],
     )
     await matchRepository(database, { ...scanner, advisoryDatabase: location }, bomscan.repository)
     const row: unknown = await database.get(

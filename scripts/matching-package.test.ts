@@ -93,7 +93,11 @@ it(
     await writeAdvisoryDatabase(
       advisoryDatabase,
       array(advisories.get('records')),
-      array(advisories.get('ecosystems')).map((name) => string(name)),
+      // The recording has no BellSoft advisories, but the scanner needs a database to match them.
+      [
+        ...array(advisories.get('ecosystems')).map((name) => string(name)),
+        'BellSoft Hardened Containers',
+      ],
     )
     const scanner = {
       ...(await provideOsvScanner(join(root, '.data', 'tools'))),
