@@ -11,8 +11,6 @@ import NoFindings from './findings/NoFindings.vue'
 import RepositoryList from './findings/RepositoryList.vue'
 import InventoryService from './inventory/InventoryService.vue'
 
-const MARKUP = /<!--.*?-->|<[^>]+>/gu
-const SPACE = /\s+/gu
 const complete: Coverage = { complete: true, gaps: [] }
 const incomplete: Coverage = {
   complete: false,
@@ -22,10 +20,9 @@ const incomplete: Coverage = {
   ],
 }
 
-/** The text a component shows, without its markup. */
-async function textOf(component: Component, props: Record<string, unknown>): Promise<string> {
-  const html = await renderToString(createSSRApp(component, props))
-  return html.replaceAll(MARKUP, '').replaceAll('&#39;', "'").replaceAll(SPACE, ' ')
+/** The HTML a component renders. */
+async function htmlOf(component: Component, props: Record<string, unknown>): Promise<string> {
+  return await renderToString(createSSRApp(component, props))
 }
 
 /** A repository whose match found nothing in the `db` image. */
@@ -66,12 +63,12 @@ function repository(coverage: Coverage | null): FeedRepository {
 }
 
 async function emptyResult(coverage: Coverage | null): Promise<string> {
-  return await textOf(NoFindings, { incomplete: false, repositories: [repository(coverage)] })
+  return await htmlOf(NoFindings, { incomplete: false, repositories: [repository(coverage)] })
 }
 
 async function repositoryList(coverage: Coverage | null): Promise<string> {
   const repositories = [repository(coverage)]
-  return await textOf(RepositoryList, {
+  return await htmlOf(RepositoryList, {
     counts: findingCounts([], repositories),
     picked: null,
     refreshTarget: null,
@@ -95,11 +92,11 @@ async function inventoryService(coverage: Coverage | null): Promise<string> {
     service: 'db',
     undeclared: [],
   }
-  return await textOf(InventoryService, { service })
+  return await htmlOf(InventoryService, { service })
 }
 
 it('shows no clean result for an incomplete image, and discloses unknown coverage', async () => {
-  const unknown = "Some image SBOMs don't say whether they are complete"
+  const unknown = 'say whether they are complete, so packages can be missing.'
   const partial = await emptyResult(incomplete)
   expect(partial).toContain('Scan incomplete')
   expect(partial).not.toContain('No known vulnerability')
@@ -118,7 +115,7 @@ it('counts incomplete SBOMs in the repository list', async () => {
 
 it('tells complete, incomplete and unknown coverage apart in the inventory', async () => {
   const partial = await inventoryService(incomplete)
-  expect(partial.startsWith('dbIncomplete')).toBe(true)
+  expect(partial).toContain('>Incomplete</span>')
   expect(partial).toContain(
     'The SBOM has gaps: unsupported classifier postgres, unsupported ecosystem java-archive.',
   )
