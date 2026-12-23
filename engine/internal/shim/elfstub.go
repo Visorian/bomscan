@@ -22,14 +22,20 @@ const (
 	stubPageSize   = uint64(0x1000)
 )
 
-// encodeGoBuildInfoELF returns a minimal executable ELF64 binary for goarch
+// encodeGoBuildInfoELF returns a stub whose .go.buildinfo section is a genuine
+// Go 1.18+ inline section readable by Go stdlib debug/buildinfo.Read, Syft, and
+// Bomscan's native cataloger.
+func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch string) ([]byte, error) {
+	return encodeStubELF(".go.buildinfo", encodeGoBuildInfoSection(info), execPath, metaPath, goarch)
+}
+
+// encodeStubELF returns a minimal executable ELF64 binary for goarch
 // ("amd64" or "arm64") containing:
-//  1. A genuine Go 1.18+ inline .go.buildinfo section readable by Go stdlib
-//     debug/buildinfo.Read, Syft, and Bomscan's native cataloger.
+//  1. The named data section.
 //  2. A tiny Linux execve trampoline at _start that invokes
 //     execPath __shim realize metaPath <orig_argv...> if the stub is ever
 //     executed during the build.
-func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch string) ([]byte, error) {
+func encodeStubELF(section string, data []byte, execPath, metaPath, goarch string) ([]byte, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
@@ -43,8 +49,6 @@ func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch stri
 		return nil, fmt.Errorf("unsupported ELF stub arch %q", goarch)
 	}
 
-	buildInfoBytes := encodeGoBuildInfoSection(info)
-
 	// Layout:
 	//   [0x0000 .. ] Segment 0 (PT_LOAD PF_R|PF_X, file off 0, vaddr 0x400000):
 	//     - ELF64 header (64 bytes)
@@ -52,8 +56,8 @@ func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch stri
 	//     - _start machine code
 	//     - NUL-terminated strings: execPath, "__shim", "realize", metaPath
 	//   [0x1000 .. ] Segment 1 (PT_LOAD PF_R|PF_W, file off 0x1000, vaddr 0x401000):
-	//     - .go.buildinfo section payload
-	//   [aligned  ] .shstrtab + Section headers (4 entries: NULL, .text, .go.buildinfo, .shstrtab)
+	//     - data section payload
+	//   [aligned  ] .shstrtab + Section headers (4 entries: NULL, .text, data section, .shstrtab)
 	const (
 		ehdrSize = 64
 		phdrSize = 56
@@ -91,9 +95,9 @@ func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch stri
 	seg0End := strBaseOff + uint64(strBuf.Len())
 	dataFileOff := alignUp(seg0End, stubPageSize)
 	dataVAddr := stubBaseVAddr + dataFileOff
-	dataSize := uint64(len(buildInfoBytes))
+	dataSize := uint64(len(data))
 
-	shstrtab := []byte("\x00.text\x00.go.buildinfo\x00.shstrtab\x00")
+	shstrtab := []byte("\x00.text\x00" + section + "\x00.shstrtab\x00")
 	shstrOff := alignUp(dataFileOff+dataSize, 8)
 	shdrOff := alignUp(shstrOff+uint64(len(shstrtab)), 8)
 
@@ -144,8 +148,8 @@ func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch stri
 	copy(buf[codeOff:], code)
 	copy(buf[strBaseOff:], strBuf.Bytes())
 
-	// 4. .go.buildinfo in segment 1.
-	copy(buf[dataFileOff:], buildInfoBytes)
+	// 4. Data section in segment 1.
+	copy(buf[dataFileOff:], data)
 
 	// 5. .shstrtab.
 	copy(buf[shstrOff:], shstrtab)
@@ -167,10 +171,10 @@ func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch stri
 	// [0] SHT_NULL (already zeroed)
 	// [1] .text (nameOff = 1)
 	writeShdr(1, 1, elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_EXECINSTR, stubBaseVAddr+codeOff, codeOff, uint64(len(code)), 16)
-	// [2] .go.buildinfo (nameOff = 7)
+	// [2] data section (nameOff = 7)
 	writeShdr(2, 7, elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_WRITE, dataVAddr, dataFileOff, dataSize, 16)
-	// [3] .shstrtab (nameOff = 21)
-	writeShdr(3, 21, elf.SHT_STRTAB, 0, 0, shstrOff, uint64(len(shstrtab)), 1)
+	// [3] .shstrtab (after the data section name and its NUL)
+	writeShdr(3, uint32(7+len(section)+1), elf.SHT_STRTAB, 0, 0, shstrOff, uint64(len(shstrtab)), 1)
 
 	return buf, nil
 }

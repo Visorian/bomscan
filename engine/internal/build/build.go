@@ -81,6 +81,9 @@ const (
 	// replace a build. The key hashes neither the shim scripts nor the engine
 	// binary, so any change in shim behaviour needs a bump.
 	sbomShimMarker = "sbom-shim-v1"
+	// cargoStubMarker is in the key of a RUN that may stub `cargo build`,
+	// followed by the paths that decide it. Bump it when the Cargo stub changes.
+	cargoStubMarker = "cargostub-v1"
 )
 
 type Options struct {
@@ -545,8 +548,10 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 			}
 			trailingCopy := e.slice != nil && e.slice.trailingCopy[index][cmdIdx]
 			var goStubID string
+			var cargoUses *shim.CargoUses
 			if e.slice != nil && e.slice.cmdAllowGoStub[index][cmdIdx] {
 				goStubID = shim.RunID(index, cmdIdx)
+				cargoUses = e.slice.cargoUses[index][cmdIdx]
 			}
 			allowHardlinkCopy := true
 			if cc, ok := command.(*instructions.CopyCommand); ok && cc.From != "" {
@@ -570,7 +575,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 				}
 			}
 			started := time.Now()
-			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, goStubID, allowHardlinkCopy)
+			next, stepMissed, err := e.stepWithSlice(stageCtx, lex, s, command, trailingCopy, goStubID, cargoUses, allowHardlinkCopy)
 			if err != nil {
 				if errors.Is(err, errWarmMiss) {
 					return stageOutput{}, errWarmMiss
@@ -1087,7 +1092,7 @@ func pathsOverlap(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
+func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, goStubID string, cargoUses *shim.CargoUses, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
 	s.Remapped = 0
 	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
@@ -1276,6 +1281,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 					keyData += ":gostub-v3:" + goStubID
 				}
 			}
+			if cargoUses != nil {
+				keyData += fmt.Sprintf("\n%s:%t%q", cargoStubMarker, cargoUses.Shipped, cargoUses.Copies)
+			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
 			return s, false, err
@@ -1323,7 +1331,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 				}
 			}
 		}
-		mutate = func(root string) error { return e.run(ctx, root, s, c, binds, goStubID) }
+		mutate = func(root string) error { return e.run(ctx, root, s, c, binds, goStubID, cargoUses) }
 	default:
 		return s, false, fmt.Errorf("unsupported command %s", command.Name())
 	}
@@ -1590,7 +1598,7 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, goStubID string) error {
+func (e *engine) run(ctx context.Context, root string, s state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, goStubID string, cargoUses *shim.CargoUses) error {
 	if _, _, err := e.userIDs(root, s.Config.User); err != nil {
 		return err
 	}
@@ -1637,6 +1645,17 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 				spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
 			} else if runID, idErr := newCommitID(); idErr == nil {
 				spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
+			}
+			if hasCargo && cargoUses != nil {
+				uses := *cargoUses
+				for _, m := range instructions.GetMounts(command) {
+					uses.Mounts = append(uses.Mounts, m.Target)
+				}
+				value, err := json.Marshal(uses)
+				if err != nil {
+					return err
+				}
+				spec.Env = setEnv(spec.Env, shim.EnvCargoUses, string(value), false)
 			}
 		}
 		// Skip work that never changes which packages a build installs.
@@ -1934,7 +1953,7 @@ func hasEnv(env []string, key string) bool {
 	return false
 }
 func setEnv(env []string, key, value string, unset bool) []string {
-	result := make([]string, 0, len(env)+1)
+	result := make([]string, 0, len(env))
 	for _, item := range env {
 		k, _, _ := strings.Cut(item, "=")
 		if k != key {

@@ -88,7 +88,7 @@ RUN make check
 			layer := t.TempDir()
 			s.Layers = []string{layer}
 			const oldKey = "8205272aa7488e016c17a5f21bce86419e85a3a1720885e9ff18c3430203b5ea"
-			plain, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], false, step.goStubID, true)
+			plain, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], false, step.goStubID, nil, true)
 			if !errors.Is(err, errWarmMiss) || plain.Key != oldKey {
 				t.Errorf("RUN without Go lost its existing snapshot key: %s (%v)", plain.Key, err)
 			}
@@ -99,7 +99,7 @@ RUN make check
 				t.Fatal(err)
 			}
 		}
-		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStubID, true)
+		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStubID, nil, true)
 		if err != nil && !errors.Is(err, errWarmMiss) {
 			t.Fatalf("%s: %v", step.name, err)
 		}
@@ -109,7 +109,7 @@ RUN make check
 		if step.goStubID != "" {
 			// Moving this RUN to a different stage changes the recipe path in
 			// the ELF, even if the command and its parent snapshot are identical.
-			moved, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, shim.RunID(2, i), true)
+			moved, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, shim.RunID(2, i), nil, true)
 			if !errors.Is(err, errWarmMiss) {
 				t.Fatalf("moved %s: %v", step.name, err)
 			}
@@ -131,7 +131,7 @@ func TestCacheKeysDependOnTheEscapeCharacter(t *testing.T) {
 			t.Fatal(err)
 		}
 		e := &engine{recipe: parsed}
-		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", true)
+		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", nil, true)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,5 +171,26 @@ func TestGoStubCachePathAcrossLayers(t *testing.T) {
 	s.Layers = []string{filepath.Join(upper, "missing")}
 	if !mayHaveGo(s) {
 		t.Fatal("an unreadable layer cannot prove Go is absent")
+	}
+}
+
+// The Cargo stub depends on what later stages copy, so two recipes that differ
+// only there must not share the snapshot of the RUN.
+func TestCargoStubCacheKeyDependsOnUses(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN cargo build --release\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &engine{options: Options{Cache: t.TempDir()}, recipe: parsed, warmCheckOnly: true}
+	keys := make(map[string]bool)
+	for _, uses := range []*shim.CargoUses{nil, {}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}} {
+		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", uses, true)
+		if !errors.Is(err, errWarmMiss) {
+			t.Fatal(err)
+		}
+		keys[s.Key] = true
+	}
+	if len(keys) != 5 {
+		t.Errorf("5 different uses gave %d snapshot keys", len(keys))
 	}
 }

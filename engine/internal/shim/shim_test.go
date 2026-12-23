@@ -24,6 +24,14 @@ func TestMain(m *testing.M) {
 		fmt.Println(string(payload))
 		os.Exit(0)
 	}
+	// The Cargo shim replaces its own process, so its tests run it in a child.
+	if len(os.Args) >= 3 && os.Args[1] == "__shim" && os.Args[2] == "cargo" {
+		if err := Exec(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 
