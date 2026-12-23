@@ -99,8 +99,31 @@ load_plan() {
   [[ "$tag" == "v$version" ]] || die 'Version and tag do not match.'
 }
 
+# Releases from before the matching package existed have no tarball of it.
+has_matching() {
+  git -C "$REPO_ROOT" cat-file -e "$target_sha:packages/matching" 2>/dev/null
+}
+
+# The files of the selected release, in the order of its SHA256SUMS.
+release_assets() {
+  printf 'bomscan-engine_%s_linux_%s.tar.gz\n' "$version" amd64 "$version" arm64
+  if has_matching; then
+    printf 'visorian-bomscan-matching-%s.tgz\n' "$version"
+  fi
+}
+
 checksums() {
-  (cd "$1" && sha256sum "bomscan-engine_${2}_linux_amd64.tar.gz" "bomscan-engine_${2}_linux_arm64.tar.gz")
+  local assets
+  mapfile -t assets < <(release_assets)
+  (cd "$1" && sha256sum "${assets[@]}")
+}
+
+download_assets() {
+  local dir="$1" name patterns=(--pattern SHA256SUMS)
+  while read -r name; do
+    patterns+=(--pattern "$name")
+  done < <(release_assets)
+  gh release download "$tag" --repo "$REPO_SLUG" --dir "$dir" "${patterns[@]}"
 }
 
 notes() {
@@ -119,6 +142,18 @@ check_pins() {
   fi
 }
 
+# Packs with the script and the locked compiler of the selected commit.
+pack_matching() {
+  (
+    local tree
+    tree="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-tree.XXXXXX")"
+    trap 'rm -rf -- "$tree"' EXIT
+    git -C "$REPO_ROOT" archive "$target_sha" | tar -x -C "$tree"
+    (cd "$tree" && bun install --frozen-lockfile --ignore-scripts)
+    bash "$tree/scripts/matching-package.sh" "$tree" "$version" "$1"
+  )
+}
+
 cmd_build() {
   local target_sha version tag
   load_plan
@@ -129,6 +164,10 @@ cmd_build() {
   bash "$SCRIPT_DIR/engine-pins.sh" archives "$target_sha" "$version" "$out_dir"
   (cd "$out_dir" && sha256sum --check SHA256SUMS)
   check_pins "$out_dir"
+  if has_matching; then
+    pack_matching "$out_dir"
+  fi
+  checksums "$out_dir" > "$out_dir/SHA256SUMS"
   printf '%s\n' "$target_sha" > "$out_dir/SOURCE_SHA"
   printf '%s\n' "$RELEASE_PLAN" > "$out_dir/plan.json"
   notes "$out_dir" > "$out_dir/RELEASE_NOTES.md"
@@ -149,51 +188,38 @@ cmd_build() {
   fi
 }
 
+# Downloads the published release to a directory and checks that it is complete.
+download_published() {
+  local name
+  download_assets "$1"
+  while read -r name; do
+    [[ -f "$1/$name" ]] || die "Published release ${tag} is missing ${name}."
+  done < <(release_assets; echo SHA256SUMS)
+  checksums "$1" | cmp - "$1/SHA256SUMS" || die 'Published archive checksums disagree.'
+}
+
 verify_published_release_assets() {
-  local repo_slug="$1"
-  local tag="$2"
-  local version="$3"
   (
     local tmp_verify
     tmp_verify="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-verify.XXXXXX")"
     trap 'rm -rf -- "$tmp_verify"' EXIT
-
-    local expected_amd64="bomscan-engine_${version}_linux_amd64.tar.gz"
-    local expected_arm64="bomscan-engine_${version}_linux_arm64.tar.gz"
-
-    gh release download "$tag" --repo "$repo_slug" --dir "$tmp_verify" \
-      --pattern "SHA256SUMS" \
-      --pattern "$expected_amd64" \
-      --pattern "$expected_arm64"
-
-    [[ -f "${tmp_verify}/SHA256SUMS" ]] || die "Published release ${tag} is missing SHA256SUMS."
-    [[ -f "${tmp_verify}/${expected_amd64}" ]] || die "Published release ${tag} is missing ${expected_amd64}."
-    [[ -f "${tmp_verify}/${expected_arm64}" ]] || die "Published release ${tag} is missing ${expected_arm64}."
-
-    checksums "$tmp_verify" "$version" | cmp - "$tmp_verify/SHA256SUMS" || die 'Published archive checksums disagree.'
+    download_published "$tmp_verify"
   )
 }
 
 verify_draft_release_assets() {
-  local repo_slug="$1"
-  local tag="$2"
-  local assets_dir="$3"
-  local version="$4"
-
-  local expected_amd64="bomscan-engine_${version}_linux_amd64.tar.gz"
-  local expected_arm64="bomscan-engine_${version}_linux_arm64.tar.gz"
-
+  local assets_dir="$1"
   local release_json
-  release_json="$(gh release view "$tag" --repo "$repo_slug" --json assets)"
+  release_json="$(gh release view "$tag" --repo "$REPO_SLUG" --json assets)"
   local file
-  for file in "$expected_amd64" "$expected_arm64" "SHA256SUMS"; do
+  while read -r file; do
     local expected_size actual_size
     expected_size="$(wc -c < "${assets_dir}/${file}" | tr -d ' ')"
     actual_size="$(printf '%s\n' "$release_json" | jq -r --arg name "$file" '.assets[] | select(.name == $name) | .size' | head -n 1)"
     if [[ -z "$actual_size" || "$actual_size" != "$expected_size" ]]; then
       die "Draft release ${tag} asset ${file} size mismatch (expected ${expected_size}, got '${actual_size}')."
     fi
-  done
+  done < <(release_assets; echo SHA256SUMS)
 
   # Download uploaded draft assets and verify byte-for-byte SHA-256 parity against the verified build.
   (
@@ -201,11 +227,7 @@ verify_draft_release_assets() {
     tmp_verify="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-draft-verify.XXXXXX")"
     trap 'rm -rf -- "$tmp_verify"' EXIT
 
-    gh release download "$tag" --repo "$repo_slug" --dir "$tmp_verify" \
-      --pattern "SHA256SUMS" \
-      --pattern "$expected_amd64" \
-      --pattern "$expected_arm64"
-
+    download_assets "$tmp_verify"
     cmp -s "${assets_dir}/SHA256SUMS" "${tmp_verify}/SHA256SUMS" \
       || die "Draft release ${tag} SHA256SUMS does not match verified build."
     (
@@ -222,13 +244,13 @@ verify_tag() {
 }
 
 publish_assets() {
-  local assets_dir="$1" latest="$2" release latest_flag="--latest=false"
+  local assets_dir="$1" latest="$2" release latest_flag="--latest=false" assets
   local repo_slug="$REPO_SLUG"
   verify_tag
   if release="$(gh release view "$tag" --repo "$repo_slug" --json tagName,isDraft 2>/dev/null)"; then
     [[ "$(jq -er .tagName <<<"$release")" == "$tag" ]] || die 'Wrong release tag.'
     if jq -e '.isDraft == false' <<<"$release" >/dev/null; then
-      verify_published_release_assets "$repo_slug" "$tag" "$version"
+      verify_published_release_assets
       printf 'Release %s is already published and complete.\n' "$tag"
       return
     fi
@@ -238,12 +260,11 @@ publish_assets() {
     gh release create "$tag" --repo "$repo_slug" --draft --verify-tag \
       --title "$tag" --notes-file "$assets_dir/RELEASE_NOTES.md"
   fi
+  mapfile -t assets < <(release_assets)
   gh release upload "$tag" --repo "$repo_slug" --clobber \
-    "$assets_dir/bomscan-engine_${version}_linux_amd64.tar.gz" \
-    "$assets_dir/bomscan-engine_${version}_linux_arm64.tar.gz" \
-    "$assets_dir/SHA256SUMS"
+    "${assets[@]/#/$assets_dir/}" "$assets_dir/SHA256SUMS"
   gh release edit "$tag" --repo "$repo_slug" --title "$tag" --notes-file "$assets_dir/RELEASE_NOTES.md"
-  verify_draft_release_assets "$repo_slug" "$tag" "$assets_dir" "$version"
+  verify_draft_release_assets "$assets_dir"
   verify_tag
   if [[ "$latest" == true ]]; then
     latest_flag="--latest"
@@ -259,7 +280,7 @@ cmd_publish() {
   [[ "$(cat "$assets_dir/SOURCE_SHA")" == "$target_sha" ]] || die 'SOURCE_SHA does not match the verified commit.'
   [[ "$(cat "$assets_dir/plan.json")" == "$RELEASE_PLAN" ]] || die 'Bundle does not match the verified plan.'
   [[ "$(sha256sum "$assets_dir/SHA256SUMS" | cut -d' ' -f1)" == "$SUMS_SHA256" ]] || die 'Checksum file changed after build.'
-  checksums "$assets_dir" "$version" | cmp - "$assets_dir/SHA256SUMS" || die 'Archive checksums disagree.'
+  checksums "$assets_dir" | cmp - "$assets_dir/SHA256SUMS" || die 'Archive checksums disagree.'
   notes "$assets_dir" | cmp - "$assets_dir/RELEASE_NOTES.md" || die 'Release notes changed after build.'
 
   # Recheck approval, CI attempts and live tag objects before the first write.
@@ -288,11 +309,35 @@ cmd_publish() {
   fi
 }
 
-[[ $# == 1 ]] || die 'Usage: scripts/release.sh verify|build|publish. No version or SHA overrides.'
+# Publishes the tarball of the GitHub Release, so npm gets the bytes that release has.
+cmd_npm() {
+  [[ "${INPUT_DRY_RUN:-true}" == false ]] || die 'Publication requires dry_run=false.'
+  local target_sha version tag
+  load_plan
+  git -C "$REPO_ROOT" cat-file -e "$target_sha^{commit}" || die "Commit ${target_sha} is missing."
+  if ! has_matching; then
+    echo "Release $tag has no matching package."
+    return
+  fi
+  if npm view "@visorian/bomscan-matching@$version" version >/dev/null 2>&1; then
+    echo "npm already has @visorian/bomscan-matching@$version."
+    return
+  fi
+  (
+    local release
+    release="$(mktemp -d "${TMPDIR:-/tmp}/bomscan-release-npm.XXXXXX")"
+    trap 'rm -rf -- "$release"' EXIT
+    download_published "$release"
+    npm publish "$release/visorian-bomscan-matching-${version}.tgz" --access public --provenance
+  )
+}
+
+[[ $# == 1 ]] || die 'Usage: scripts/release.sh verify|build|publish|npm. No version or SHA overrides.'
 check_dispatch
 case "$1" in
   verify) cmd_verify ;;
   build) cmd_build ;;
   publish) cmd_publish ;;
+  npm) cmd_npm ;;
   *) die "Unknown release command: $1" ;;
 esac

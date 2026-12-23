@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Keeps actions/image-sbom/engine.sha256, the engine archives the action installs, equal to the
-# archives a release publishes. The file has the format and content of the release's SHA256SUMS.
+# archives a release publishes. The file has the lines of the release's SHA256SUMS for them.
 #
 #   archives <commit or tree> <version> <output directory>   build with that revision's own recipe
 #   check     fail unless HEAD's pins match the archives built from HEAD
