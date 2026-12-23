@@ -5,7 +5,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, normalize, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, sep } from 'node:path'
 
 import { OSV_SCANNER_VERSION } from '@visorian/bomscan-matching'
 
@@ -21,11 +21,11 @@ const OSV_SCANNER = {
   linux: {
     arm64: {
       asset: 'osv-scanner_linux_arm64',
-      sha256: '983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81',
+      sha256: '883a9bd165b837e92a745ec87d7a307d663420009f553d1a78415a399a7d63fc',
     },
     x64: {
       asset: 'osv-scanner_linux_amd64',
-      sha256: 'fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8',
+      sha256: '57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f',
     },
   },
   version: OSV_SCANNER_VERSION,
@@ -42,6 +42,13 @@ const MAX_OUTPUT = 256 * 1024 * 1024
 const NO_PACKAGES = 128
 const VERSION_LINE = /^osv-scanner version: (?<version>\S+)$/mu
 const ERROR_LINE = /^(?:Error|could not)/u
+/**
+ * A Yarn Berry entry whose first descriptor has a dist-tag, such as `node-gyp@npm:latest`, and names
+ * the package the entry resolves to. An alias resolves to another package, or names its target before
+ * a second `@`. The first lookahead leaves out versions and ranges, but not tags such as `7-next`.
+ */
+const BERRY_TAG =
+  /^"(?<name>@?[^@"\n]+)@npm:(?!v?(?:\d+|[Xx])(?:\.(?:\d+|[*Xx])){0,2}[ ",|]|v?\d+(?:\.\d+){2}[+-])(?=[\dA-Za-z][^@",\n]*(?:,[^"\n]*)?":\r?\n {2}version: .+\r?\n {2}resolution: "\k<name>@npm:)/gmu
 
 /** Where a release binary is downloaded from, and the checksum it and its cached copy must have. */
 interface OsvScannerRelease {
@@ -181,6 +188,14 @@ function packagesOf(output: string): ScannedPackage[] {
   )
 }
 
+/**
+ * The content the scanner gets for a file. osv-scanner 2.8.1 takes the dist-tag of a Yarn Berry entry
+ * for an alias and names the package after the tag. Without `npm:`, it keeps the package's name.
+ */
+function scannerInput(path: string, content: string): string {
+  return basename(path) === 'yarn.lock' ? content.replaceAll(BERRY_TAG, '"$<name>@') : content
+}
+
 /** The scanner's own reason for a failure, without the temporary directory it wrote to. */
 function failure(error: ProcessError, directory: string): string {
   const lines = error.stderr.split('\n')
@@ -216,7 +231,7 @@ async function scanLockfile(
   try {
     const file = join(directory, relative)
     await mkdir(dirname(file), { recursive: true })
-    await writeFile(file, content)
+    await writeFile(file, scannerInput(file, content))
     const { stdout } = await runProcess(
       scanner.path,
       [
@@ -294,7 +309,7 @@ async function matchFiles(
         }
         const target = join(directory, relative)
         await mkdir(dirname(target), { recursive: true })
-        await writeFile(target, file.content)
+        await writeFile(target, scannerInput(target, file.content))
         return target
       }),
     )

@@ -20,7 +20,7 @@ import { refreshImageInventories, saveInventory } from './image-inventory.ts'
 import { searchInventories } from './inventory-search.ts'
 import { refreshLockfiles, storedLockfiles } from './lockfile-collector.ts'
 import { saveBuilt } from './lockfile-store.ts'
-import { writeAdvisoryDatabase } from './osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
 import { provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 import { refresh, refreshRepositories } from './refresh.ts'
@@ -55,20 +55,13 @@ const ratings = [
 ] as const
 
 let scanner: OsvScanner
-let advisories: { records: unknown[]; ecosystems: string[]; offlineOnly: string[] }
+let advisories: { records: unknown[]; ecosystems: string[] }
 let directory = ''
 let database: Database
 
 beforeAll(async () => {
   scanner = await provideOsvScanner(join(root, '.data', 'tools'))
-  const recorded = fields(parse(await readFile(fixture('osv/advisories.json'), 'utf8')))
-  advisories = {
-    ecosystems: array(recorded.get('ecosystems')).map((name) => string(name)),
-    offlineOnly: array(recorded.get('differences')).flatMap((entry) =>
-      array(fields(entry).get('offlineOnly')).map((key) => string(key)),
-    ),
-    records: array(recorded.get('records')),
-  }
+  advisories = await recordedAdvisories()
 }, 300_000)
 
 beforeEach(async () => {
@@ -321,7 +314,7 @@ it(
     }
     const totals = Object.fromEntries(compared.map((entry) => [entry.repository, entry.count]))
     expect(totals).toStrictEqual({
-      'Visorian/bomscan': 303,
+      'Visorian/bomscan': 302,
       'anomalyco/opentui': 72,
       'antfu-collective/ni': 41,
       'darkroomengineering/satus': 1,
@@ -330,11 +323,6 @@ it(
       'linxule/mcp-music-studio': 0,
       'vitejs/create-vite-app': 1,
     })
-    // Offline, osv-scanner also matches the release-less `Alpine` packages of BellSoft's image;
-    // api.osv.dev doesn't, so online the image has one finding fewer.
-    expect(advisories.offlineOnly).toStrictEqual([
-      'images/1.cdx.json ALPINE-CVE-2026-4738 Alpine zlib 1.3.2-r1',
-    ])
     // A package's scope comes from its lockfile: ni's pnpm-lock.yaml installs them only for development.
     const ni = await repositoryFindings(database, 'antfu-collective/ni')
     expect(
@@ -359,7 +347,7 @@ it(
       images.repository,
     )
     expect(state.summary).toStrictEqual({
-      findings: 8,
+      findings: 7,
       images: 2,
       lockfiles: 0,
       packages: 175,
@@ -372,6 +360,18 @@ it(
         },
       ],
     })
+    // Both images have zlib 1.3.2-r1. Alpine's advisory covers Alpine's package, not BellSoft's.
+    const { findings } = await repositoryFindings(database, images.repository)
+    expect(
+      findings
+        .filter((finding) => finding.name === 'zlib')
+        .map((finding) => [
+          finding.advisory,
+          finding.ecosystem,
+          finding.version,
+          finding.locations.map((location) => location.path),
+        ]),
+    ).toStrictEqual([['ALPINE-CVE-2026-4738', 'Alpine:v3.24', '1.3.2-r1', ['node']]])
   },
   scannerTimeout,
 )

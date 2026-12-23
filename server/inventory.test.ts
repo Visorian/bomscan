@@ -21,7 +21,7 @@ import { repositoryInventory } from './inventory.ts'
 import type { InventoryPackage, ServiceComparison } from './inventory.ts'
 import { lockfilePackages, refreshLockfiles } from './lockfile-collector.ts'
 import { saveBuilt, saveContent, saveRepositoryState, saveSnapshot } from './lockfile-store.ts'
-import { writeAdvisoryDatabase } from './osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
 import { provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 import { SettingsError } from './settings-error.ts'
@@ -513,13 +513,9 @@ it(
   'gives each found version the advisories the match found for it',
   async () => {
     await refreshImageInventories(database, await replayed('image-sboms.json'), [bomscan])
-    const recorded = fields(parse(await readFile(fixture('osv/advisories.json'), 'utf8')))
+    const { ecosystems, records } = await recordedAdvisories()
     const location = join(directory, 'osv')
-    await writeAdvisoryDatabase(
-      location,
-      array(recorded.get('records')),
-      array(recorded.get('ecosystems')).map((name) => string(name)),
-    )
+    await writeAdvisoryDatabase(location, records, ecosystems)
     await matchRepository(database, { ...scanner, advisoryDatabase: location }, bomscan.repository)
     const row: unknown = await database.get(
       `SELECT name, version FROM findings WHERE repository = ? AND ecosystem = 'Go'

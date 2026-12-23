@@ -10,7 +10,7 @@ import { fixedIn } from '../packages/matching/src/fixed-versions.ts'
 import { findingsOf } from '../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../shared/findings-model.ts'
 import { parseFindingsFeed } from '../shared/findings-model.ts'
-import { array, fields, parse, string } from '../shared/json.ts'
+import { parse } from '../shared/json.ts'
 import { groupFindings } from '../src/utils/finding-groups.ts'
 import { investigationPrompt } from '../src/utils/finding-prompt.ts'
 import {
@@ -33,7 +33,7 @@ import { parseArtifact } from './image-artifacts.ts'
 import { refreshImageInventories, saveInventory } from './image-inventory.ts'
 import { recordBuiltCommit, refreshLockfiles, storedLockfiles } from './lockfile-collector.ts'
 import { blobText, builtLockfile } from './lockfile-store.ts'
-import { writeAdvisoryDatabase } from './osv-offline.ts'
+import { recordedAdvisories, writeAdvisoryDatabase } from './osv-offline.ts'
 import { matchFiles, provideOsvScanner } from './osv-scanner.ts'
 import type { OsvScanner } from './osv-scanner.ts'
 
@@ -90,12 +90,8 @@ beforeAll(async () => {
   }).trim()
   database = await openDatabase(join(directory, 'bomscan.db'))
   const provided = await provideOsvScanner(join(root, '.data', 'tools'))
-  const recorded = fields(parse(await readFile(fixture('osv/advisories.json'), 'utf8')))
-  await writeAdvisoryDatabase(
-    join(directory, 'osv'),
-    array(recorded.get('records')),
-    array(recorded.get('ecosystems')).map((name) => string(name)),
-  )
+  const { ecosystems, records } = await recordedAdvisories()
+  await writeAdvisoryDatabase(join(directory, 'osv'), records, ecosystems)
   scanner = { ...provided, advisoryDatabase: join(directory, 'osv') }
 
   const collector = {
@@ -180,8 +176,8 @@ it('orders image findings first, then runtime, then dev only, each by severity',
   }
   expect(Object.fromEntries(tally)).toStrictEqual({
     // The docker-cli and hardened-base SBOMs, and elysia's node and hardened-base images.
-    'Visorian/bomscan image observed': 303,
-    'elysiajs/elysia image observed': 8,
+    'Visorian/bomscan image observed': 302,
+    'elysiajs/elysia image observed': 7,
     // Runtime in a lockfile: without an image artifact, whether an image ships it is unknown.
     'anomalyco/opentui runtime unknown': 64,
     'darkroomengineering/satus runtime unknown': 1,
@@ -265,10 +261,8 @@ it('tells a version the branch dropped since the build from one it still install
     ),
   ).toStrictEqual(
     new Set([
-      `${elysia} Alpine unknown No lockfile installs Alpine packages; the image brings it.`,
       `${elysia} Alpine unknown No lockfile installs Alpine:v3.24 packages; the image brings it.`,
       `${elysia} npm unknown The build's test/node/cjs/bun.lockb, test/node/esm/bun.lockb could not be read.`,
-      'Visorian/bomscan Alpine unknown No lockfile installs Alpine packages; the image brings it.',
       'Visorian/bomscan Alpine unknown No lockfile installs Alpine:v3.22 packages; the image brings it.',
       'Visorian/bomscan Go unknown No scanned build was named for this repository.',
     ]),
@@ -318,8 +312,8 @@ it('filters by repository, service, severity, ecosystem, dependency type and fix
   ).toBe(true)
   expect(node.services.map((option) => [option.label, option.count])).toStrictEqual([
     ['docker-cli', 302],
-    ['hardened-base (Visorian/bomscan)', 1],
-    ['hardened-base (elysiajs/elysia)', 1],
+    ['hardened-base (Visorian/bomscan)', 0],
+    ['hardened-base (elysiajs/elysia)', 0],
     ['node', 7],
   ])
   expect(node.severities.reduce((total, option) => total + option.count, 0)).toBe(7)
@@ -345,14 +339,14 @@ it('filters by repository, service, severity, ecosystem, dependency type and fix
   expect(dev.every((finding) => scopesOf(finding).includes('dev'))).toBe(true)
 
   const unfixed = findingFacets(ordered, feed.repositories, { ...noPicks, fix: 'none' }).findings
-  expect(unfixed).toHaveLength(14)
+  expect(unfixed).toHaveLength(12)
   expect(unfixed.every((finding) => fixedIn(finding).state === 'none')).toBe(true)
   // bomscan can't order Alpine versions, but each Alpine advisory's range ends at one fix.
   const fixes = findingFacets(ordered, feed.repositories, noPicks).fixes
   expect(fixes.map((option) => [option.label, option.count])).toStrictEqual([
     ['Fix released', 472],
     ['Fix not released yet', 1],
-    ['No fix published', 14],
+    ['No fix published', 12],
   ])
   const alpineFixes = ordered.filter(
     (finding) => finding.ecosystem.startsWith('Alpine') && finding.fixed.length > 0,
@@ -365,12 +359,12 @@ it('filters by repository, service, severity, ecosystem, dependency type and fix
   // An ecosystem filter takes every release of it.
   const alpine = findingFacets(ordered, feed.repositories, { ...noPicks, ecosystem: 'Alpine' })
   expect(new Set(alpine.findings.map((finding) => finding.ecosystem))).toStrictEqual(
-    new Set(['Alpine', 'Alpine:v3.22', 'Alpine:v3.24']),
+    new Set(['Alpine:v3.22', 'Alpine:v3.24']),
   )
   expect(alpine.ecosystems.map((option) => [option.value, option.count])).toStrictEqual([
     ['Go', 286],
     ['npm', 168],
-    ['Alpine', 22],
+    ['Alpine', 20],
     ['crates.io', 11],
   ])
 
@@ -381,15 +375,15 @@ it('filters by repository, service, severity, ecosystem, dependency type and fix
   })
   // A pick nothing in scope has lapses instead of hiding everything.
   expect(bomscan.picks).toStrictEqual({ ...noPicks, repository: 'Visorian/bomscan' })
-  expect(bomscan.findings).toHaveLength(303)
+  expect(bomscan.findings).toHaveLength(302)
 
   const counts = findingCounts(ordered, feed.repositories)
-  expect([counts.total, counts.ignored]).toStrictEqual([486, 1])
+  expect([counts.total, counts.ignored]).toStrictEqual([484, 1])
   // satus' only finding is CI's `bun audit --ignore`d minimatch.
   expect(
     counts.repositories.find((entry) => entry.repository === 'darkroomengineering/satus')?.total,
   ).toBe(0)
-  expect(Object.values(counts.severities).reduce((total, count) => total + count, 0)).toBe(486)
+  expect(Object.values(counts.severities).reduce((total, count) => total + count, 0)).toBe(484)
 })
 
 it('writes the investigation prompt for a filtered selection', () => {
@@ -493,11 +487,11 @@ it('lists a package a lockfile declares for dev and an image ships under both sc
   expect(shipped.findings).toStrictEqual(expect.arrayContaining(both))
   expect(declared.findings).toStrictEqual(expect.arrayContaining(both))
   // The findings under both scopes count in each, so the counts add up to more than the findings.
-  expect(ordered).toHaveLength(8 + 41 - both.length)
+  expect(ordered).toHaveLength(7 + 41 - both.length)
   expect(shipped.scopes.map((option) => [option.label, option.count])).toStrictEqual([
     ['Dependencies', 0],
     ['Dev dependencies', 41],
     ['Peer dependencies', 20],
-    ['Image packages', 8],
+    ['Image packages', 7],
   ])
 }, 60_000)
