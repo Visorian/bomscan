@@ -1,10 +1,10 @@
 # Releases
 
-One `vX.Y.Z` tag versions the engine, its WASI module, the action and the dashboard. Release Please proposes the version and changelog in a pull request. A maintainer decides when to publish. The `package.json` files stay unversioned.
+One `vX.Y.Z` tag versions the engine, its WASI module, the action and the dashboard. Release Please proposes the version and changelog in a pull request. Merging that pull request publishes the release. The `package.json` files stay unversioned.
 
 ## Review a release
 
-On each push to `main`, [Release](../.github/workflows/release.yml) checks for a merged release PR with `autorelease: pending`. While one awaits publication, preparation stops. Otherwise Release Please can open or update a PR from `release-please--branches--main` with a title such as `chore(release): release v0.8.0`.
+On each push to `main`, [Release](../.github/workflows/release.yml) checks for a merged release PR with `autorelease: pending`. If there is one, the run publishes it and skips preparation. Otherwise Release Please can open or update a PR from `release-please--branches--main` with a title such as `chore(release): release v0.8.0`.
 
 Review the root version in [the manifest](../.release-please-manifest.json), [version.txt](../version.txt) and the top entry in [the changelog](../CHANGELOG.md). Check for repeated entries when a merge message repeats a child commit. The first comparison starts at `v0.7.0` (`a90d9821ec64bb4090add0468835d03a0b28e9aa`).
 
@@ -16,19 +16,22 @@ Every push to `main` makes Release Please rewrite its branch on the current `mai
 
 If `Quality` fails because the PR is behind `main`, or if the pin commit stopped because the PR head moved, rerun the latest **Release** push run. Release Please rewrites the branch and the run pins it again.
 
-**Merging the release PR yourself counts as approval** if you have write access or higher. If a bot will merge it, approve the final revision on GitHub first. Review again after the bot updates the PR. The publisher checks the merge or review against the exact revision and verifies that the maintainer still has write access.
+**Merging the release PR yourself counts as approval** if you have write access or higher. If a bot will merge it, approve the final revision on GitHub first. Review again after the bot updates the PR. The publisher checks the merge or review against the exact revision and verifies that the maintainer still has write access. Without a valid approval, the merge publishes nothing and the run fails.
 
 ## Verify and publish
 
-1. Wait for the push checks on the release PR’s merge commit. In **Actions → Release → Run workflow**, select `main`, leave `retry_tag` empty and keep `dry_run` checked.
-2. Check the build summary and the `release-bundle` artifact. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the WASI module. A dry run writes no tag, release or label.
-3. When ready, run the workflow on `main` again with `dry_run` unchecked. Leave `retry_tag` empty for a new release.
-4. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
-5. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
+1. Merge the release PR. The **Release** run of that push waits up to 25 minutes for the push checks on the merge commit, then builds and publishes the release. If a newer push replaces the queued run, the newer run publishes the same release.
+2. Check the build summary and the published release. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the WASI module.
+3. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
+4. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
+
+The next push to `main` prepares the following release PR.
+
+To build a pending release by hand, open **Actions → Release → Run workflow**, select `main` and leave `retry_tag` empty. A dry run is the default and writes no tag, release or label. Uncheck `dry_run` to publish. A manual run doesn’t wait for unfinished checks. Only one run publishes at a time.
 
 The selector requires exactly one merged, pending PR from `bomscan-release[bot]` in this repository. The title, manifest, version file and changelog must agree. The merge must advance the previous release on the first-parent history of `main`, and the version must increase. A later push cannot redirect the build. There are no version or SHA inputs.
 
-The latest `CI` push run on that commit must succeed. The same applies to `Engine` and `Image artifacts` when their path filters trigger them. A queued, running or failed rerun blocks publication. The build archives the selected commit, cross-compiles static Linux amd64 and arm64 binaries with `main.version` set to `X.Y.Z` and runs `bomscan-engine version` on the host architecture.
+The latest `CI` push run on that commit must succeed. The same applies to `Engine` and `Image artifacts` when their path filters trigger them. A failed or missing `CI` run blocks publication, and so does a rerun that hasn’t finished. The build archives the selected commit, cross-compiles static Linux amd64 and arm64 binaries with `main.version` set to `X.Y.Z` and runs `bomscan-engine version` on the host architecture.
 
 [engine-archives.sh](../scripts/engine-archives.sh) builds the archives with the exact Go version in the `toolchain` line of [go.mod](../engine/go.mod) and a fixed timestamp. Each build uses the script and the `toolchain` line of the commit it builds. Use the Go distribution from go.dev to reproduce a checksum. A distribution package of the same version, such as the one in Nixpkgs, can produce other bytes.
 
@@ -40,7 +43,7 @@ Before writing, the publisher rechecks the selection, approval, CI, notes and ar
 
 ## Recover a release
 
-- **No tag yet** — fix the failed check and run the workflow again with `retry_tag` empty.
+- **No tag yet** — fix the failed check. The next push to `main` tries again, or run the workflow with `retry_tag` empty and `dry_run` unchecked.
 - **Tag exists** — enter that exact `vX.Y.Z` as `retry_tag`. Check the dry run first, then uncheck `dry_run` to resume. A retry resolves the existing annotated tag. It cannot create or move a tag. The four original tags from `v0.5.0` through `v0.7.0` predate the manifest and are recognized by tag object ID. Later tags still require the reviewed release PR. Tags up to `v0.8.0` have no `engine.sha256`, so a retry skips the pin comparison for them.
 - **Already published** — a retry verifies the published assets against their own `SHA256SUMS` and completes any missed label update. It leaves released assets, a newer Latest release and any newer pending PR alone.
 

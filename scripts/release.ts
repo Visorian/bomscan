@@ -247,7 +247,10 @@ const WORKFLOWS = new Map([
   ['Image artifacts', '.github/workflows/image-artifacts.yml'],
 ])
 
-function verifyRuns(repository: string, sha: string): void {
+const CI_POLL_SECONDS = 15
+
+// Says which run is still missing or unfinished. A run that did not succeed throws at once.
+function unfinishedRun(repository: string, sha: string): string | null {
   const runs = array(
     api(repository, `actions/runs?head_sha=${sha}&event=push&branch=main&per_page=100`, true),
   )
@@ -273,12 +276,32 @@ function verifyRuns(repository: string, sha: string): void {
       latest.set(name, run)
     }
   }
-  if (!latest.has('CI')) {
-    throw new Error(`Missing CI push run on main for ${sha}.`)
-  }
+  let unfinished = latest.has('CI') ? null : `Missing CI push run on main for ${sha}.`
   for (const [name, run] of latest) {
-    if (run.get('status') !== 'completed' || run.get('conclusion') !== 'success') {
-      throw new Error(`${name} run ${number(run.get('id'))} must complete successfully at ${sha}.`)
+    const message = `${name} run ${number(run.get('id'))} must complete successfully at ${sha}.`
+    if (run.get('status') !== 'completed') {
+      unfinished ??= message
+    } else if (run.get('conclusion') !== 'success') {
+      throw new Error(message)
+    }
+  }
+  return unfinished
+}
+
+// One push creates all its runs together, so by the time CI succeeds, the conditional workflows
+// are listed too.
+function verifyRuns(repository: string, sha: string, waitSeconds: number): void {
+  const deadline = Date.now() + waitSeconds * 1000
+  for (;;) {
+    const unfinished = unfinishedRun(repository, sha)
+    if (unfinished === null) {
+      return
+    }
+    if (Date.now() < deadline) {
+      process.stderr.write(`${unfinished} Checking again in ${CI_POLL_SECONDS} seconds.\n`)
+      execFileSync('sleep', [String(CI_POLL_SECONDS)])
+    } else {
+      throw new Error(unfinished)
     }
   }
 }
@@ -290,7 +313,7 @@ function planRelease(repository: string, env: NodeJS.ProcessEnv): ReleasePlan {
     changelog(selection.sha, version)
   }
   const pull = verifyPullRequest(repository, selection, env)
-  verifyRuns(repository, selection.sha)
+  verifyRuns(repository, selection.sha, Number(env['CI_WAIT_SECONDS'] ?? 0))
   return { ...selection, ...pull, version }
 }
 

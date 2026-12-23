@@ -99,10 +99,14 @@ jobs:
     needs: candidate
     # A tag retry selects its own commit, even if a different release is pending.
     if: >-
-      !cancelled() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      (needs.candidate.result == 'success' || (inputs.retry_tag != '' && needs.candidate.result == 'skipped'))
+      !cancelled() && github.ref == 'refs/heads/main' && (
+        (github.event_name == 'push' && needs.candidate.outputs.pending == 'true') ||
+        (github.event_name == 'workflow_dispatch' && (needs.candidate.result == 'success' ||
+          (inputs.retry_tag != '' && needs.candidate.result == 'skipped')))
+      )
     runs-on: ubuntu-26.04
-    timeout-minutes: 20
+    # Up to 25 minutes for CI, then 20 for the build.
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read
@@ -132,6 +136,8 @@ jobs:
           CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
           CANDIDATE_VERSION: ${{ needs.candidate.outputs.version }}
           CANDIDATE_PR: ${{ needs.candidate.outputs.pull-request }}
+          # The merge starts this run and its CI together. A dispatch expects finished CI.
+          CI_WAIT_SECONDS: ${{ github.event_name == 'push' && 1500 || 0 }}
         run: bash scripts/release.sh verify
 
       - name: Set up Go
@@ -143,7 +149,8 @@ jobs:
       - name: Build static engine archives, the WASI module and release notes
         id: build
         env:
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          # A push has no inputs and always publishes its candidate.
+          INPUT_DRY_RUN: &dry-run ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           RELEASE_PLAN: ${{ steps.verify.outputs.plan }}
           OUT_DIR: ${{ runner.temp }}/release-assets
         run: bash scripts/release.sh build
@@ -160,8 +167,13 @@ jobs:
     name: Tag and publish GitHub Release
     needs: [candidate, build]
     if: >-
-      !cancelled() && needs.build.result == 'success' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.dry_run == false
+      !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false))
+    # Pushes and dispatches publish one at a time. Runs of the same event are already serial, so
+    # at most one publication waits here and none is replaced.
+    concurrency:
+      group: bomscan-release-publish
+      cancel-in-progress: false
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -202,7 +214,7 @@ jobs:
           PUBLISH_TOKEN: ${{ steps.app-token.outputs.token || github.token }}
           RELEASE_AUTHOR: *release-author
           RELEASE_BRANCH: *release-branch
-          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_DRY_RUN: *dry-run
           INPUT_RETRY_TAG: ${{ inputs.retry_tag }}
           CANDIDATE_SHA: ${{ needs.candidate.outputs.sha }}
           CANDIDATE_VERSION: ${{ needs.candidate.outputs.version }}
