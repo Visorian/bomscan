@@ -2,6 +2,7 @@ package rootfs
 
 import (
 	"archive/tar"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -34,12 +37,65 @@ func Unpack(ctx context.Context, directory string, image v1.Image) error {
 	if err != nil {
 		return fmt.Errorf("inspect image root: %w", err)
 	}
+	return unpackLayers(ctx, f, layers, empty)
+}
+
+// Decompressing a layer does not depend on the layers below it. Stage them all
+// at once, while they download, and merge each into the root in image order.
+func unpackLayers(ctx context.Context, f *FS, layers []v1.Layer, empty bool) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	staged := make([]chan *stagedLayer, len(layers))
+	for i := range staged {
+		staged[i] = make(chan *stagedLayer, 1)
+	}
+	var next atomic.Int64
+	var workers sync.WaitGroup
+	for range min(8, len(layers)) {
+		workers.Go(func() {
+			copyBuf := make([]byte, 256*1024)
+			for i := int(next.Add(1)) - 1; i < len(layers); i = int(next.Add(1)) - 1 {
+				open := func() (io.ReadCloser, error) { return OpenLayerTar(layers[i]) }
+				var layer *stagedLayer
+				err := ctx.Err()
+				if err == nil {
+					if i == 0 && empty {
+						err = applyLayerDirect(ctx, f, open, copyBuf)
+					} else {
+						layer, err = stageLayer(ctx, f, open, copyBuf)
+					}
+				}
+				if err != nil {
+					cancel(fmt.Errorf("unpack layer %d: %w", i, err))
+				}
+				staged[i] <- layer
+			}
+		})
+	}
+	defer func() {
+		cancel(nil)
+		workers.Wait()
+		for _, pending := range staged {
+			close(pending)
+			if layer := <-pending; layer != nil {
+				layer.close()
+			}
+		}
+	}()
 	copyBuf := make([]byte, 256*1024)
-	for i, layer := range layers {
-		l := layer
-		open := func() (io.ReadCloser, error) { return OpenLayerTar(l) }
-		singlePassDirect := i == 0 && empty
-		if err := applyLayer(ctx, f, open, singlePassDirect, copyBuf); err != nil {
+	for i := range layers {
+		layer := <-staged[i]
+		var err error
+		if layer != nil {
+			if ctx.Err() == nil {
+				err = layer.merge(ctx, f, copyBuf)
+			}
+			layer.close()
+		}
+		// Another layer's failure cancels this one, so report that first.
+		if cause := context.Cause(ctx); cause != nil {
+			return cause
+		}
+		if err != nil {
 			return fmt.Errorf("unpack layer %d: %w", i, err)
 		}
 	}
@@ -80,16 +136,6 @@ type stagedOp struct {
 	name      string
 	stageName string
 	header    *tar.Header
-}
-
-func applyLayer(ctx context.Context, f *FS, open func() (io.ReadCloser, error), directEmpty bool, copyBuf []byte) error {
-	if len(copyBuf) == 0 {
-		copyBuf = make([]byte, 256*1024)
-	}
-	if directEmpty {
-		return applyLayerDirect(ctx, f, open, copyBuf)
-	}
-	return applyLayerStaged(ctx, f, open, copyBuf)
 }
 
 func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, error), copyBuf []byte) error {
@@ -135,12 +181,23 @@ func applyLayerDirect(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 	return restoreDirectories(f, rc, directories)
 }
 
-// applyLayerStaged unpacks any non-empty/upper layer in a single decompression
-// pass: regular file payloads are streamed directly to a flat sibling staging
-// directory with metadata applied on the open fd, whiteouts are collected and
-// applied against the lower root first, and staged entries are then merged into
-// the root via O(1) renameat in original tar order.
-func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, error), copyBuf []byte) error {
+// stagedLayer holds a decompressed layer until the layers below it are merged.
+type stagedLayer struct {
+	dir       *os.File
+	whiteouts []whiteoutOp
+	ops       []stagedOp
+	links     []*tar.Header
+}
+
+func (l *stagedLayer) close() {
+	_ = l.dir.Close()
+	_ = os.RemoveAll(l.dir.Name())
+}
+
+// stageLayer unpacks a layer in a single decompression pass: regular file
+// payloads are streamed directly to a flat sibling staging directory with
+// metadata applied on the open fd, and all other entries are collected.
+func stageLayer(ctx context.Context, f *FS, open func() (io.ReadCloser, error), copyBuf []byte) (*stagedLayer, error) {
 	stageParent := filepath.Dir(f.dir)
 	if stageParent == "" || !sameDevicePath(f.dir, stageParent) {
 		stageParent = ""
@@ -149,25 +206,19 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 	if err != nil {
 		stageDir, err = os.MkdirTemp("", ".bomscan-stage-*")
 		if err != nil {
-			return fmt.Errorf("create unpack stage dir: %w", err)
+			return nil, fmt.Errorf("create unpack stage dir: %w", err)
 		}
 	}
-	defer os.RemoveAll(stageDir)
-
-	stageFDFile, err := os.Open(stageDir)
+	dir, err := os.Open(stageDir)
 	if err != nil {
-		return err
+		_ = os.RemoveAll(stageDir)
+		return nil, err
 	}
-	defer stageFDFile.Close()
-	stageFD := int(stageFDFile.Fd())
+	layer := &stagedLayer{dir: dir}
 
-	var whiteouts []whiteoutOp
-	var ops []stagedOp
-	var links []*tar.Header
 	nextID := 0
 	currentBucket := -1
-
-	if err := walkTar(ctx, open, func(h *tar.Header, r io.Reader) error {
+	err = walkTar(ctx, open, func(h *tar.Header, r io.Reader) error {
 		name, err := archivePath(h.Name)
 		if err != nil {
 			return err
@@ -181,7 +232,7 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 			if err != nil {
 				return err
 			}
-			whiteouts = append(whiteouts, whiteoutOp{
+			layer.whiteouts = append(layer.whiteouts, whiteoutOp{
 				parent: path.Dir(name),
 				target: target,
 				opaque: opaque,
@@ -191,10 +242,10 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 		switch h.Typeflag {
 		case tar.TypeLink:
 			cp := *h
-			links = append(links, &cp)
+			layer.links = append(layer.links, &cp)
 		case tar.TypeDir, tar.TypeSymlink:
 			cp := *h
-			ops = append(ops, stagedOp{name: name, header: &cp})
+			layer.ops = append(layer.ops, stagedOp{name: name, header: &cp})
 		case tar.TypeReg, tar.TypeRegA:
 			bucket := nextID / 1024
 			if bucket != currentBucket {
@@ -219,18 +270,28 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 				return fmt.Errorf("write %q: %w", name, err)
 			}
 			cp := *h
-			ops = append(ops, stagedOp{name: name, stageName: stageName, header: &cp})
+			layer.ops = append(layer.ops, stagedOp{name: name, stageName: stageName, header: &cp})
 		default:
 			return fmt.Errorf("write %q: unsupported archive entry type %d", name, h.Typeflag)
 		}
 		return nil
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		layer.close()
+		return nil, err
 	}
+	return layer, nil
+}
+
+// merge applies whiteouts against the lower root first. Staged entries then
+// move into the root via O(1) renameat in original tar order.
+func (l *stagedLayer) merge(ctx context.Context, f *FS, copyBuf []byte) error {
+	stageDir := l.dir.Name()
+	stageFD := int(l.dir.Fd())
 
 	// Phase A: apply all whiteouts against the lower root before materializing any
 	// entry from this layer (matching OCI late-whiteout semantics).
-	for _, w := range whiteouts {
+	for _, w := range l.whiteouts {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -291,7 +352,7 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 		return p, nil
 	}
 
-	for _, op := range ops {
+	for _, op := range l.ops {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -367,7 +428,7 @@ func applyLayerStaged(ctx context.Context, f *FS, open func() (io.ReadCloser, er
 	}
 	closeCachedParent()
 
-	if err := applyHardlinks(f, rc, links); err != nil {
+	if err := applyHardlinks(f, rc, l.links); err != nil {
 		return err
 	}
 	return restoreDirectories(f, rc, directories)
@@ -476,20 +537,21 @@ func walkTar(ctx context.Context, open func() (io.ReadCloser, error), visit func
 	if err != nil {
 		return err
 	}
-	tr := tar.NewReader(r)
+	in := &contextReader{ctx: ctx, r: r}
+	tr := tar.NewReader(in)
 	for {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(err, r.Close())
-		}
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
-			return r.Close()
+			// Padding follows the last entry. Read all of it, since a layer
+			// that is still downloading verifies its digest on Close.
+			_, err := io.Copy(io.Discard, in)
+			return cmp.Or(err, r.Close())
 		}
 		if err != nil {
-			return errors.Join(err, r.Close())
+			return cmp.Or(err, r.Close())
 		}
 		if err := visit(h, tr); err != nil {
-			return errors.Join(err, r.Close())
+			return cmp.Or(err, r.Close())
 		}
 	}
 }

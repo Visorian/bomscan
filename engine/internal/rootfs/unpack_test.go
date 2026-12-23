@@ -480,7 +480,7 @@ func BenchmarkUnpackTwoPassBaseline(b *testing.B) {
 			b.Fatal(err)
 		}
 		for _, layer := range layers {
-			if err := applyLayer(context.Background(), f, layer.Uncompressed, false, nil); err != nil {
+			if err := applyLayer(context.Background(), f, layer.Uncompressed); err != nil {
 				_ = f.Close()
 				b.Fatal(err)
 			}

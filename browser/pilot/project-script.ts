@@ -7,7 +7,9 @@ import { download } from './inputs.ts'
 import { packageAt } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { stageFonts } from './next-fonts.ts'
+import { gunzip, unpackPackage } from './npm-archive.ts'
 import { npmInstall } from './npm-install.ts'
+import { pnpmCommand } from './pnpm-command.ts'
 import { unwrapPnpmLock } from './pnpm-lock.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
@@ -37,28 +39,46 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
   )
 }
 
-export async function archives(
-  files: Files,
-  log: BuildLog,
-  signal?: AbortSignal,
-): Promise<MemoryFs> {
-  const install = files.has('package-lock.json') ? npmInstall(files) : []
-  if (install.length > 0) {
-    log(`Reading ${String(install.length)} locked packages for the build guest`, 33)
+/** Bun and its libraries for a guest. The guest runs the executable from this mount. */
+export async function buildTools(inputs: MemoryFs, signal?: AbortSignal): Promise<void> {
+  async function libraries() {
+    const response = await fetch('./runtime-libs.tar.gz', { signal: signal ?? null })
+    if (!response.ok) {
+      throw new Error('Could not load the guest runtime libraries.')
+    }
+    inputs.writeFile('libs', await gunzip(new Uint8Array(await response.arrayBuffer())))
   }
-  const inputs = new MemoryFs()
-  const queue = install.entries()
+  async function runtime() {
+    await unpackPackage(await download(bun, undefined, signal), ['bun'], inputs)
+  }
+  await Promise.all([libraries(), runtime()])
+}
+
+/** Install the locked npm packages without running lifecycle scripts. */
+async function installPackages(files: Files, modules: MemoryFs, log: BuildLog) {
+  const root = 'node_modules/'
+  const install = npmInstall(files)
+  log(`Reading ${String(install.length)} locked packages for the build guest`, 33)
+  const queue = install.values()
   let count = 0
   let size = 0
+  let unpacked = 0
+  function charge(length: number) {
+    unpacked += length
+    if (unpacked > 1536 * MiB) {
+      throw new Error('Unpacked npm packages exceed 1.5 GiB.')
+    }
+  }
   async function fetchPackage() {
-    for (const [index, { pin }] of queue) {
+    for (const { path, pin } of queue) {
       // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry downloads.
-      const bytes = await download(pin, undefined, signal)
+      const bytes = await download(pin)
       size += bytes.length
       if (size > 192 * MiB) {
         throw new Error('Locked package downloads exceed 192 MiB.')
       }
-      inputs.writeFile(String(index), bytes)
+      // oxlint-disable-next-line no-await-in-loop -- release each archive before reading the next.
+      await unpackPackage(bytes, [path.slice(root.length)], modules, charge)
       count++
       if (count % 25 === 0 || count === install.length) {
         log(
@@ -68,49 +88,25 @@ export async function archives(
       }
     }
   }
-  async function tools() {
-    const response = await fetch('./runtime-libs.tar.gz', { signal: signal ?? null })
-    if (!response.ok) {
-      throw new Error('Could not load the guest runtime libraries.')
-    }
-    inputs.writeFile('libs', new Uint8Array(await response.arrayBuffer()))
-    inputs.writeFile('bun', await download(bun, undefined, signal))
+  await Promise.all(Array.from({ length: Math.min(install.length, 16) }, fetchPackage))
+  for (const { path, target } of install.flatMap(({ bins }) => bins)) {
+    const link = path.slice(root.length)
+    // Links in .bin always start with one parent step.
+    const file = link.slice(0, link.lastIndexOf('.bin/')) + target.slice('../'.length)
+    modules.writeLink(link, target)
+    modules.setattr(file, { mode: 0o755 })
   }
-  await Promise.all([
-    tools(),
-    ...Array.from({ length: Math.min(install.length, 10) }, fetchPackage),
-  ])
-  inputs.writeFile(
-    'packages',
-    install.map(({ path }, index) => `${String(index)} ${path}\n`).join(''),
-  )
-  inputs.writeFile(
-    'bins',
-    install.flatMap(({ bins }) => bins.map(({ path, target }) => `${path} ${target}\n`)).join(''),
-  )
-  return inputs
 }
 
-// No project content is interpolated into this script. Package installs never
-// run lifecycle hooks. Only the isolated guest executes the project's build.
+// No project content is interpolated into this script. Only the isolated guest
+// executes the project's build.
 export const setup = `
-tar -xzf /archives/libs -C /
-tar -xzf /archives/bun -C /tmp package/bin/bun
-ln -s /tmp/package/bin/bun /bin/bun
-ln -s /tmp/package/bin/bun /bin/node
+tar -xf /archives/libs -C /
+ln -s /archives/bun/bin/bun /bin/bun
+ln -s /archives/bun/bin/bun /bin/node
 ln -s /bin/env /usr/bin/env
 ln -s /lib/ld-musl-aarch64.so.1 /usr/bin/ldd
-cd /tmp
-mkdir -p node_modules
-while read -r index path; do
-  mkdir -p "$path"
-  tar -xzf "/archives/$index" -C "$path" --strip-components=1
-done < /archives/packages
-while read -r path target; do
-  mkdir -p "\${path%/*}"
-  ln -s "$target" "$path"
-  chmod +x "$path"
-done < /archives/bins
+mkdir -p /tmp/node_modules
 `
 
 const UNSAFE = /[\p{Cc}\\]/u
@@ -299,30 +295,13 @@ export async function installBundlePackages(
   await pnpmInstall(await readPnpmLock(vm, root), source, log, root)
 }
 
-async function preparePnpm(
-  vm: KernelHandle,
-  inputs: MemoryFs,
-  source: MemoryFs,
-  version: string,
-  log: BuildLog,
-) {
-  log(`Preparing pnpm ${version} for this project`, 36)
-  const lock = await readPnpmLock(vm, project)
-  // The separate module keeps pnpm graph handling out of every other build.
-  const { pnpmInstall } = await import('./pnpm-install.js')
+async function loadPnpm(inputs: MemoryFs, version: string, log: BuildLog) {
+  log(`Loading pnpm ${version} for this project`)
   // pnpm 11's ARM64 binary requires glibc. Its JS CLI runs on the Bun
   // already installed as /bin/node in this musl build guest.
   const distribution = version.startsWith('11.') ? 'cli' : 'standalone'
-  inputs.writeFile('pnpm', await pnpmTool(version, distribution))
-  const install =
-    distribution === 'cli'
-      ? 'mkdir /tmp/cli && tar -xzf /archives/pnpm -C /tmp/cli && ln -s /tmp/cli/package/bin/pnpm.mjs /bin/pnpm'
-      : 'tar -xzf /archives/pnpm -C /tmp package/pnpm && ln -s /tmp/package/pnpm /bin/pnpm'
-  const installed = await vm.exec('sh', ['-ec', install])
-  if (installed.exitCode !== 0) {
-    throw new Error(installed.stderr || 'Could not install pnpm.')
-  }
-  await pnpmInstall(lock, source, log)
+  await unpackPackage(await pnpmTool(version, distribution), ['pnpm'], inputs)
+  return `/archives/pnpm/${distribution === 'cli' ? 'bin/pnpm.mjs' : 'pnpm'}`
 }
 
 export function stageFiles(
@@ -370,26 +349,49 @@ export async function projectBuild(
   if (pnpm === undefined) {
     source.writeLink('node_modules', '/tmp/node_modules')
   }
-  const inputs = await archives(files, log)
+  const inputs = new MemoryFs()
+  const modules = new MemoryFs()
+  // The guest boots while these fill its mounts.
+  const ready = Promise.all([
+    buildTools(inputs),
+    files.has('package-lock.json') ? installPackages(files, modules, log) : undefined,
+  ])
+  void Promise.allSettled([ready])
   const fonts = stageFonts(inputs, baseline)
   inputs.writeFile('build-files.mjs', preload + (fonts?.preload ?? ''))
+  inputs.writeFile('pnpm-command.mjs', pnpmCommand, { mode: 0o755 })
   const file = buildFiles(inputs, approve, log)
+  let pnpmPath: Promise<string> | undefined
   const vm = await createKernel({
-    commands: { 'bomscan-get': async ({ args }) => await file(args[0] ?? '') },
+    commands: {
+      'bomscan-get': async ({ args }) => await file(args[0] ?? ''),
+      'bomscan-pnpm': async () => await (pnpmPath ??= loadPnpm(inputs, pnpm ?? '', log)),
+    },
     kernel: new URL('../unkernel.wasm', location.href).href,
     // Workspace type checking can exceed 1 GiB. Use the desktop guest limit
     // for pnpm workspaces only. Wasm pages are committed as the guest uses them.
     memoryMiB: pnpm !== undefined && files.has('pnpm-workspace.yaml') ? 3584 : 1024,
-    mounts: { [project]: { fs: source }, '/archives': { fs: inputs, readOnly: true } },
+    mounts: {
+      [project]: { fs: source },
+      '/tmp/node_modules': { fs: modules },
+      '/archives': { fs: inputs, readOnly: true },
+    },
   })
   try {
+    await ready
     log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`, 46)
-    const installed = await vm.exec('sh', ['-ec', setup])
+    const link = pnpm === undefined ? '' : 'ln -s /archives/pnpm-command.mjs /bin/pnpm'
+    const installed = await vm.exec('sh', ['-ec', setup + link])
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
     }
     if (pnpm !== undefined) {
-      await preparePnpm(vm, inputs, source, pnpm, log)
+      // The separate module keeps pnpm graph handling out of every other build.
+      const [lock, { pnpmInstall }] = await Promise.all([
+        readPnpmLock(vm, project),
+        import('./pnpm-install.js'),
+      ])
+      await pnpmInstall(lock, source, log)
     }
     log(`Running package.json ${script} in the offline guest`, 60)
     const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
@@ -407,6 +409,8 @@ export async function projectBuild(
           ? {}
           : {
               PATH: '/tmp/project/node_modules/.bin:/bin:/usr/bin',
+              npm_execpath: '/bin/pnpm',
+              npm_config_user_agent: `pnpm/${pnpm} npm/? linux arm64`,
               PNPM_CONFIG_OFFLINE: 'true',
               PNPM_CONFIG_PM_ON_FAIL: 'ignore',
               PNPM_CONFIG_VERIFY_DEPS_BEFORE_RUN: 'false',

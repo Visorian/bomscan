@@ -5,6 +5,7 @@ import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
+import { unpackPackage } from './npm-archive.ts'
 import { compatible, pnpmLockDocument, pnpmPath, workspaceLink } from './pnpm-lock.ts'
 
 interface Archive {
@@ -20,7 +21,6 @@ interface Link {
 }
 
 const COMMAND = /^\w[\w.-]*$/u
-const decoder = new TextDecoder('utf-8', { fatal: true })
 
 function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   const data = pnpmLockDocument(lock)
@@ -111,73 +111,6 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   return { archives, links }
 }
 
-function text(header: Uint8Array, start: number, length: number) {
-  const field = header.subarray(start, start + length)
-  const end = field.indexOf(0)
-  return decoder.decode(end === -1 ? field : field.subarray(0, end))
-}
-
-const PAX_PATH = /^\d+ path=([^\r\n]+)$/mu
-const OCTAL = /^[0-7]+$/u
-function octal(header: Uint8Array, start: number, length: number) {
-  const value = text(header, start, length).trim()
-  if (!OCTAL.test(value)) {
-    throw new Error('Invalid npm tar header.')
-  }
-  return Number.parseInt(value, 8)
-}
-
-// npm publishes ustar and GNU tar files, with occasional pax headers. Only write regular
-// files below the package root. Links are synthesized from the lock graph.
-function unpack(bytes: Uint8Array, archive: Archive, source: MemoryFs) {
-  let offset = 0
-  let extended: string | undefined
-  while (offset + 512 <= bytes.length && bytes[offset] !== 0) {
-    const header = bytes.subarray(offset, offset + 512)
-    const checksum = header.reduce(
-      (sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte),
-      0,
-    )
-    const length = octal(header, 124, 12)
-    const payload = bytes.subarray(offset + 512, offset + 512 + length)
-    offset += 512 + Math.ceil(length / 512) * 512
-    const magic = text(header, 257, 8)
-    const gnu = magic === 'ustar  '
-    if (
-      (magic !== 'ustar' && !gnu) ||
-      checksum !== octal(header, 148, 8) ||
-      offset > bytes.length
-    ) {
-      throw new Error('Invalid npm tar archive.')
-    }
-    const type = text(header, 156, 1)
-    if (type === 'x') {
-      extended = PAX_PATH.exec(decoder.decode(payload))?.[1]
-      continue
-    }
-    // GNU uses the ustar prefix area for timestamps and other metadata.
-    const prefix = gnu ? '' : text(header, 345, 155)
-    const raw = extended ?? (prefix ? `${prefix}/` : '') + text(header, 0, 100)
-    const path = raw.replaceAll('/./', '/')
-    extended = undefined
-    if (type === '5') {
-      continue
-    }
-    if ((type !== '0' && type !== '') || !path.includes('/') || !pnpmPath(path, true)) {
-      throw new Error(`Unsupported npm tar entry: ${path}.`)
-    }
-    const file = path.slice(path.indexOf('/') + 1)
-    const mode = (octal(header, 100, 8) & 0o111) === 0 ? 0o644 : 0o755
-    for (const dir of archive.destinations) {
-      source.writeFile(`${dir}/${file}`, payload, { mode })
-    }
-  }
-  const manifest = fields(parse(source.readText(`${archive.destinations[0]}/package.json`)))
-  if (manifest.get('name') !== archive.name || manifest.get('version') !== archive.pin.version) {
-    throw new Error(`Unexpected npm package identity for ${archive.name}.`)
-  }
-}
-
 // Prisma generate uses its own Wasm build, but checks for an engine path
 // before running. Point only that invocation at the bundled binary. Commands
 // that actually need a native engine must still fail in the offline guest.
@@ -242,21 +175,16 @@ export async function pnpmInstall(
   let completed = 0
   let size = 0
   async function extract(bytes: Uint8Array<ArrayBuffer>, archive: Archive) {
-    const stream = new Blob([bytes])
-      .stream()
-      .pipeThrough(new DecompressionStream('gzip'))
-      .pipeThrough(
-        new TransformStream<Uint8Array, Uint8Array>({
-          transform(chunk, controller) {
-            size += chunk.length * archive.destinations.length
-            if (size > 1536 * 1024 ** 2) {
-              throw new Error('Unpacked pnpm packages exceed 1.5 GiB.')
-            }
-            controller.enqueue(chunk)
-          },
-        }),
-      )
-    unpack(new Uint8Array(await new Response(stream).arrayBuffer()), archive, source)
+    await unpackPackage(bytes, archive.destinations, source, (length) => {
+      size += length
+      if (size > 1536 * 1024 ** 2) {
+        throw new Error('Unpacked pnpm packages exceed 1.5 GiB.')
+      }
+    })
+    const manifest = fields(parse(source.readText(`${archive.destinations[0]}/package.json`)))
+    if (manifest.get('name') !== archive.name || manifest.get('version') !== archive.pin.version) {
+      throw new Error(`Unexpected npm package identity for ${archive.name}.`)
+    }
   }
   async function install() {
     for (const archive of queue) {
@@ -273,7 +201,7 @@ export async function pnpmInstall(
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(6, archives.size) }, install))
+  await Promise.all(Array.from({ length: Math.min(16, archives.size) }, install))
   for (const entry of links) {
     link(source, entry, bundleRoot)
   }

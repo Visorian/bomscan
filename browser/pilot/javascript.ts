@@ -16,7 +16,8 @@ import {
 } from './javascript-npm.ts'
 import type { Manifest, PackagePin, Registry } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
-import { archives, installBundlePackages, setup } from './project-script.ts'
+import { unpackPackage } from './npm-archive.ts'
+import { buildTools, installBundlePackages, setup } from './project-script.ts'
 
 export const compiler = {
   url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
@@ -307,8 +308,8 @@ function sourceBytes(data: Uint8Array, bundle?: BrowserBundle) {
   return new TextEncoder().encode(text)
 }
 
-async function command(vm: KernelHandle, file: string, args: string[], input?: Uint8Array) {
-  const result = await vm.exec(file, args, input ? { input } : {})
+async function command(vm: KernelHandle, file: string, args: string[], input = '') {
+  const result = await vm.exec(file, args, { input })
   if (result.exitCode !== 0) {
     throw new Error(result.stderr || `${file} stopped in the build guest.`)
   }
@@ -447,34 +448,14 @@ export function packageDirectory(
   return path
 }
 
-// Keep each package's links next to its real versioned directory. The source maps
-// retain the package identities and unrelated importers can use different versions.
-async function install(
-  vm: KernelHandle,
-  name: string,
-  directory: string,
-  pin: PackagePin,
-  key: string,
-  manifests: Map<string, Manifest>,
-  log: BuildLog,
-) {
-  const dir = `${SOURCE}/${key.slice(0, -1)}`
-  if (!manifests.has(key)) {
-    log(`Verifying ${name}@${pin.version}`)
-    const data = await download(pin)
-    await command(vm, 'mkdir', ['-p', dir])
-    await command(vm, 'tar', ['-xzf', '-', '-C', dir, '--strip-components=1'], data)
-    const manifest = fields(parse(await command(vm, 'cat', [`${dir}/package.json`])))
-    if (manifest.get('name') !== name || manifest.get('version') !== pin.version) {
-      throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
-    }
-    manifests.set(key, manifest)
-  }
-  const root = directory.startsWith(STORE) ? SOURCE : LINKS
-  const target = `${root}/${directory}node_modules/${name}`
-  await command(vm, 'mkdir', ['-p', target.slice(0, target.lastIndexOf('/'))])
-  await command(vm, 'ln', ['-s', dir, target])
-}
+// The guest creates every link itself, since it can cache a missing path on a
+// mount. Package contents land in directories it has not looked up before.
+const linkPackages = `
+while read -r target link; do
+  mkdir -p "\${link%/*}"
+  ln -s "$target" "$link"
+done
+`
 
 export async function buildJS(
   files: Files,
@@ -501,13 +482,22 @@ export async function buildJS(
       src.writeLink(`${dir}node_modules`, `${LINKS}/${dir}node_modules`)
     }
   }
-  const inputs = includeLocked ? await archives(files, log) : undefined
-  const binary = await download(compiler)
+  const inputs = includeLocked ? new MemoryFs() : undefined
+  const tools = new MemoryFs()
+  const store = new MemoryFs()
+  async function loadCompiler() {
+    await unpackPackage(await download(compiler), ['esbuild'], tools)
+  }
+  // The guest boots while these fill its mounts.
+  const ready = Promise.all([loadCompiler(), inputs && buildTools(inputs)])
+  void Promise.allSettled([ready])
   const vm = await createKernel({
     kernel: new URL('../unkernel.wasm', location.href).href,
     memoryMiB: inputs ? 2048 : 1024,
     mounts: {
       [SOURCE]: { fs: src, readOnly: true },
+      '/tmp/node_modules/.bun': { fs: store },
+      '/tools': { fs: tools, readOnly: true },
       ...(inputs ? { '/archives': { fs: inputs, readOnly: true } } : {}),
     },
   })
@@ -515,13 +505,119 @@ export async function buildJS(
   const contexts = new Map<string, string>()
   const stores = new Map<string, string>()
 
+  // Keeps the order of links, which numbers the package directories.
+  async function fetchPackages(links: ReadonlyMap<string, DependencyLink>, required: boolean) {
+    const packages = new Map<string, { pin: PackagePin; archive: Uint8Array<ArrayBuffer> }>()
+    async function fetchPackage({ name, directory, spec, pin: guarded }: DependencyLink) {
+      const pin =
+        guarded ??
+        (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
+      const path =
+        pin.context === undefined
+          ? packageDirectory(name, pin, stores, contexts)
+          : stores.get(pin.context)
+      // A known package needs only another link.
+      return {
+        pin,
+        archive: path !== undefined && manifests.has(path) ? new Uint8Array() : await download(pin),
+      }
+    }
+    const queue = links.entries()
+    async function next() {
+      for (const [key, link] of queue) {
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- limit concurrent registry requests.
+          packages.set(key, await fetchPackage(link))
+        } catch (error) {
+          // esbuild may never reach a declared package. It reports a missing one later.
+          if (required) {
+            throw error
+          }
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(links.size, 16) }, next))
+    return new Map(
+      [...links.keys()].flatMap((key) => {
+        const found = packages.get(key)
+        return found ? [[key, found] as const] : []
+      }),
+    )
+  }
+
+  let unpacked = 0
+  /** Unpacks a new package. Returns links for the dependencies it declares. */
+  async function addPackage(
+    name: string,
+    pin: PackagePin,
+    archive: Uint8Array<ArrayBuffer>,
+    dest: string,
+  ) {
+    log(`Verifying ${name}@${pin.version}`)
+    const path = dest.slice(STORE.length, -1)
+    await unpackPackage(archive, [path], store, (length) => {
+      unpacked += length
+      if (unpacked > 1536 * 1024 ** 2) {
+        throw new Error('Unpacked npm packages exceed 1.5 GiB.')
+      }
+    })
+    const manifest = fields(parse(store.readText(`${path}/package.json`)))
+    if (manifest.get('name') !== name || manifest.get('version') !== pin.version) {
+      throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
+    }
+    manifests.set(dest, manifest)
+    return [...exportMap(manifest.get('dependencies'))].flatMap(([dep, spec]) =>
+      PACKAGE.test(dep) && typeof spec === 'string' && !store.exists(`${path}/node_modules/${dep}`)
+        ? [{ name: dep, directory: dest, spec, pin: undefined }]
+        : [],
+    )
+  }
+
+  // Bundling one more dependency level takes the emulated esbuild seconds. Add the
+  // declared dependencies of each package now instead of waiting for it to miss them.
+  async function install(missing: ReadonlyMap<string, DependencyLink>) {
+    let size = 0
+    let script = ''
+    for (let links = missing; links.size > 0;) {
+      const required = links === missing
+      const following = new Map<string, DependencyLink>()
+      // oxlint-disable-next-line no-await-in-loop -- each level declares the next one.
+      const packages = await fetchPackages(links, required)
+      for (const [key, { pin, archive }] of packages) {
+        const { name, directory } = links.get(key) ?? { name: '', directory: '' }
+        const dest = packageDirectory(name, pin, stores, contexts)
+        try {
+          // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
+          const next = manifests.has(dest) ? [] : await addPackage(name, pin, archive, dest)
+          size += archive.length
+          for (const link of size < 64 * 1024 ** 2 ? next : []) {
+            following.set(`${dest}node_modules/${link.name}`, link)
+          }
+        } catch (error) {
+          if (required) {
+            throw error
+          }
+          continue
+        }
+        // Keep each package's links next to its real versioned directory. The source maps
+        // retain the package identities and unrelated importers can use different versions.
+        const root = directory.startsWith(STORE) ? SOURCE : LINKS
+        script += `${SOURCE}/${dest.slice(0, -1)} ${root}/${directory}node_modules/${name}\n`
+        installed.add(key)
+      }
+      links = following
+    }
+    await command(vm, 'sh', ['-ec', linkPackages], script)
+  }
+
   // Let esbuild discover reachable imports, including conditional exports. Only
-  // a declared, unresolved npm import can authorize another registry fetch.
+  // a declared, unresolved npm import can authorize fetching a package and its
+  // declared dependencies.
   async function bundle(args: string[]): Promise<void> {
     const trace =
       !inputs && Boolean(locks.npm ?? locks.pnpm) && !args.includes('--packages=external')
     const result = await vm.exec(
-      '/tmp/package/bin/esbuild',
+      '/tools/esbuild/bin/esbuild',
       [
         ...args,
         ...aliases,
@@ -556,22 +652,12 @@ export async function buildJS(
       }
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
-    // The guest must finish extracting a package before a second importer links it.
-    for (const [key, { name, directory, spec, pin: guarded }] of pending) {
-      const pin =
-        guarded ??
-        // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
-        (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
-      const dest = packageDirectory(name, pin, stores, contexts)
-      // oxlint-disable-next-line no-await-in-loop -- serialize writes to the guest store.
-      await install(vm, name, directory, pin, dest, manifests, log)
-      installed.add(key)
-    }
+    await install(pending)
     await bundle(args)
   }
 
   try {
-    await command(vm, 'tar', ['-xzf', '-', '-C', '/tmp', 'package/bin/esbuild'], binary)
+    await ready
     if (inputs) {
       await command(vm, 'sh', ['-ec', setup])
       await installBundlePackages(vm, src, SOURCE, log)

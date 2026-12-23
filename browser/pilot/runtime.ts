@@ -11,7 +11,9 @@ import { officialImage } from './official.ts'
 import type { RuntimeDownload } from './runtime-downloads.ts'
 
 const limit = 192 * 1024 ** 2
-const mirror = 'https://mirrors.sdu.edu.cn/alpine/'
+// Few Alpine mirrors allow browsers to read their files. The guest's apk
+// verifies the signed indexes and packages from either one.
+const mirrors = ['https://mirror.tux.si/alpine/', 'https://mirrors.sdu.edu.cn/alpine/']
 const repository =
   /^https:\/\/(?:cdn\.alpinelinux\.org|dl-cdn\.alpinelinux\.org\/alpine)\/(v\d+\.\d+|edge)\/(main|community)$/u
 const packagePath = /^\/inputs\/((?:main|community)\/x86_64\/([a-zA-Z0-9][\w.+-]*)\.apk)$/u
@@ -230,13 +232,31 @@ export function verifyAlpineSet(
   }
 }
 
+async function alpineFile(path: string, cache: RequestCache = 'default') {
+  let reason = 'network error'
+  for (const mirror of mirrors) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- only contact the next mirror after a failure.
+      const response = await fetch(mirror + path, { cache, credentials: 'omit', redirect: 'error' })
+      if (response.ok && response.body) {
+        return response
+      }
+      reason = `HTTP ${String(response.status)}`
+    } catch (error) {
+      if (!(error instanceof TypeError)) {
+        throw error
+      }
+    }
+  }
+  throw new Error(`Could not download ${path} (${reason}).`)
+}
+
 async function miniRoot(version: string, arch: 'x86_64' | 'aarch64', log: BuildLog) {
   const branch = version.slice(0, version.lastIndexOf('.'))
   const file = `alpine-minirootfs-${version}-${arch}.tar.gz`
-  const url = `${mirror}v${branch}/releases/${arch}/${file}`
-  const options = { credentials: 'omit', redirect: 'error' } as const
-  const [tar, sum] = await Promise.all([fetch(url, options), fetch(`${url}.sha256`, options)])
-  if (!tar.ok || !sum.ok || Number(tar.headers.get('content-length')) > limit) {
+  const path = `v${branch}/releases/${arch}/${file}`
+  const [tar, sum] = await Promise.all([alpineFile(path), alpineFile(`${path}.sha256`)])
+  if (Number(tar.headers.get('content-length')) > limit) {
     throw new Error(`Cannot retrieve the Alpine ${version} release for ${arch}.`)
   }
   const bytes = new Uint8Array(await tar.arrayBuffer())
@@ -244,35 +264,61 @@ async function miniRoot(version: string, arch: 'x86_64' | 'aarch64', log: BuildL
   if (bytes.length > limit || (await sum.text()).trim() !== `${digest}  ${file}`) {
     throw new Error(`Integrity check failed for ${file}.`)
   }
-  log(`${url} · sha256:${digest}`)
+  log(`${tar.url} · sha256:${digest}`)
   return bytes
 }
 
-async function unpack(
-  inputs: MemoryFs,
-  vm: KernelHandle,
-  base: string,
-  destination: string,
-  log: BuildLog,
-  release?: string,
-) {
-  if (release !== undefined) {
-    inputs.writeFile(
-      destination,
-      await miniRoot(release, destination === 'root' ? 'x86_64' : 'aarch64', log),
-    )
-    await command(vm, 'tar', ['-xzf', `/inputs/${destination}`, '-C', `/tmp/${destination}`])
-    return
-  }
-  const arch = destination === 'tools' ? 'arm64v8' : 'amd64'
+async function officialLayer(base: string, arch: 'amd64' | 'arm64v8', log: BuildLog) {
   const { layers, source } = await officialImage(base, arch)
   const [layer] = layers
   if (layers.length !== 1 || !layer) {
     throw new Error('Runtime assembly requires a single filesystem layer.')
   }
   log(`Reading ${source}`)
+  return layer
+}
+
+async function unpack(
+  inputs: MemoryFs,
+  vm: KernelHandle,
+  layer: Uint8Array,
+  destination: 'root' | 'tools',
+) {
   inputs.writeFile(destination, layer)
   await command(vm, 'tar', ['-xzf', `/inputs/${destination}`, '-C', `/tmp/${destination}`])
+}
+
+export interface RuntimeBase {
+  layer: Uint8Array
+  alpine?: ReturnType<typeof alpinePackages>
+}
+
+/** Downloading the target's base needs no guest and can overlap the build. */
+export async function loadBase(
+  base: string,
+  inventoryOnly: boolean,
+  log: BuildLog,
+): Promise<RuntimeBase> {
+  if (!inventoryOnly || !base.startsWith('alpine')) {
+    return { layer: await officialLayer(base, 'amd64', log) }
+  }
+  const report = await dockerLibraryReport(base, log)
+  if (report.image !== 'alpine') {
+    throw new Error('Expected an Alpine runtime.')
+  }
+  const alpine = alpinePackages(report.local, report.amd64)
+  return { layer: await miniRoot(alpine.version, 'x86_64', log), alpine }
+}
+
+async function unpackBase(inputs: MemoryFs, vm: KernelHandle, base: RuntimeBase) {
+  await unpack(inputs, vm, base.layer, 'root')
+  if (base.alpine) {
+    verifyAlpineSet(
+      await command(vm, 'cat', ['/tmp/root/lib/apk/db/installed']),
+      base.alpine.packages,
+    )
+  }
+  return base.alpine?.version
 }
 
 // apk runs in a separate offline ARM guest against the amd64 root. Its signed
@@ -292,17 +338,9 @@ async function install(
       throw new Error('Unknown Alpine package repository.')
     }
     const index = path.endsWith('/APKINDEX.tar.gz')
-    const url = `${mirror}${release}/${path}`
-    const response = await fetch(url, {
-      cache: index ? 'no-cache' : 'default',
-      credentials: 'omit',
-      redirect: 'error',
-    })
-    if (!response.ok || !response.body) {
-      throw new Error(`Could not download ${path} (HTTP ${String(response.status)}).`)
-    }
+    const response = await alpineFile(`${release}/${path}`, index ? 'no-cache' : 'default')
     const chunks: Uint8Array<ArrayBuffer>[] = []
-    for await (const chunk of response.body) {
+    for await (const chunk of response.body ?? []) {
       total += chunk.length
       if (total > limit) {
         throw new Error('Alpine package downloads exceed 192 MiB.')
@@ -311,15 +349,21 @@ async function install(
     }
     const bytes = new Uint8Array(await new Blob(chunks).arrayBuffer())
     if (index) {
-      log(`${url} · sha256:${await sha256(bytes)}`)
+      log(`${response.url} · sha256:${await sha256(bytes)}`)
     }
     inputs.writeFile(path, bytes)
   }
 
   const repositories = [...roots.keys()]
   log('Reading Alpine indexes for the runtime', 72)
+  async function tools() {
+    const layer = await (rootVersion === undefined
+      ? officialLayer(plan.base, 'arm64v8', log)
+      : miniRoot(rootVersion, 'aarch64', log))
+    await unpack(inputs, vm, layer, 'tools')
+  }
   await Promise.all([
-    unpack(inputs, vm, plan.base, 'tools', log, rootVersion),
+    tools(),
     ...repositories.map(async (repo) => {
       await fetchFile(`${repo}/x86_64/APKINDEX.tar.gz`)
     }),
@@ -458,19 +502,8 @@ export async function assembleAlpine(
   const shouldUpgrade = options?.upgrade === true
   const inputs = new MemoryFs()
   return await runtimeArchive(inputs, async (vm) => {
-    let version: string | undefined
-    if (options?.inventoryOnly === true) {
-      const report = await dockerLibraryReport(base, log)
-      if (report.image !== 'alpine') {
-        throw new Error('Expected an Alpine runtime.')
-      }
-      const info = alpinePackages(report.local, report.amd64)
-      version = info.version
-      await unpack(inputs, vm, base, 'root', log, version)
-      verifyAlpineSet(await command(vm, 'cat', ['/tmp/root/lib/apk/db/installed']), info.packages)
-    } else {
-      await unpack(inputs, vm, base, 'root', log)
-    }
+    const layer = await loadBase(base, options?.inventoryOnly === true, log)
+    const version = await unpackBase(inputs, vm, layer)
     if (shouldUpgrade || packages.length > 0) {
       await install(vm, inputs, { base, packages, upgrade: shouldUpgrade }, log, version)
     }
@@ -520,6 +553,7 @@ export async function assembleRuntime(
   log: BuildLog,
   context?: RuntimeContext,
   downloads?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
+  base?: Promise<RuntimeBase>,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const inputs = new MemoryFs()
   inputs.writeFile('executable', data)
@@ -549,17 +583,12 @@ export async function assembleRuntime(
     let version: string | undefined
     if (plan.base.startsWith('gcr.io/distroless/')) {
       await distrolessBase(plan, inputs, vm, log)
-    } else if (plan.inventoryOnly === true && plan.base.startsWith('alpine')) {
-      const report = await dockerLibraryReport(plan.base, log)
-      if (report.image !== 'alpine') {
-        throw new Error('Expected an Alpine runtime.')
-      }
-      const base = alpinePackages(report.local, report.amd64)
-      version = base.version
-      await unpack(inputs, vm, plan.base, 'root', log, version)
-      verifyAlpineSet(await command(vm, 'cat', ['/tmp/root/lib/apk/db/installed']), base.packages)
     } else if (plan.base !== 'scratch') {
-      await unpack(inputs, vm, plan.base, 'root', log)
+      version = await unpackBase(
+        inputs,
+        vm,
+        await (base ?? loadBase(plan.base, plan.inventoryOnly === true, log)),
+      )
     }
     if (plan.installBeforeCopy === true) {
       await install(vm, inputs, plan, log, version)

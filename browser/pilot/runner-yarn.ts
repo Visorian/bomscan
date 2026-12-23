@@ -1,4 +1,4 @@
-import { createKernel, fetchRoutes } from 'unkernel/web'
+import { createKernel, fetchRoutes, MemoryFs } from 'unkernel/web'
 
 import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
@@ -7,7 +7,7 @@ import type { PackagePin } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import type { ProductionPackage } from './production-files.ts'
 import { productionFiles } from './production-files.ts'
-import { archives, setup } from './project-script.ts'
+import { buildTools, setup } from './project-script.ts'
 import { guestRegistry } from './runner-registry.ts'
 import {
   extractTarPackageJsons,
@@ -259,7 +259,8 @@ export async function runnerYarn(
   if (yarnPin.version !== yarnVersion) {
     throw new Error('Unexpected Yarn release.')
   }
-  const [inputs, yarnArchive] = await Promise.all([archives(new Map(), log), download(yarnPin)])
+  const inputs = new MemoryFs()
+  const [yarnArchive] = await Promise.all([download(yarnPin), buildTools(inputs)])
   inputs.writeFile('yarn', yarnArchive)
   inputs.writeFile('package.json', manifest.slice())
   inputs.writeFile('yarn.lock', lockfile)

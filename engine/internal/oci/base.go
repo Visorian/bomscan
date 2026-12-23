@@ -21,6 +21,13 @@ func (s Store) ResolveBase(ctx context.Context, reference string, platform v1.Pl
 	return s.pull(ctx, reference, platform, true)
 }
 
+// OpenBase is ResolveBase for a caller that unpacks the image right away. The
+// image downloads missing layers while they are read. Call commit afterwards to
+// publish it to the cache.
+func (s Store) OpenBase(ctx context.Context, reference string, platform v1.Platform) (img v1.Image, commit func(context.Context) (v1.Image, error), err error) {
+	return s.open(ctx, reference, platform, true)
+}
+
 func (s Store) baseImage(ctx context.Context, digest v1.Hash, platform v1.Platform) (v1.Image, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

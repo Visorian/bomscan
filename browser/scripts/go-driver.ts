@@ -1,11 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { gzipSync } from 'node:zlib'
-
-import { packTar } from '../pilot/tar-manifests.ts'
-import type { TarFileEntry } from '../pilot/tar-manifests.ts'
-import { originOverlay } from './go-origin.ts'
+import { fileURLToPath } from 'node:url'
 
 // A single cmd/go instance exclusively owns the in-memory filesystem and cache.
 // The js/wasm port does not implement file locks.
@@ -20,32 +16,106 @@ func lock(File, lockType) error { return nil }
 func unlock(File) error { return nil }
 `
 
+const cpus = 'runtime.GOMAXPROCS(0)'
+// Wasm always reports a single CPU, which cmd/go also uses to bound its module
+// requests. Those wait on the network, so let them overlap.
+const queue = `max(${cpus}, 16)`
+
+const patches: [name: string, from: string, to: string][] = [
+  ['cmd/go/internal/load/pkg.go', cpus, queue],
+  ['cmd/go/internal/modload/buildlist.go', cpus, queue],
+  ['cmd/go/internal/modload/load.go', cpus, queue],
+  // cmd/go asks the proxy for the commit time of one module after another.
+  // The build list already has canonical versions and the scan omits times.
+  [
+    'cmd/go/internal/modload/build.go',
+    'if q, err := Query(',
+    'if rs != nil {\n} else if q, err := Query(',
+  ],
+  // Large module ZIPs redirect to storage that browsers cannot read. Keep
+  // cmd/go's normal checksum checks and reconstruct only a ZIP lost to a
+  // transport error.
+  [
+    'cmd/go/internal/modfetch/proxy.go',
+    'path := "@v/" + encVer + ".zip"\n\tbody, redactedURL, err := p.getBody(ctx, path)\n\tif err != nil {',
+    `path := "@v/" + encVer + ".zip"
+  body, redactedURL, err := p.getBody(ctx, path)
+  if err != nil {
+    var transport *url.Error
+    if errors.As(err, &transport) {
+      return p.originZip(ctx, dst, version, err)
+    }`,
+  ],
+  [
+    'cmd/vendor/golang.org/x/mod/sumdb/dirhash/hash.go',
+    'func HashZip(zipfile string, hash Hash) (string, error) {',
+    `func HashZip(zipfile string, _ Hash) (string, error) { return hashNative(zipfile) }
+
+func hashZip(zipfile string, hash Hash) (string, error) {`,
+  ],
+  // The download path has already verified the full ZIP against go.sum.
+  // Keep Unzip's checks on paths, collisions and sizes, then register the
+  // compressed slices instead of copying every target's sources into RAM.
+  ['cmd/vendor/golang.org/x/mod/zip/zip.go', 'import (', 'import (\n"syscall/js"'],
+  [
+    'cmd/vendor/golang.org/x/mod/zip/zip.go',
+    'dst := filepath.Join(dir, name)',
+    `dst := filepath.Join(dir, name)
+    if zf.Method == zip.Deflate || zf.Method == zip.Store {
+      offset, err := zf.DataOffset()
+      if err != nil { return err }
+      mounted := js.Global().Get("fs").Call(
+        "mountZip", zipFile, dst, offset, zf.CompressedSize64, zf.UncompressedSize64, zf.Method == zip.Deflate,
+      )
+      if !mounted.Bool() {
+        return fmt.Errorf("cannot mount module file %s", name)
+      }
+      continue
+    }`,
+  ],
+]
+const additions = {
+  'cmd/go/internal/modfetch/bomscan_js.go': 'go-origin.go',
+  'cmd/vendor/golang.org/x/mod/sumdb/dirhash/bomscan_js.go': 'go-dirhash.go',
+}
+
+function sourceOverlay(temp: string, src: string): Record<string, string> {
+  // Let the browser supply User-Agent. Go 1.27 sets it explicitly, which
+  // makes WebKit preflight a header the Go module proxy does not allow.
+  const http = 'cmd/go/internal/web/http.go'
+  const web = readFileSync(join(src, http), 'utf8').replace(
+    'req.Header.Set("User-Agent", userAgent)',
+    '',
+  )
+  if (web.includes('"User-Agent"')) {
+    throw new Error('Unrecognized Go SDK User-Agent handling.')
+  }
+  const files = new Map([[http, web]])
+  for (const [name, from, to] of patches) {
+    const body = files.get(name) ?? readFileSync(join(src, name), 'utf8')
+    if (!body.includes(from)) {
+      throw new Error(`Unrecognized Go SDK source in ${name}.`)
+    }
+    files.set(name, body.replaceAll(from, to))
+  }
+  files.set('cmd/go/internal/lockedfile/internal/filelock/filelock_other.go', locks)
+  const overlay: Record<string, string> = {}
+  for (const [name, script] of Object.entries(additions)) {
+    overlay[join(src, name)] = fileURLToPath(new URL(script, import.meta.url))
+  }
+  for (const [name, body] of files) {
+    const patched = join(temp, name.replaceAll('/', '-'))
+    writeFileSync(patched, body)
+    overlay[join(src, name)] = patched
+  }
+  return overlay
+}
+
 function buildCommand(out: string, root: string) {
   const temp = mkdtempSync('/tmp/bomscan-go-driver.')
   try {
-    const base = join(root, 'src/cmd/go/internal')
-    // Let the browser supply User-Agent. Go 1.27 sets it explicitly, which
-    // makes WebKit preflight a header the Go module proxy does not allow.
-    const http = join(base, 'web/http.go')
-    const web = readFileSync(http, 'utf8').replace('req.Header.Set("User-Agent", userAgent)', '')
-    if (web.includes('"User-Agent"')) {
-      throw new Error('Unrecognized Go SDK User-Agent handling.')
-    }
-    const webFile = join(temp, 'http.go')
-    writeFileSync(webFile, web)
-    const lockFile = join(temp, 'filelock_other.go')
-    writeFileSync(lockFile, locks)
     const overlay = join(temp, 'overlay.json')
-    writeFileSync(
-      overlay,
-      JSON.stringify({
-        Replace: {
-          ...originOverlay(temp, base),
-          [http]: webFile,
-          [join(base, 'lockedfile/internal/filelock/filelock_other.go')]: lockFile,
-        },
-      }),
-    )
+    writeFileSync(overlay, JSON.stringify({ Replace: sourceOverlay(temp, join(root, 'src')) }))
     execFileSync(
       join(root, 'bin/go'),
       [
@@ -81,21 +151,11 @@ function buildCommand(out: string, root: string) {
 /** Package the SDK, independent of any repository a user will later choose. */
 export function prepareDriver(out: string, root: string): void {
   buildCommand(out, root)
-  const files: TarFileEntry[] = []
-  function collect(dir: string) {
-    for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
-      const path = join(dir, entry.name)
-      if (path === 'src/cmd' || entry.name === 'testdata' || entry.name.endsWith('_test.go')) {
-        continue
-      }
-      if (entry.isDirectory()) {
-        collect(path)
-      } else if (entry.isFile()) {
-        files.push({ path, bytes: readFileSync(join(root, path)) })
-      }
-    }
-  }
-  collect('src')
-  files.push({ path: 'go.env', bytes: readFileSync(join(root, 'go.env')) })
-  writeFileSync(join(out, 'std.tar.gz'), gzipSync(packTar(files)))
+  const script = fileURLToPath(new URL('go-std.go', import.meta.url))
+  const std = execFileSync(join(root, 'bin/go'), ['run', script, root], {
+    cwd: root,
+    env: { ...process.env, CGO_ENABLED: '0', GOTOOLCHAIN: 'local' },
+    maxBuffer: 16 * 1024 ** 2,
+  })
+  writeFileSync(join(out, 'std.tar.gz'), std)
 }

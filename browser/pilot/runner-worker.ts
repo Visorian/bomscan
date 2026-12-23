@@ -12,11 +12,11 @@ export interface InstallRequest {
   plan: RunnerPnpm
   workspace: string | undefined
   trace: ReadonlyMap<string, Uint8Array>
-  tool: Uint8Array
+  tool: Uint8Array<ArrayBuffer>
 }
 
 export type RunnerStep =
-  | { files: ReadonlyMap<string, Uint8Array>; tool: Uint8Array; timeout: number }
+  | { files: ReadonlyMap<string, Uint8Array>; tool: Uint8Array<ArrayBuffer>; timeout: number }
   | InstallRequest
 
 export type RunnerMessage =

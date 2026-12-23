@@ -134,6 +134,9 @@ func execGoShim(args []string) error {
 		return unix.Exec(realGo, []string{realGo}, os.Environ())
 	}
 	sub := args[0]
+	if sub == "mod" {
+		return unix.Exec(realGo, append([]string{realGo}, args...), moduleEnv())
+	}
 	if sub != "build" && sub != "install" {
 		return unix.Exec(realGo, append([]string{realGo}, args...), os.Environ())
 	}
@@ -161,6 +164,16 @@ func execGoShim(args []string) error {
 		finalArgs = append(finalArgs, args[1:]...)
 	}
 	return unix.Exec(realGo, append([]string{realGo}, finalArgs...), os.Environ())
+}
+
+// moduleEnv lets cmd/go overlap more module requests than a small machine has
+// CPUs. It uses GOMAXPROCS as the limit, but these requests wait on the network.
+func moduleEnv() []string {
+	env := os.Environ()
+	if _, set := os.LookupEnv("GOMAXPROCS"); !set && runtime.GOMAXPROCS(0) < 16 {
+		env = append(env, "GOMAXPROCS=16")
+	}
+	return env
 }
 
 func tryGoBuildStub(realGo string, args []string) (bool, error) {
@@ -219,6 +232,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 
 	listCmd := exec.Command(realGo, parsed.listArgs(true)...)
 	listCmd.Stderr = os.Stderr
+	listCmd.Env = moduleEnv()
 	listOut, err := listCmd.Output()
 	if err != nil {
 		return false, nil

@@ -49,6 +49,15 @@ func archive(t *testing.T, entries ...tarEntry) func() (io.ReadCloser, error) {
 	return func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(data)), nil }
 }
 
+func applyLayer(ctx context.Context, f *FS, open func() (io.ReadCloser, error)) error {
+	layer, err := stageLayer(ctx, f, open, nil)
+	if err != nil {
+		return err
+	}
+	defer layer.close()
+	return layer.merge(ctx, f, nil)
+}
+
 func TestLayersRetainOnlySurvivingFiles(t *testing.T) {
 	directory := t.TempDir()
 	f, err := Open(directory)
@@ -61,7 +70,7 @@ func TestLayersRetainOnlySurvivingFiles(t *testing.T) {
 		tarEntry{name: "dir/old", data: "builder-only"},
 		tarEntry{name: "deleted", data: "old"},
 	)
-	if err := applyLayer(ctx, f, base, false, nil); err != nil {
+	if err := applyLayer(ctx, f, base); err != nil {
 		t.Fatal(err)
 	}
 	upper := archive(t,
@@ -73,7 +82,7 @@ func TestLayersRetainOnlySurvivingFiles(t *testing.T) {
 		tarEntry{name: "alias/through", data: "confined"},
 		tarEntry{name: "hardlink", kind: tar.TypeLink, link: "dir/new"},
 	)
-	if err := applyLayer(ctx, f, upper, false, nil); err != nil {
+	if err := applyLayer(ctx, f, upper); err != nil {
 		t.Fatal(err)
 	}
 	for name, want := range map[string]string{
@@ -122,7 +131,7 @@ func TestArchivesCannotWriteOutsideImageRoot(t *testing.T) {
 		tarEntry{name: "escape", data: "replaces link"},
 		tarEntry{name: "absolute", kind: tar.TypeSymlink, link: "/confined"},
 		tarEntry{name: "absolute/file", data: "inside image"},
-	), false, nil); err != nil {
+	)); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(outside)
@@ -134,7 +143,7 @@ func TestArchivesCannotWriteOutsideImageRoot(t *testing.T) {
 		t.Fatalf("absolute image symlink was not rooted: %q, %v", got, err)
 	}
 	for _, name := range []string{"../outside", ".wh..."} {
-		err := applyLayer(context.Background(), f, archive(t, tarEntry{name: name, data: "bad"}), false, nil)
+		err := applyLayer(context.Background(), f, archive(t, tarEntry{name: name, data: "bad"}))
 		if err == nil {
 			t.Fatalf("accepted unsafe archive path %q", name)
 		}

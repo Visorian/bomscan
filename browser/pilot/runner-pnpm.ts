@@ -4,6 +4,7 @@ import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin, resolvePackage } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
+import { unpackPackage } from './npm-archive.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
 import type { RunnerMessage, RunnerStep, InstallRequest, Installed } from './runner-worker.ts'
@@ -89,8 +90,7 @@ async function globalPnpm(inputs: MemoryFs, version: string) {
 
 const setup = `
 tar -xzf /archives/libs -C /
-tar -xzf /archives/pnpm -C /tmp package/pnpm
-ln -s /tmp/package/pnpm /bin/pnpm
+ln -s /archives/pnpm/pnpm /bin/pnpm
 mkdir -p "$1"
 echo '{}' > "$1/package.json"
 if [ -f /archives/overrides ]; then cp /archives/overrides "$1/pnpm-workspace.yaml"; fi
@@ -228,7 +228,7 @@ export async function installRunner(
       throw new Error('Could not load the guest runtime libraries.')
     }
     inputs.writeFile('libs', new Uint8Array(await libraries.arrayBuffer()))
-    inputs.writeFile('pnpm', tool)
+    await unpackPackage(tool, ['pnpm'], inputs)
   }
   const vm = await createKernel({
     kernel: new URL('../unkernel.wasm', location.href).href,
@@ -244,7 +244,7 @@ export async function installRunner(
       if (prepared.exitCode !== 0) {
         throw new Error(prepared.stderr || 'Could not prepare pnpm runner.')
       }
-      for (const file of ['libs', 'pnpm', 'global', 'optional']) {
+      for (const file of ['libs', 'global', 'optional']) {
         inputs.rm(file, { force: true })
       }
       log(`Resolving ${String(plan.packages.length)} runner dependencies in the isolated guest`, 62)

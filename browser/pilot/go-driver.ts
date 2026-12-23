@@ -11,33 +11,44 @@ declare const fs: unknown
 declare const path: unknown
 declare const process: { cwd: () => string }
 
-async function sdk(files: Map<string, Uint8Array>, directory: string) {
+export interface GoDriver {
+  directory: string
+  module: Promise<WebAssembly.Module>
+  library: Promise<Map<string, Uint8Array>>
+}
+
+async function standardLibrary(directory: string) {
   const response = await fetch(`${directory}std.tar.gz`)
   if (!response.ok || !response.body) {
     throw new Error('Cannot read the Go standard library.')
   }
   // Stream regular files into the SDK without materializing a base64
   // encoding, a JSON string and a second copy of every source file.
-  const entries = await extractGzipTar(response.body, { filter: () => true })
-  for (const [name, data] of entries) {
-    files.set(`/g/${name}`, data)
-  }
+  return await extractGzipTar(response.body, { filter: () => true })
+}
+
+export function loadDriver(directory: string): GoDriver {
+  const module = WebAssembly.compileStreaming(fetch(`${directory}go.wasm`))
+  const library = standardLibrary(directory)
+  // A build that needs another driver or none never awaits these.
+  void Promise.allSettled([module, library])
+  return { directory, module, library }
 }
 
 // A Dockerfile supplies the exact query. For a missing prebuilt command or
 // a standalone module, let this same SDK discover the Linux main package.
 export async function goList(
-  files: Map<string, Uint8Array>,
-  directory: string,
+  files: ReadonlyMap<string, Uint8Array>,
+  driver: GoDriver,
   log: BuildLog,
   selection: string[] | { requireSingle: boolean; select: (entry: string) => Promise<string[]> },
 ): Promise<{ output: string; downloaded: boolean }> {
   log('Loading Go and the standard library', 35)
-  const [module] = await Promise.all([
-    WebAssembly.compileStreaming(fetch(`${directory}go.wasm`)),
-    sdk(files, directory),
-  ])
+  const [module, library] = await Promise.all([driver.module, driver.library])
   const disk = new Map<string, FileData>()
+  for (const [name, data] of library) {
+    disk.set(`/g/${name}`, file(data))
+  }
   for (const [name, data] of files) {
     disk.set(name, file(data))
   }
@@ -61,7 +72,13 @@ export async function goList(
     async bomscanReadOrigin(url: string, hash: string, subdir: string) {
       const source = subdir ? `${url}/${subdir}` : url
       log(`Fetching module source from ${source} at ${hash.slice(0, 12)}`)
-      return await readOrigin(url, hash, subdir, log)
+      try {
+        const archive = `/tmp/${hash}-${encodeURIComponent(subdir)}.zip`
+        disk.set(archive, file(await readOrigin(url, hash, subdir, log)))
+        return archive
+      } catch (error) {
+        return error
+      }
     },
     process: { ...process, cwd: () => '/s' },
   })
@@ -70,6 +87,8 @@ export async function goList(
     !(Array.isArray(selection) && selection.includes('-mod=readonly'))
   const env = {
     GOMEMLIMIT: '128MiB',
+    // An index of every file in each module only pays off on later runs.
+    GODEBUG: 'goindex=0',
     HOME: '/home',
     GOMODCACHE: '/modules',
     GOCACHE: '/cache',

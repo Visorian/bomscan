@@ -1,15 +1,25 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { crc32, inflateRawSync } from 'node:zlib'
 
 import { fields, parse, string } from '../../shared/json.ts'
 import { readOrigin } from '../pilot/go-origin.ts'
 
-async function contents(files: Awaited<ReturnType<typeof readOrigin>>) {
+/** Reads the local entries of an archive and checks their CRC-32. */
+function contents(zip: Uint8Array<ArrayBuffer>) {
+  const view = new DataView(zip.buffer)
   const result: [string, Uint8Array][] = []
-  for (const file of files) {
-    // oxlint-disable-next-line no-await-in-loop -- the module archive reads files in order.
-    result.push([file.path, await file.open()])
+  let at = 0
+  while (view.getUint32(at, true) === 0x04_03_4b_50) {
+    const name = at + 30
+    const body = name + view.getUint16(at + 26, true)
+    const end = body + view.getUint32(at + 18, true)
+    const bytes = new Uint8Array(inflateRawSync(zip.subarray(body, end)))
+    assert.equal(crc32(bytes), view.getUint32(at + 14, true))
+    assert.equal(bytes.length, view.getUint32(at + 22, true))
+    result.push([new TextDecoder().decode(zip.subarray(name, body)), bytes])
+    at = end
   }
   return result
 }
@@ -71,9 +81,9 @@ test('reads each GitHub blob once and keeps every module path and inherited lice
     return new Response(url.endsWith('/LICENSE') ? '' : content)
   }
   try {
-    const entries = await readOrigin('https://github.com/example/lib.git', commit, 'demo', () => {})
-    assert.equal(files.length, 0, 'enumerating the tree should not load every blob')
-    const result = await contents(entries)
+    const result = contents(
+      await readOrigin('https://github.com/example/lib.git', commit, 'demo', () => {}),
+    )
     assert.deepEqual(result.map(([name]) => name).toSorted(), ['LICENSE', 'copy.go', 'foo bar.go'])
     assert.equal(new TextDecoder().decode(new Map(result).get('copy.go')), content)
     const base = `https://raw.githubusercontent.com/example/lib/${commit}`
@@ -87,7 +97,7 @@ const gitlabURL = 'https://gitlab.com/example/module'
 const repository = 'https://gitlab.com/api/v4/projects/example%2Fmodule/repository'
 const graphURL = 'https://gitlab.com/api/graphql'
 const read = async (revision = commit) =>
-  await contents(await readOrigin(gitlabURL, revision, '', () => {}))
+  contents(await readOrigin(gitlabURL, revision, '', () => {}))
 const pathsPattern = /"(\d+\.go)"/gu
 
 function treePage(nodes: unknown[], endCursor: string | null = null) {
@@ -134,7 +144,7 @@ test('reads the tree with GraphQL and batches unique Git objects across pages', 
     const result = await read()
     assert.equal(result.length, 101)
     assert.equal(queries, 4)
-    assert.equal(new Map(result).get('0.go'), new Map(result).get('100.go'))
+    assert.deepEqual(new Map(result).get('0.go'), new Map(result).get('100.go'))
   } finally {
     globalThis.fetch = original
   }
