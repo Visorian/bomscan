@@ -108,36 +108,19 @@ interface ActionHarness {
   }>
 }
 
-/**
- * Engines up to v0.8.0 only print text. Later ones write each failure as a JSON object, and this
- * one words its messages differently, so the action cannot depend on them.
- */
-type EngineKind = 'text' | 'codes'
-
-/** Bash that defines `refuse <code> <old message> <message> <details>`. */
-function refusal(kind: EngineKind): string[] {
-  return kind === 'text'
-    ? [
-        'if [[ "$1" == --* ]]; then echo "unknown command $1" >&2; exit 2; fi',
-        'refuse() { echo "$2" >&2; exit 1; }',
-      ]
-    : [
-        'json=false',
-        'if [[ "$1" == --json-errors ]]; then json=true; shift; fi',
-        'refuse() {',
-        '  [[ "$json" == true ]] || { echo "called without --json-errors" >&2; exit 97; }',
-        '  echo "progress on stderr" >&2',
-        String.raw`  printf '{"code":"%s","message":"%s","details":%s}\n' "$1" "$3" "$4" >&2`,
-        '  exit 1',
-        '}',
-      ]
-}
-
-function buildFakeEngineScript(argsLog: string, kind: EngineKind): string {
+function buildFakeEngineScript(argsLog: string): string {
   return [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    ...refusal(kind),
+    'json=false',
+    'if [[ "$1" == --json-errors ]]; then json=true; shift; fi',
+    // The messages differ from the engine's, so the action cannot depend on them.
+    'refuse() {',
+    '  [[ "$json" == true ]] || { echo "called without --json-errors" >&2; exit 97; }',
+    '  echo "progress on stderr" >&2',
+    String.raw`  printf '{"code":"%s","message":"%s","details":%s}\n' "$1" "$2" "$3" >&2`,
+    '  exit 1',
+    '}',
     `if [[ "${sh('1:-')}" == "version" ]]; then`,
     '  echo "99.0.0"',
     '  exit 0',
@@ -166,10 +149,13 @@ function buildFakeEngineScript(argsLog: string, kind: EngineKind): string {
     '  esac',
     'done',
     'if [[ "$ref" == *"arm64-only"* && "$platform" != "linux/arm64" ]]; then',
-    `  refuse platform-mismatch "image platform linux/arm64/ does not match $platform" "other machine" '{"platform":{"os":"linux","architecture":"arm64"}}'`,
+    `  refuse platform-mismatch "other machine" '{"platform":{"os":"linux","architecture":"arm64"}}'`,
+    'fi',
+    'if [[ "$ref" == *"armv7-only"* && "$platform" != "linux/arm/v7" ]]; then',
+    `  refuse platform-mismatch "other machine" '{"platform":{"os":"linux","architecture":"arm","variant":"v7"}}'`,
     'fi',
     'if [[ "$ref" == *"windows"* ]]; then',
-    `  refuse platform-mismatch "image platform windows/amd64/ does not match $platform" "other system" '{"platform":{"os":"windows","architecture":"amd64"}}'`,
+    `  refuse platform-mismatch "other system" '{"platform":{"os":"windows","architecture":"amd64"}}'`,
     'fi',
     'if [[ "$ref" == *"fail-image"* ]]; then',
     '  if [[ "$ref" == *"fail-image-1"* ]]; then sleep 0.15; fi',
@@ -181,14 +167,14 @@ function buildFakeEngineScript(argsLog: string, kind: EngineKind): string {
     '  if [[ -n "$syft_bin" && -x "$syft_bin" ]]; then',
     '    cataloger="syft"',
     '  else',
-    `    refuse unsupported-ecosystem "image contains ecosystems unsupported by native cataloger (java-archive); pass --syft or install syft" "no support for java-archive" '{"gaps":[{"code":"unsupported-ecosystem","ecosystem":"java-archive"}]}'`,
+    `    refuse unsupported-ecosystem "no support for java-archive" '{"gaps":[{"code":"unsupported-ecosystem","ecosystem":"java-archive"}]}'`,
     '  fi',
     'fi',
     'if [[ "$ref" == *"slow-gen"* ]]; then',
     '  sleep 0.3',
     'fi',
     'mkdir -p "$out_dir"',
-    String.raw`printf '{"schemaVersion":"bomscan.receipt/v1","platform":{"architecture":"%s","os":"linux"}${kind === 'codes' ? ',"coverage":{"complete":true}' : ''}}\n' "${sh('platform#linux/')}" > "$out_dir/receipt.json"`,
+    String.raw`printf '{"schemaVersion":"bomscan.receipt/v1","platform":{"architecture":"%s","os":"linux"},"coverage":{"complete":true}}\n' "${sh('platform#linux/')}" > "$out_dir/receipt.json"`,
     `out="${sh('out_dir')}/sbom.cdx.json"`,
     `pkg_name="${sh('ref%%@*')}"`,
     `pkg_name="${sh('pkg_name##*/')}"`,
@@ -278,7 +264,7 @@ function buildFakeCosignScript(): string {
   ].join('\n')
 }
 
-async function createActionHarness(kind: EngineKind = 'codes'): Promise<ActionHarness> {
+async function createActionHarness(): Promise<ActionHarness> {
   const dir = await makeTempDir()
   const toolSrc = join(dir, 'tool-src')
   const toolCache = join(dir, 'tool-cache')
@@ -287,7 +273,7 @@ async function createActionHarness(kind: EngineKind = 'codes'): Promise<ActionHa
   await mkdir(toolCache)
 
   const engineBin = join(toolSrc, 'bomscan-engine')
-  await writeFile(engineBin, buildFakeEngineScript(engineArgsLog, kind), 'utf8')
+  await writeFile(engineBin, buildFakeEngineScript(engineArgsLog), 'utf8')
   await chmod(engineBin, 0o755)
   const engineArchivePath = join(dir, 'bomscan-engine.tar.gz')
   const engineTar = await runCmd('tar', [
@@ -482,10 +468,6 @@ function metadata(manifest: unknown): unknown[] {
 
 const generator = { name: 'bomscan-image-sbom', version: '1.2.3' }
 const unchecked = { signature: 'not-checked', transparencyLog: 'not-checked' }
-const kinds = [
-  ['text', undefined],
-  ['codes', { complete: true }],
-] as const
 
 describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
   it('uses bomscan-engine natively without downloading syft, preserves order, isolates attestations, and repairs verified tool cache', async () => {
@@ -613,149 +595,140 @@ describe('image-sbom action script', { timeout: TEST_TIMEOUT }, () => {
     ])
   })
 
-  it.each(kinds)(
-    'rejects unsupported images without downloading Syft or publishing a partial bundle when fallback is off, with a %s engine',
-    async (kind) => {
-      const harness = await createActionHarness(kind)
-      const result = await harness.runAction(
-        [
-          { reference: `registry.example/native@${DIGEST_A}`, service: 'native' },
-          { reference: `registry.example/unsupported@${DIGEST_B}`, service: 'java' },
-        ],
-        { publicKeys: '', syftFallback: 'false' },
-      )
-      expect(harness.syftDownloads()).toBe(0)
-      expect(result.code).not.toBe(0)
-      expect(result.stderr).toContain('java-archive')
-      expect(result.stderr).toContain('syft-fallback')
-      expect(result.githubOutput).toBe('')
-      await expect(readFile(result.outputPath)).rejects.toThrow('ENOENT')
-    },
-  )
+  it('rejects unsupported images without downloading Syft or publishing a partial bundle when fallback is off', async () => {
+    const harness = await createActionHarness()
+    const result = await harness.runAction(
+      [
+        { reference: `registry.example/native@${DIGEST_A}`, service: 'native' },
+        { reference: `registry.example/unsupported@${DIGEST_B}`, service: 'java' },
+      ],
+      { publicKeys: '', syftFallback: 'false' },
+    )
+    expect(harness.syftDownloads()).toBe(0)
+    expect(result.code).not.toBe(0)
+    expect(result.stderr).toContain('java-archive')
+    expect(result.stderr).toContain('syft-fallback')
+    expect(result.githubOutput).toBe('')
+    await expect(readFile(result.outputPath)).rejects.toThrow('ENOENT')
+  })
 
-  it.each(kinds)(
-    'lazily installs syft once under concurrent fallback for images unsupported by the native cataloger, with a %s engine',
-    async (kind, coverage) => {
-      const harness = await createActionHarness(kind)
-      const images = [
+  it('lazily installs syft once under concurrent fallback for images unsupported by the native cataloger', async () => {
+    const harness = await createActionHarness()
+    const images = [
+      {
+        reference: `registry.example/unsupported-a@${DIGEST_A}`,
+        sbom: 'generated',
+        service: 'svc-java-a',
+      },
+      {
+        reference: `registry.example/slow-gen@${DIGEST_B}`,
+        sbom: 'generated',
+        service: 'svc-native',
+      },
+      {
+        reference: `registry.example/unsupported-b@${DIGEST_C}`,
+        sbom: 'generated',
+        service: 'svc-java-b',
+      },
+    ]
+
+    const first = await harness.runAction(images, {
+      concurrency: 3,
+      engineToken: 'test-release-token',
+      publicKeys: '',
+    })
+    expect(first.code).toBe(0)
+    expect(harness.engineDownloads()).toBe(1)
+    expect(harness.engineApiDownloads()).toBe(1)
+    expect(harness.syftDownloads()).toBe(1)
+    expect(harness.cosignDownloads()).toBe(0)
+    expect(harness.thirdPartyAuthHeaders()).toStrictEqual([])
+
+    const manifest = fields(parse(await readFile(first.outputPath, 'utf8')))
+    const entries = array(manifest.get('images')).map((entry) => fields(entry))
+    expect(entries.map((entry) => string(entry.get('service')))).toStrictEqual([
+      'svc-java-a',
+      'svc-native',
+      'svc-java-b',
+    ])
+    expect(entries.map((entry) => string(entry.get('source')))).toStrictEqual([
+      'syft',
+      'engine',
+      'syft',
+    ])
+    const compNames = entries.map((entry) => {
+      const sbom = fields(entry.get('sbom'))
+      const firstComp = fields(array(sbom.get('components'))[0])
+      return string(firstComp.get('name'))
+    })
+    expect(compNames).toStrictEqual(['syft-unsupported-a', 'slow-gen', 'syft-unsupported-b'])
+    const scanned = {
+      coverage: { complete: true },
+      generator,
+      platform: { architecture: 'amd64', os: 'linux' },
+      verification: unchecked,
+    }
+    expect(metadata(Object.fromEntries(manifest))).toStrictEqual([scanned, scanned, scanned])
+    expect(first.stdout).toContain('no support for java-archive')
+
+    // Subsequent fallback run reuses cached syft without another download.
+    const second = await harness.runAction(images, { concurrency: 3, publicKeys: '' })
+    expect(second.code).toBe(0)
+    expect(harness.engineDownloads()).toBe(1)
+    expect(harness.syftDownloads()).toBe(1)
+  })
+
+  it('retries single-manifest images of another Linux architecture and reports actionable token errors on API 401', async () => {
+    const harness = await createActionHarness()
+    const authFail = await harness.runAction(
+      [
         {
-          reference: `registry.example/unsupported-a@${DIGEST_A}`,
+          reference: `registry.example/arm64-only@${DIGEST_A}`,
           sbom: 'generated',
-          service: 'svc-java-a',
+          service: 'arm',
+        },
+      ],
+      { engineToken: 'wrong-token', publicKeys: '' },
+    )
+    expect(authFail.code).not.toBe(0)
+    expect(authFail.stderr).toContain("pass a 'token' input with contents:read on Visorian/bomscan")
+
+    const ok = await harness.runAction(
+      [
+        {
+          reference: `registry.example/arm64-only@${DIGEST_A}`,
+          sbom: 'generated',
+          service: 'arm',
         },
         {
-          reference: `registry.example/slow-gen@${DIGEST_B}`,
+          reference: `registry.example/armv7-only@${DIGEST_B}`,
           sbom: 'generated',
-          service: 'svc-native',
+          service: 'armv7',
         },
-        {
-          reference: `registry.example/unsupported-b@${DIGEST_C}`,
-          sbom: 'generated',
-          service: 'svc-java-b',
-        },
-      ]
+      ],
+      { engineToken: 'test-release-token', publicKeys: '', syftFallback: 'false' },
+    )
+    expect(ok.code).toBe(0)
+    const engineArgs = await readFile(harness.engineArgsLog, 'utf8')
+    expect(engineArgs).toContain('--platform linux/amd64')
+    expect(engineArgs).toContain('--platform linux/arm64')
+    expect(engineArgs).toContain('--platform linux/arm/v7')
+    const manifest = fields(parse(await readFile(ok.outputPath, 'utf8')))
+    const [entry] = array(manifest.get('images')).map((item) => fields(item))
+    expect(string(entry?.get('source'))).toBe('engine')
+    expect(entry?.get('platform')).toStrictEqual({ architecture: 'arm64', os: 'linux' })
 
-      const first = await harness.runAction(images, {
-        concurrency: 3,
-        engineToken: 'test-release-token',
-        publicKeys: '',
-      })
-      expect(first.code).toBe(0)
-      expect(harness.engineDownloads()).toBe(1)
-      expect(harness.engineApiDownloads()).toBe(1)
-      expect(harness.syftDownloads()).toBe(1)
-      expect(harness.cosignDownloads()).toBe(0)
-      expect(harness.thirdPartyAuthHeaders()).toStrictEqual([])
-
-      const manifest = fields(parse(await readFile(first.outputPath, 'utf8')))
-      const entries = array(manifest.get('images')).map((entry) => fields(entry))
-      expect(entries.map((entry) => string(entry.get('service')))).toStrictEqual([
-        'svc-java-a',
-        'svc-native',
-        'svc-java-b',
-      ])
-      expect(entries.map((entry) => string(entry.get('source')))).toStrictEqual([
-        'syft',
-        'engine',
-        'syft',
-      ])
-      const compNames = entries.map((entry) => {
-        const sbom = fields(entry.get('sbom'))
-        const firstComp = fields(array(sbom.get('components'))[0])
-        return string(firstComp.get('name'))
-      })
-      expect(compNames).toStrictEqual(['syft-unsupported-a', 'slow-gen', 'syft-unsupported-b'])
-      const scanned = {
-        coverage,
-        generator,
-        platform: { architecture: 'amd64', os: 'linux' },
-        verification: unchecked,
-      }
-      expect(metadata(Object.fromEntries(manifest))).toStrictEqual([scanned, scanned, scanned])
-      expect(first.stdout).toContain(
-        kind === 'text'
-          ? 'image contains ecosystems unsupported by native cataloger'
-          : 'no support for java-archive',
-      )
-
-      // Subsequent fallback run reuses cached syft without another download.
-      const second = await harness.runAction(images, { concurrency: 3, publicKeys: '' })
-      expect(second.code).toBe(0)
-      expect(harness.engineDownloads()).toBe(1)
-      expect(harness.syftDownloads()).toBe(1)
-    },
-  )
-
-  it.each(kinds)(
-    'retries single-manifest images of another Linux architecture and reports actionable token errors on API 401, with a %s engine',
-    async (kind) => {
-      const harness = await createActionHarness(kind)
-      const authFail = await harness.runAction(
-        [
-          {
-            reference: `registry.example/arm64-only@${DIGEST_A}`,
-            sbom: 'generated',
-            service: 'arm',
-          },
-        ],
-        { engineToken: 'wrong-token', publicKeys: '' },
-      )
-      expect(authFail.code).not.toBe(0)
-      expect(authFail.stderr).toContain(
-        "pass a 'token' input with contents:read on Visorian/bomscan",
-      )
-
-      const ok = await harness.runAction(
-        [
-          {
-            reference: `registry.example/arm64-only@${DIGEST_A}`,
-            sbom: 'generated',
-            service: 'arm',
-          },
-        ],
-        { engineToken: 'test-release-token', publicKeys: '', syftFallback: 'false' },
-      )
-      expect(ok.code).toBe(0)
-      const engineArgs = await readFile(harness.engineArgsLog, 'utf8')
-      expect(engineArgs).toContain('--platform linux/amd64')
-      expect(engineArgs).toContain('--platform linux/arm64')
-      const manifest = fields(parse(await readFile(ok.outputPath, 'utf8')))
-      const [entry] = array(manifest.get('images')).map((item) => fields(item))
-      expect(string(entry?.get('source'))).toBe('engine')
-      expect(entry?.get('platform')).toStrictEqual({ architecture: 'arm64', os: 'linux' })
-
-      const windows = await harness.runAction(
-        [{ reference: `registry.example/windows@${DIGEST_B}`, sbom: 'generated', service: 'win' }],
-        { publicKeys: '' },
-      )
-      expect(windows.code).not.toBe(0)
-      expect(windows.stderr).toContain(kind === 'text' ? 'windows/amd64' : 'other system')
-      expect(windows.stderr).not.toContain('"code"')
-      await expect(readFile(harness.engineArgsLog, 'utf8')).resolves.not.toContain(
-        '--platform windows',
-      )
-    },
-  )
+    const windows = await harness.runAction(
+      [{ reference: `registry.example/windows@${DIGEST_B}`, sbom: 'generated', service: 'win' }],
+      { publicKeys: '' },
+    )
+    expect(windows.code).not.toBe(0)
+    expect(windows.stderr).toContain('other system')
+    expect(windows.stderr).not.toContain('"code"')
+    await expect(readFile(harness.engineArgsLog, 'utf8')).resolves.not.toContain(
+      '--platform windows',
+    )
+  })
 
   it('fails without publishing a partial manifest and isolates concurrent stderr logs when parallel images fail', async () => {
     const harness = await createActionHarness()

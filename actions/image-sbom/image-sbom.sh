@@ -235,10 +235,6 @@ if (( tool_failed != 0 )); then
   fail "failed to install required verification or cataloging tools"
 fi
 unset ENGINE_TOKEN
-json_errors=()
-if [[ -x "${work}/bin/bomscan-engine" ]] && bomscan-engine --json-errors version >/dev/null 2>&1; then
-  json_errors=(--json-errors)
-fi
 
 # Writes the CycloneDX SBOM a given key verifies for an image.
 # Arguments: <reference> <output> <attestations-file> <verify-log>
@@ -267,7 +263,7 @@ attested_sbom() {
 engine_fetch() {
   local ref="$1" cataloger="$2" syft="$3" platform="$4" out_dir="$5" engine_err="$6" failure
   engine_code="" engine_platform=""
-  if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine "${json_errors[@]}" fetch \
+  if SYFT_CHECK_FOR_APP_UPDATE=false bomscan-engine --json-errors fetch \
     --no-export-image \
     --cataloger "${cataloger}" \
     --syft "${syft}" \
@@ -277,22 +273,13 @@ engine_fetch() {
     --image "${ref}" >/dev/null 2>"${engine_err}"; then
     return 0
   fi
-  if (( ${#json_errors[@]} > 0 )); then
-    failure="$(tail -n 1 "${engine_err}")"
-    if engine_code="$(jq -er .code <<<"${failure}" 2>/dev/null)"; then
-      engine_platform="$(jq -r '.details.platform // empty | [.os, .architecture, .variant // empty] | join("/")' \
-        <<<"${failure}")"
-      # Logs show the message rather than the object.
-      sed -i '$d' "${engine_err}"
-      jq -r '"bomscan-engine: \(.message)"' <<<"${failure}" >>"${engine_err}"
-    fi
-  # An engine without error codes. Remove this once every pinned engine has them.
-  elif grep -qE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?/? does not match' "${engine_err}"; then
-    engine_code="platform-mismatch"
-    engine_platform="$(grep -oE 'image platform linux/[a-z0-9]+(/[a-z0-9]+)?' "${engine_err}" | head -n 1)"
-    engine_platform="${engine_platform#image platform }"
-  elif grep -q "image contains ecosystems unsupported by native cataloger" "${engine_err}"; then
-    engine_code="unsupported-ecosystem"
+  failure="$(tail -n 1 "${engine_err}")"
+  if engine_code="$(jq -er .code <<<"${failure}" 2>/dev/null)"; then
+    engine_platform="$(jq -r '.details.platform // empty | [.os, .architecture, .variant // empty] | join("/")' \
+      <<<"${failure}")"
+    # Logs show the message rather than the object.
+    sed -i '$d' "${engine_err}"
+    jq -r '"bomscan-engine: \(.message)"' <<<"${failure}" >>"${engine_err}"
   fi
   return 1
 }

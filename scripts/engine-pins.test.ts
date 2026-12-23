@@ -160,7 +160,6 @@ cat > "$2" <<END
 #!/usr/bin/env bash
 # $GOOS $GOARCH $GOTOOLCHAIN
 if [[ "\\$1" == version ]]; then echo \${BASH_REMATCH[1]}; exit; fi
-if [[ "\\$1" != fetch ]]; then exit 2; fi
 while [[ "\\$1" != --output ]]; do shift; done
 mkdir -p "\\$2"
 echo '{"bomFormat":"CycloneDX","components":[{"type":"library","name":"$source"}]}' > "\\$2/sbom.cdx.json"
