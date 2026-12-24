@@ -429,7 +429,6 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Renameat2 refuses an existing destination, even if another invocation won the race.
 	if err := publish(staging, output); err != nil {
 		return err
 	}

@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 			main()
 		case "__restrict":
 			err = restrict(os.Args[2], os.Args[3:])
+		case "__publish":
+			err = publish(os.Args[2], os.Args[3])
 		case "__remove":
 			err = os.RemoveAll(os.Args[2])
 		default:
@@ -96,6 +98,12 @@ func restrict(limits string, command []string) error {
 			filter = []unix.SockFilter{
 				load(0), unless(unix.SYS_KILL, 5), load(16), unless(1, 3), load(24), unless(uint32(unix.SIGKILL), 1),
 				verdict(unix.SECCOMP_RET_KILL_PROCESS), verdict(allow),
+			}
+		case "rename":
+			// The fifth argument of renameat2(2) holds its flags.
+			filter = []unix.SockFilter{
+				load(0), unless(unix.SYS_RENAMEAT2, 3), load(48), unless(unix.RENAME_NOREPLACE, 1),
+				verdict(unix.SECCOMP_RET_ERRNO | uint32(unix.EINVAL)), verdict(allow),
 			}
 		case "devpts":
 			// The fourth argument of mount(2) holds flags only devpts is mounted with.
@@ -299,7 +307,7 @@ func TestLayersWithoutTheMountAPI(t *testing.T) {
 
 func TestRestrictedExample(t *testing.T) {
 	w := newRestrictedWorkers(t)
-	worker := limited(w.restricted, "mount-api,init-kill")
+	worker := limited(w.restricted, "mount-api,init-kill,rename")
 	build := func(layers string) (string, string, error) {
 		args := []string{"build", "--syft=", "--cache", w.cache, "--output", filepath.Join(w.workspace, layers),
 			"--id-map", "single", "--run-network", "none", "--layers", layers}

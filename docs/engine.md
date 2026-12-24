@@ -214,6 +214,13 @@ The log contains `restricted example: RUN finished`, and `/scratch/out/sbom.cdx.
 share a cache. The engine itself needs access to the registry of the base image. Set
 `--build-arg BASE=` to use a mirror.
 
+The output directory must not exist, on any filesystem. By default, gVisor volumes cannot
+rename without replacing (`RENAME_NOREPLACE`). There the engine creates the output directory,
+which fails if anything has that name, and renames the finished output onto it. The rename
+fails if the directory has content by then. The directory is therefore empty for a moment and
+stays empty if the engine is killed in between, so read it only after the engine exits with 0.
+`merge` writes a single file and fails on such a volume.
+
 The gVisor sandbox must allow user namespaces, and its seccomp filter, if it applies the
 container's, must allow the calls above. `copy` follows the calls that gVisor 20260406.0
 implements. The engine's tests block the missing ones on Linux but do not run gVisor.
