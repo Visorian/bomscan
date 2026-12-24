@@ -77,8 +77,13 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
           throw new Error(`Invalid pnpm dependency: ${name}.`)
         }
         const ref = string(local ? fields(value).get('version') : value)
-        if (local && ref.startsWith('link:')) {
-          links.push({ directory, name, target: workspaceLink(owner, ref, importers) })
+        if (ref.startsWith('link:')) {
+          // Overrides can link a directory outside the workspace. Links from
+          // registry packages are relative to the lockfile.
+          const target = workspaceLink(local ? owner : '.', ref, (path) =>
+            source.exists(path === '.' ? 'package.json' : `${path}/package.json`),
+          )
+          links.push({ directory, name, target })
           continue
         }
         const key = snapshots.has(`${name}@${ref}`) ? `${name}@${ref}` : ref

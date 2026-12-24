@@ -234,8 +234,8 @@ function selfImports(files: Files, root: Manifest) {
   return aliases
 }
 
-function nestedModules(path: string, entry: string) {
-  return entry.trim() !== '' && path.includes('/node_modules/')
+function committedModules(path: string) {
+  return path.split('/').includes('node_modules')
 }
 
 interface Plan {
@@ -252,7 +252,7 @@ export function javascriptPlan(files: Files, entry: string, log?: (message: stri
   const manifests = new Map([['', root]])
   const workspaces = new Map<string, string>()
   for (const path of files.keys()) {
-    if (nestedModules(path, entry)) {
+    if (committedModules(path)) {
       continue
     }
     if (!relative(path)) {
@@ -487,7 +487,7 @@ export async function buildJS(
   const src = new MemoryFs()
   for (const [path, data] of files) {
     // Committed fixture installs must never shadow the verified package store.
-    if (!nestedModules(path, entry)) {
+    if (!committedModules(path)) {
       src.writeFile(path, sourceBytes(data, browser.get(path)))
     }
   }

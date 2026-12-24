@@ -105,6 +105,23 @@ test('applies local Dockerfile copies and defaults only when the project script 
   assert.deepEqual([...generatedFiles(staged, baseline, false).files.keys()], ['src/config.ts'])
 })
 
+test('leaves committed node_modules out of the build and keeps similar names', () => {
+  const files = new Map(
+    [
+      'node_modules/tool/index.js',
+      'test/fixture/node_modules/@fixture/lib/index.js',
+      'test/fixture/package.json',
+      'test/node_modules.ts',
+    ].map((path) => [path, encoder.encode(path)]),
+  )
+  const { source } = stageFiles(files, new Set(), [])
+  assert.equal(source.exists('node_modules'), false)
+  // The pnpm install rejects a workspace package that already has this directory.
+  assert.equal(source.exists('test/fixture/node_modules'), false)
+  assert.ok(source.exists('test/fixture/package.json'))
+  assert.ok(source.exists('test/node_modules.ts'))
+})
+
 test('exports generated deployment trees only below paths copied from the build stage', () => {
   const files = new Map([['src/index.ts', encoder.encode('source')]])
   const recipe = encoder.encode(

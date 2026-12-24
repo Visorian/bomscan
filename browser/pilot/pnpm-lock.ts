@@ -110,10 +110,11 @@ export function compatible(pkg: ReadonlyMap<string, unknown>, cpu: string, libc:
   return true
 }
 
+/** Resolve a link inside the project. The root package is `.`, as in the lockfile. */
 export function workspaceLink(
   owner: string,
   ref: string,
-  importers: ReadonlyMap<string, unknown>,
+  known: (path: string) => boolean,
 ): string {
   const path = owner === '.' ? [] : owner.split('/')
   for (const part of ref.slice(5).split('/')) {
@@ -126,8 +127,8 @@ export function workspaceLink(
       path.push(part)
     }
   }
-  const target = path.join('/')
-  if (!pnpmPath(target) || !importers.has(target)) {
+  const target = path.join('/') || '.'
+  if (!known(target)) {
     throw new Error(`Invalid pnpm workspace link: ${ref}.`)
   }
   return target

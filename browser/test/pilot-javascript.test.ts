@@ -347,14 +347,17 @@ test('resolves workspace subpaths and package self-imports before dist files exi
   assert.ok(aliases.includes('--alias:tool/internal=./src/internal.ts'))
 })
 
-test('permits unrelated checked-in dependency fixtures outside an explicit entry', () => {
+test('permits checked-in dependency fixtures but never as an entry', () => {
   const project = files({
+    'src/index.ts': '',
+    'node_modules/tool/index.js': '',
     'packages/cli/index.ts': '',
     'packages/other/tests/node_modules/fixture/package.json': '{}',
   })
   assert.deepEqual(javascriptPlan(project, 'packages/cli/index.ts').entries, [
     'packages/cli/index.ts',
   ])
+  assert.deepEqual(javascriptPlan(project, '').entries, ['src/index.ts'])
   assert.throws(
     () => javascriptPlan(project, 'packages/other/tests/node_modules/fixture/index.ts'),
     invalidPath,

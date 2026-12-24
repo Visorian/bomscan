@@ -312,8 +312,9 @@ export function stageFiles(
   const source = new MemoryFs()
   const baseline = new Map(files)
   for (const [path, bytes] of files) {
+    // Some repositories commit fixtures here. The locked install owns these directories.
     if (path.split('/').includes('node_modules')) {
-      throw new Error('Expected source files without node_modules.')
+      continue
     }
     source.writeFile(path, bytes.slice(), { mode: executables.has(path) ? 0o755 : 0o644 })
   }
