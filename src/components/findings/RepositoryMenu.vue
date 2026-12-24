@@ -1,7 +1,7 @@
 <script setup lang="ts" vapor>
 import { computed, useId, useTemplateRef } from 'vue'
 
-import { isImportStorageKey } from '../../../shared/import-keys.ts'
+import { isBuildStorageKey, isImportStorageKey } from '../../../shared/import-keys.ts'
 import AppIcon from '../app/AppIcon.vue'
 import { repositoryLabel } from './finding-row.ts'
 
@@ -61,6 +61,7 @@ function close(): void {
       v-else
       type="button"
       class="repository-menu-remove"
+      :disabled="busy && isBuildStorageKey(repository)"
       @click="
         close();
         emit('remove')

@@ -86,10 +86,11 @@ export function useBuild(): BuildState {
     const local = source instanceof File
     name.value = local ? source.name : source.repository
     progress.value = 0
+    const gone = new AbortController()
     try {
       const built = await buildProject(
         source,
-        signal,
+        AbortSignal.any([signal, gone.signal]),
         report,
         (url, respond) => {
           approval.value = {
@@ -102,8 +103,13 @@ export function useBuild(): BuildState {
           }
         },
         (options, respond) => {
-          if (chosen !== undefined && options.some((option) => option.path === chosen)) {
-            respond(chosen)
+          if (chosen !== undefined) {
+            // Another package would be saved beside this one, which every refresh then repeats.
+            if (options.some((option) => option.path === chosen)) {
+              respond(chosen)
+            } else {
+              gone.abort()
+            }
             return
           }
           workspace.value = {
@@ -137,7 +143,12 @@ export function useBuild(): BuildState {
       return key
     } catch (error) {
       if (!signal.aborted) {
-        const { details, message } = buildFailure(error)
+        const { details, message } = gone.signal.aborted
+          ? {
+              details: undefined,
+              message: `${chosen ?? ''} is no longer in the workspace. Scan the repository again.`,
+            }
+          : buildFailure(error)
         errors.value.push(local ? message : `${source.repository}: ${message}`)
         if (details !== undefined) {
           log.value.push(details)

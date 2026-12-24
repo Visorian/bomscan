@@ -503,6 +503,13 @@ function refreshed(value: number): string {
                 <a href="#findings-add" @click="chooseMode(true)">build the repository</a></template
               >
             </template>
+            <a
+              v-else-if="
+                feed?.selection.owners.some((owner) => entry.repository.startsWith(`${owner}/`))
+              "
+              href="#repositories"
+              >Change the selection</a
+            >
             <button v-else type="button" class="text-button" @click="remove(entry.repository)">
               Remove repository
             </button>
