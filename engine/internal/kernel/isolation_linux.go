@@ -36,6 +36,17 @@ const (
 	NetworkNone Network = "none"
 )
 
+// Layers selects how a build puts the changes of each instruction above the ones before.
+type Layers string
+
+const (
+	// LayersOverlay mounts them with overlayfs through the mount API of Linux 5.2 and newer.
+	LayersOverlay Layers = "overlay"
+	// LayersCopy gives each instruction its own full copy of the filesystem. It needs only
+	// mount(2), so it also works where a sandbox such as gVisor lacks the newer calls.
+	LayersCopy Layers = "copy"
+)
+
 func unavailable(format string, args ...any) error {
 	return &errcode.Error{Code: errcode.WorkerUnavailable, Err: fmt.Errorf(format, args...)}
 }
@@ -146,6 +157,36 @@ func raiseLoopback() error {
 	if err != nil {
 		return err
 	}
+	// gVisor starts with the interface up and has no call to change it.
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, loopback); err != nil {
+		return err
+	}
+	if loopback.Uint16()&unix.IFF_UP != 0 {
+		return nil
+	}
 	loopback.SetUint16(unix.IFF_UP)
 	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, loopback)
+}
+
+// RestrictMount adds flags such as MS_RDONLY to the mount at target, but not to
+// mounts below it. It uses mount(2) and confirms the result.
+func RestrictMount(target string, flags uintptr) error {
+	// statfs reports these with the values that mount takes. Dropping one that
+	// another user namespace set would fail.
+	const kept = unix.MS_RDONLY | unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC
+	var before, after unix.Statfs_t
+	if err := unix.Statfs(target, &before); err != nil {
+		return err
+	}
+	flags |= uintptr(before.Flags) & kept
+	if err := unix.Mount("", target, "", unix.MS_REMOUNT|unix.MS_BIND|flags, ""); err != nil {
+		return err
+	}
+	if err := unix.Statfs(target, &after); err != nil {
+		return err
+	}
+	if missing := flags &^ uintptr(after.Flags); missing != 0 {
+		return fmt.Errorf("the kernel ignored mount flags %#x", missing)
+	}
+	return nil
 }

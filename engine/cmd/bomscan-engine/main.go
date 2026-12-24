@@ -119,11 +119,13 @@ type receipt struct {
 type isolation struct {
 	idMap   kernel.IDMap
 	network kernel.Network
+	layers  kernel.Layers
 }
 
 func (i *isolation) register(flags *flag.FlagSet) {
 	flags.StringVar((*string)(&i.idMap), "id-map", string(kernel.MapHelpers), "user and group IDs in the build: helpers (newuidmap and newgidmap), direct (the caller's own range) or single (only root)")
 	flags.StringVar((*string)(&i.network), "run-network", string(kernel.NetworkHost), "network for RUN: host or none")
+	flags.StringVar((*string)(&i.layers), "layers", string(kernel.LayersOverlay), "filesystem of each instruction: overlay (kernel overlayfs) or copy (a full copy, for workers without the newer mount API)")
 }
 
 func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
@@ -131,6 +133,9 @@ func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
 	case kernel.MapHelpers, kernel.MapDirect, kernel.MapSingle:
 	default:
 		return &usageError{fmt.Sprintf("--id-map must be helpers, direct or single, not %q", i.idMap)}
+	}
+	if i.layers != kernel.LayersOverlay && i.layers != kernel.LayersCopy {
+		return &usageError{fmt.Sprintf("--layers must be overlay or copy, not %q", i.layers)}
 	}
 	switch i.network {
 	case kernel.NetworkHost:
@@ -164,9 +169,9 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
 		fmt.Fprintln(stdout, "bomscan-engine merge --output FILE BUNDLE...")
 		fmt.Fprintln(stdout, scanarchive.Usage)
-		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] CONTEXT")
-		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE]")
-		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE]")
+		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] [--layers overlay|copy] CONTEXT")
+		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE] [--layers MODE]")
+		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE] [--layers MODE]")
 		fmt.Fprintln(stdout, "Build catalogs with the native layer-incremental cataloger by default (--cataloger auto fails closed to Syft on unsupported ecosystems; --cataloger syft forces external Syft). Fetch also retains image/ (OCI) unless --no-export-image is set.")
 		fmt.Fprintln(stdout, "With --allow-partial, an image that no cataloger covers gives the native inventory and its gaps instead of an error.")
 		fmt.Fprintln(stdout, "Put --json-errors before the command to get a failure as one JSON object on the last line of stderr.")
@@ -325,6 +330,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			NativeCatalog:    nativeCatalog,
 			IDMap:            isolated.idMap,
 			RunNetwork:       isolated.network,
+			Layers:           isolated.layers,
 			GoProxyCache:     goProxyCfg,
 			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
 				digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
@@ -462,7 +468,7 @@ func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelec
 	if err != nil {
 		return err
 	}
-	if err := build.CheckWorker(ctx, cache, isolated.idMap, isolated.network); err != nil {
+	if err := build.CheckWorker(ctx, cache, isolated.idMap, isolated.network, isolated.layers); err != nil {
 		return &errcode.Error{Code: errcode.WorkerUnavailable, Err: err}
 	}
 	return nil

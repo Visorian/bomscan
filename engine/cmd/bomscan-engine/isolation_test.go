@@ -79,6 +79,17 @@ func restrict(limits string, command []string) error {
 			}
 		case "overlay":
 			filter = []unix.SockFilter{load(0), unless(unix.SYS_FSOPEN, 1), verdict(deny), verdict(allow)}
+		case "mount-api":
+			// What gVisor lacks: open_tree to fspick, mount_setattr and openat2.
+			const missing = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
+			filter = []unix.SockFilter{
+				load(0),
+				unless(unix.SYS_OPENAT2, 1), verdict(missing),
+				unless(unix.SYS_MOUNT_SETATTR, 1), verdict(missing),
+				{Code: unix.BPF_JMP | unix.BPF_JGE | unix.BPF_K, K: unix.SYS_OPEN_TREE, Jf: 2},
+				{Code: unix.BPF_JMP | unix.BPF_JGT | unix.BPF_K, K: unix.SYS_FSPICK, Jt: 1}, verdict(missing),
+				verdict(allow),
+			}
 		case "devpts":
 			// The fourth argument of mount(2) holds flags only devpts is mounted with.
 			filter = []unix.SockFilter{
@@ -110,6 +121,7 @@ func TestIsolationOptions(t *testing.T) {
 	for _, args := range [][]string{
 		{"--id-map", "auto"},
 		{"--run-network", "bridge"},
+		{"--layers", "auto"},
 		{"--run-network", "none", "--dep-cache-goproxy-scope", "test"},
 	} {
 		command := append([]string{"build", "--output", filepath.Join(t.TempDir(), "out")}, append(args, t.TempDir())...)
@@ -251,6 +263,56 @@ func (b isolatedBuild) failed(t *testing.T, code string, details ...string) {
 		}
 	}
 	assertNoPublishedOutput(t, filepath.Dir(b.output), b.output)
+}
+
+// The check runs only the engine itself, so it needs no image.
+func TestLayersWithoutTheMountAPI(t *testing.T) {
+	w := newRestrictedWorkers(t)
+	options := []string{"check-namespaces", "--cache", w.cache, "--id-map", "single", "--run-network", "none", "--layers"}
+	for _, tc := range []struct{ name, limits, layers, want string }{
+		{"overlay names the missing call", "mount-api", "overlay", "fsopen: function not implemented"},
+		{"copy", "mount-api", "copy", ""},
+		{"copy without devpts", "devpts", "copy", "/dev/pts"},
+		{"copy with denied network namespaces", "network", "copy", "RUN namespaces"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, logs, err := w.run(t, limited(w.restricted, tc.limits), append(slices.Clone(options), tc.layers)...)
+			if tc.want == "" {
+				if err != nil || logs != "" {
+					t.Fatalf("check: %v\n%s", err, logs)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(logs, tc.want) || !strings.Contains(logs, "["+errcode.WorkerUnavailable+"]") {
+				t.Fatalf("check: %v, want %q in:\n%s", err, tc.want, logs)
+			}
+		})
+	}
+}
+
+func TestRestrictedExample(t *testing.T) {
+	w := newRestrictedWorkers(t)
+	worker := limited(w.restricted, "mount-api")
+	build := func(layers string) (string, string, error) {
+		args := []string{"build", "--syft=", "--cache", w.cache, "--output", filepath.Join(w.workspace, layers),
+			"--id-map", "single", "--run-network", "none", "--layers", layers}
+		if base := os.Getenv("BOMSCAN_E2E_BASE"); base != "" {
+			args = append(args, "--build-arg", "BASE="+base)
+		}
+		_, logs, err := w.run(t, worker, append(args, "../../examples/restricted")...)
+		data, _ := os.ReadFile(filepath.Join(w.workspace, layers, "sbom.cdx.json"))
+		return string(data), logs, err
+	}
+	if _, logs, err := build("overlay"); err == nil || !strings.Contains(logs, "["+errcode.WorkerUnavailable+"]") || strings.Contains(logs, "stage ") {
+		t.Fatalf("overlay did not fail before the build: %v\n%s", err, logs)
+	}
+	sbom, logs, err := build("copy")
+	if err != nil || !strings.Contains(logs, "restricted example: RUN finished") {
+		t.Fatalf("copy: %v\n%s", err, logs)
+	}
+	if !strings.Contains(sbom, "pkg:npm/restricted-example@1.0.0") {
+		t.Fatalf("the SBOM lacks what RUN installed:\n%s", sbom)
+	}
 }
 
 func TestRestrictedBuilds(t *testing.T) {

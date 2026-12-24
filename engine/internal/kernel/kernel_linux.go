@@ -218,6 +218,8 @@ type RunSpec struct {
 	// SingleID says that only root is mapped, so supplementary groups cannot be dropped.
 	SingleID bool
 	Network  Network
+	// Layers says which mount calls the worker is known to have.
+	Layers Layers
 }
 
 // A RUN child reads its spec from specFD and reports a failed setup on setupFD.
@@ -416,6 +418,19 @@ func setUpRun(spec *RunSpec) error {
 		if err != nil {
 			return err
 		}
+		if spec.Layers == LayersCopy {
+			// Sources hold no nested mounts. Without MS_REC one would fail here
+			// or stay out, rather than be writable below a read-only mount.
+			if err := unix.Mount(m.Source, dest, "", unix.MS_BIND, ""); err != nil {
+				return fmt.Errorf("bind %s: %w", m.Target, err)
+			}
+			if m.ReadOnly {
+				if err := RestrictMount(dest, unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV); err != nil {
+					return fmt.Errorf("make %s read-only: %w", m.Target, err)
+				}
+			}
+			continue
+		}
 		if err := unix.Mount(m.Source, dest, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
 			return err
 		}
@@ -434,10 +449,15 @@ func setUpRun(spec *RunSpec) error {
 	if err := unix.Mount("/etc/resolv.conf", resolv, "", unix.MS_BIND, ""); err != nil {
 		return fmt.Errorf("bind /etc/resolv.conf: %w", err)
 	}
-	// Use mount_setattr rather than MS_REMOUNT so locked flags (nosuid/nodev/noexec) on
-	// systemd-resolved's /run mount stay intact inside unprivileged user namespaces.
-	if err := unix.MountSetattr(unix.AT_FDCWD, resolv, 0,
-		&unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOEXEC}); err != nil {
+	// Locked flags (nosuid/nodev/noexec) on systemd-resolved's /run mount must stay
+	// intact inside unprivileged user namespaces, which both calls take care of.
+	if spec.Layers == LayersCopy {
+		err = RestrictMount(resolv, unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC)
+	} else {
+		err = unix.MountSetattr(unix.AT_FDCWD, resolv, 0,
+			&unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID | unix.MOUNT_ATTR_NODEV | unix.MOUNT_ATTR_NOEXEC})
+	}
+	if err != nil {
 		return fmt.Errorf("make /etc/resolv.conf read-only: %w", err)
 	}
 	uid, gid, home, err := userIdentity(fs, spec.User)
@@ -467,6 +487,9 @@ func setUpRun(spec *RunSpec) error {
 		return err
 	}
 	if err := unix.PivotRoot(".", "."); err != nil {
+		if spec.Layers == LayersCopy {
+			return fmt.Errorf("pivot_root: %w", err)
+		}
 		if chErr := unix.Chroot(spec.Root); chErr != nil {
 			return fmt.Errorf("pivot_root: %w (chroot fallback: %v)", err, chErr)
 		}
