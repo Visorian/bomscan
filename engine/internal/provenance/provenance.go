@@ -444,7 +444,7 @@ func matchStage(
 			if cacheable {
 				exists, regular, size = obs.exists, obs.regular, obs.size
 			} else {
-				info, statErr := statImagePath(directory, name)
+				info, statErr := statImagePath(root, directory, name)
 				if errors.Is(statErr, fs.ErrNotExist) {
 					continue
 				}

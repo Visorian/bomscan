@@ -103,9 +103,9 @@ runs the same engine inside an emulated aarch64 guest.
 
 ## Restricted workers
 
-`build`, `build-batch` and `check-namespaces` take two options for workers that
-cannot run setuid programs or should not give `RUN` a network. In a batch they
-apply to every target. The unkernel runner does not accept them.
+`build`, `build-batch` and `check-namespaces` take three options for workers that
+cannot run setuid programs, should not give `RUN` a network or lack the newer Linux
+mount API. In a batch they apply to every target. The unkernel runner does not accept them.
 
 `--id-map` selects how the build gets its user and group IDs. The engine never
 switches modes. If one is unavailable, it fails and names what is missing.
@@ -134,21 +134,39 @@ namespace with only a loopback interface. The engine still downloads base images
 and `ADD` sources. `none` cannot be combined with the Go module proxy cache, which
 `RUN` reaches over the host's loopback. There is no allowlist. To limit `host`, limit the worker.
 
+`--layers` selects how the engine keeps what each instruction changes. It never
+switches by itself. Before it downloads anything, a build with `overlay` fails if the
+kernel has no mount API, and one with `copy` fails if `check-namespaces` would.
+
+- `overlay` (default) mounts kernel overlayfs through `fsopen`, `fsconfig`, `fsmount`
+  and `move_mount`.
+- `copy` gives each `RUN`, `COPY` and `ADD`, and each `WORKDIR` that creates a
+  directory, a full copy of the filesystem. It uses `mount` instead of those
+  calls and does not need `mount_setattr` or `openat2`, which gVisor lacks too. `RUN` keeps
+  the same namespaces, read-only inputs and dropped capabilities. Without `pivot_root` it
+  fails.
+
+With `copy`, the cache needs space for the unpacked base image plus one full copy for each
+of these instructions, and it must not be mounted `noexec`. Limit the size of its
+volume to bound a build. `overlay` and `copy` share unpacked bases but no snapshots.
+
+See [Build under gVisor](#build-under-gvisor) for an example.
+
 Every mode has these requirements:
 
-- **Kernel.** Linux 6.8 or newer, with `user.max_user_namespaces` above zero. `none`
-  also needs `user.max_net_namespaces` above zero.
+- **Kernel.** `overlay` needs Linux 6.8 or newer. `user.max_user_namespaces` must be above
+  zero, and for `none` also `user.max_net_namespaces`.
 - **Seccomp.** The filter must allow `clone` with new user, mount, PID, IPC and UTS
   namespaces, and a network namespace for `none`. It must also allow `sethostname`,
-  `mount`, `umount2`, `pivot_root`, `mount_setattr`, `fsopen`, `fsconfig`, `fsmount` and
-  `move_mount`. Podman's default filter blocks some of them for a container without
-  `CAP_SYS_ADMIN`.
+  `mount`, `umount2` and `pivot_root`. `overlay` also needs `mount_setattr`, `fsopen`,
+  `fsconfig`, `fsmount` and `move_mount`. Podman's default filter blocks some of them for
+  a container without `CAP_SYS_ADMIN`.
 - **AppArmor.** The profile must allow user namespaces and mounts. On Ubuntu,
   `kernel.apparmor_restrict_unprivileged_userns=1` needs a profile that grants
   `userns` to the engine.
 - **Container.** `/proc` must have no masked paths, or the kernel refuses a new
-  `/proc` for `RUN`. The cache must not be on the container's overlay filesystem.
-  Mount a volume or a tmpfs there.
+  `/proc` for `RUN`. With `overlay`, the cache must not be on the container's overlay
+  filesystem. Mount a volume or a tmpfs there.
 
 This Podman command runs a check without capabilities. It needs an engine built with
 `bun run build:engine`:
@@ -163,19 +181,49 @@ This Podman command runs a check without capabilities. It needs an engine built 
 `seccomp=unconfined` keeps the example short. Use a filter with the calls above in
 production.
 
-`check-namespaces` enters a worker with the chosen options. It mounts an overlay in
+`check-namespaces` enters a worker with the chosen options. It mounts the chosen layers in
 `--cache`, then runs the engine there with the mounts, privileges and network of a
 `RUN`. Pass the options and the cache of the build. The check needs no image and
 no network. It cannot tell whether a Dockerfile needs an ID that the mode lacks.
 
-The build receipt records the options as `build.idMap` and `build.runNetwork`. With
-`single`, `build.remappedOwners` counts for each base image the layer entries that
+The build receipt records the options as `build.idMap`, `build.runNetwork` and
+`build.layers`. With `single`, `build.remappedOwners` counts for each base image the layer entries that
 had another user or group. Its `ADD` entry counts those from archives.
 
-Modes do not share unpacked bases, snapshots or `RUN` cache mounts. Builds
+The `--id-map` modes do not share unpacked bases, snapshots or `RUN` cache mounts. Builds
 with `none` do not reuse a `RUN`, anything after it or a cache mount from builds with
 `host`. Use one cache for each range of IDs with `direct`, because the engine cannot
 see which host IDs its range stands for.
+
+### Build under gVisor
+
+`engine/examples/restricted` copies a local file and checks its surroundings in one `RUN`.
+Start the engine as a user other than root, without capabilities or
+privilege escalation. The root filesystem can be read-only. Only the
+scratch volume must be writable, here `/scratch`:
+
+```nu
+let options = [--cache /scratch/cache --id-map single --run-network none --layers copy]
+$env.HOME = "/scratch"
+bomscan-engine check-namespaces ...$options
+bomscan-engine build ...$options --syft= --output /scratch/out engine/examples/restricted
+```
+
+The log contains `restricted example: RUN finished`, and `/scratch/out/sbom.cdx.json` lists
+`pkg:npm/restricted-example@1.0.0`. Use a new scratch volume for each build that must not
+share a cache. The engine itself needs access to the registry of the base image. Set
+`--build-arg BASE=` to use a mirror.
+
+The output directory must not exist, on any filesystem. By default, gVisor volumes cannot
+rename without replacing (`RENAME_NOREPLACE`). There the engine creates the output directory,
+which fails if anything has that name, and renames the finished output onto it. The rename
+fails if the directory has content by then. The directory is therefore empty for a moment and
+stays empty if the engine is killed in between, so read it only after the engine exits with 0.
+`merge` writes a single file and fails on such a volume.
+
+The gVisor sandbox must allow user namespaces, and its seccomp filter, if it applies the
+container's, must allow the calls above. `copy` follows the calls that gVisor 20260406.0
+implements. The engine's tests block the missing ones on Linux but do not run gVisor.
 
 ### Error codes
 

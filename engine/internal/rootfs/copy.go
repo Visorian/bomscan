@@ -121,6 +121,7 @@ type regCopyJob struct {
 	info          fs.FileInfo
 	check         *inputStamp
 	opts          CopyOptions
+	xattrs        map[string]string
 	verifyContent bool
 }
 
@@ -427,6 +428,9 @@ func openCopyFile(root *os.File, name string, flags, mode uint64) (*os.File, err
 		Mode:    mode,
 		Resolve: unix.RESOLVE_BENEATH | unix.RESOLVE_NO_SYMLINKS,
 	})
+	if errors.Is(err, unix.ENOSYS) {
+		fd, err = openWithoutSymlinks(root, name, flags, mode)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -471,7 +475,7 @@ func executeRegCopyJob(ctx context.Context, source, dest *os.File, job regCopyJo
 	var metaErr error
 	if copyErr == nil {
 		owner, group := job.opts.owner(job.info)
-		metaErr = applyFDMetadata(out, owner, group, job.opts.mode(job.info), job.info.ModTime(), nil)
+		metaErr = applyFDMetadata(out, owner, group, job.opts.mode(job.info), job.info.ModTime(), job.xattrs)
 	}
 	if err := errors.Join(copyErr, metaErr, in.Close(), out.Close()); err != nil {
 		return fmt.Errorf("copy %q to %q: %w", job.from, job.name, err)

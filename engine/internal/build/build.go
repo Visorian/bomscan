@@ -105,6 +105,7 @@ type Options struct {
 	NativeCatalog    bool
 	IDMap            kernel.IDMap
 	RunNetwork       kernel.Network
+	Layers           kernel.Layers
 	GoProxyCache     depcache.GoProxyConfig
 	TryWarmReuse     func(ctx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, ok bool, err error)
 }
@@ -117,6 +118,7 @@ type Result struct {
 	PhaseSeconds     map[string]float64 `json:"phaseSeconds,omitempty"`
 	IDMap            kernel.IDMap       `json:"idMap"`
 	RunNetwork       kernel.Network     `json:"runNetwork"`
+	Layers           kernel.Layers      `json:"layers"`
 	// RemappedOwners counts, for each base, the image entries that single mode
 	// gave to root instead of their own user or group. "ADD" counts those in archives.
 	RemappedOwners map[string]int64 `json:"remappedOwners,omitempty"`
@@ -164,7 +166,7 @@ func (p *Prepared) MaterializeForSyft() (string, func() error, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	root, err := mountLayers(p.workspace, p.Layers, upper)
+	root, err := mountLayers(context.Background(), p.Result.Layers, p.workspace, p.Layers, upper)
 	if err != nil {
 		_ = os.RemoveAll(upper)
 		return "", nil, err
@@ -204,7 +206,7 @@ func (p *Prepared) MaterializeForSyft() (string, func() error, error) {
 	if err := fs.Close(); err != nil {
 		return "", nil, errors.Join(err, cleanup())
 	}
-	if err := unix.MountSetattr(unix.AT_FDCWD, root, 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
+	if err := freeze(p.Result.Layers, root); err != nil {
 		return "", nil, errors.Join(err, cleanup())
 	}
 	return root, cleanup, nil
@@ -331,7 +333,7 @@ func (e *engine) stageRoot(index int) (string, error) {
 	if e.roots[index] != "" {
 		return e.roots[index], nil
 	}
-	root, err := e.mount(e.states[index], "")
+	root, err := e.mount(context.Background(), e.states[index], "")
 	if err != nil {
 		return "", err
 	}
@@ -465,6 +467,9 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 		if err := os.MkdirAll(filepath.Join(options.Cache, "work"), 0700); err != nil {
 			return nil, err
 		}
+		if err := checkLayers(ctx, options); err != nil {
+			return nil, &errcode.Error{Code: errcode.WorkerUnavailable, Err: err}
+		}
 		e.workspace, err = os.MkdirTemp(filepath.Join(options.Cache, "work"), "build-")
 		if err != nil {
 			return nil, err
@@ -502,7 +507,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if ownedContext {
 		closeContext = e.context.Close
 	}
-	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64), IDMap: options.IDMap, RunNetwork: options.RunNetwork}
+	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64), IDMap: options.IDMap, RunNetwork: options.RunNetwork, Layers: options.Layers}
 	recordPhase := func(phase string, elapsed float64) {
 		e.phaseMu.Lock()
 		e.result.PhaseSeconds[phase] += elapsed
@@ -670,7 +675,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if options.NativeCatalog {
 		// Collect provenance before unmounting the other stages. Bundled JS
 		// evidence only needs the final root and can run alongside hashing.
-		finalRoot, err = e.mount(final, "")
+		finalRoot, err = e.mount(ctx, final, "")
 		if err != nil {
 			return nil, err
 		}
@@ -709,7 +714,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 		if err := os.Mkdir(upper, 0755); err != nil {
 			return nil, err
 		}
-		finalRoot, err = e.mount(final, upper)
+		finalRoot, err = e.mount(ctx, final, upper)
 		if err != nil {
 			return nil, err
 		}
@@ -743,7 +748,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 			return nil, fmt.Errorf("record bundled JavaScript packages: %w", err)
 		}
 		recordPhase("bundle", time.Since(started).Seconds())
-		if err := unix.MountSetattr(unix.AT_FDCWD, finalRoot, 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY}); err != nil {
+		if err := freeze(options.Layers, finalRoot); err != nil {
 			return nil, fmt.Errorf("freeze production filesystem: %w", err)
 		}
 	}
@@ -1208,7 +1213,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			if e.warmCheckOnly {
 				return s, false, errWarmMiss
 			}
-			root, err := e.mount(s, "")
+			root, err := e.mount(ctx, s, "")
 			if err != nil {
 				return s, false, err
 			}
@@ -1348,7 +1353,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	if err != nil {
 		return s, false, err
 	}
-	s.Key = sum([]byte(snapshotKeyVersion + "\n" + keyData + "\n" + string(metadata)))
+	s.Key = sum([]byte(snapshotKeyVersion + layersKey(e.options.Layers) + "\n" + keyData + "\n" + string(metadata)))
 	if mutate == nil {
 		return s, false, nil
 	}
@@ -1408,7 +1413,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 
 		doneDirectly := false
 		if directUpper != nil {
-			directErr := directUpper(upper)
+			directErr := e.writeLayer(ctx, s, upper, directUpper)
 			if directErr == nil {
 				doneDirectly = true
 			} else if errors.Is(directErr, rootfs.ErrFallbackCopy) {
@@ -1424,7 +1429,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 
 		if !doneDirectly {
-			root, err := e.mount(s, upper)
+			root, err := e.mount(ctx, s, upper)
 			if err != nil {
 				return s, false, err
 			}
@@ -1443,7 +1448,12 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			mounted = false
 		}
 
-		s.Layers = append([]string{filepath.Join(directory, "upper")}, s.Layers...)
+		layer := filepath.Join(directory, "upper")
+		if e.options.Layers == kernel.LayersCopy {
+			s.Layers = []string{layer}
+		} else {
+			s.Layers = append([]string{layer}, s.Layers...)
+		}
 		commitID, err := newCommitID()
 		if err != nil {
 			return s, false, err
@@ -1464,8 +1474,34 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	})
 }
 
-func (e *engine) mount(s state, upper string) (string, error) {
-	return mountLayers(e.workspace, s.Layers, upper)
+func (e *engine) mount(ctx context.Context, s state, upper string) (string, error) {
+	return mountLayers(ctx, e.options.Layers, e.workspace, s.Layers, upper)
+}
+
+// writeLayer lets write fill upper without a mount. Copied layers also need the
+// files below, which must not affect where write puts its own.
+func (e *engine) writeLayer(ctx context.Context, s state, upper string, write func(string) error) error {
+	if e.options.Layers != kernel.LayersCopy {
+		return write(upper)
+	}
+	if len(s.Layers) != 1 {
+		return fmt.Errorf("--layers copy expects one full filesystem, not %d layers", len(s.Layers))
+	}
+	changes, err := os.MkdirTemp(filepath.Dir(upper), "changes-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(changes)
+	if err := os.Chmod(changes, 0755); err != nil {
+		return err
+	}
+	if err := write(changes); err != nil {
+		return err
+	}
+	if err := rootfs.Merge(ctx, s.Layers[0], upper); err != nil {
+		return err
+	}
+	return rootfs.Merge(ctx, changes, upper)
 }
 
 // userIDs resolves an image user and rejects one that single mode does not map.
@@ -1506,14 +1542,88 @@ func (e *engine) cacheMountID(m *instructions.Mount) string {
 	return sum([]byte(m.CacheID + idMapKey(e.options.IDMap) + networkKey(e.options.RunNetwork)))
 }
 
-func mountLayers(workspace string, srcLayers []string, upper string) (string, error) {
+// layersKey separates snapshots that hold a full filesystem from ones that hold changes.
+func layersKey(layers kernel.Layers) string {
+	if layers == kernel.LayersCopy {
+		return "\nlayers:copy"
+	}
+	return ""
+}
+
+// mountLayers mounts srcLayers, the newest first. Writes go to upper, or fail
+// if it is empty.
+func mountLayers(ctx context.Context, layers kernel.Layers, workspace string, srcLayers []string, upper string) (string, error) {
+	if layers == kernel.LayersCopy {
+		return mountCopy(ctx, workspace, srcLayers, upper)
+	}
+	return mountOverlay(workspace, srcLayers, upper)
+}
+
+// mountCopy fills the empty directory upper with a copy of the layer and mounts it,
+// or mounts the layer itself read-only. pivot_root needs a mount in both cases.
+func mountCopy(ctx context.Context, workspace string, srcLayers []string, upper string) (string, error) {
+	if len(srcLayers) != 1 {
+		return "", fmt.Errorf("--layers copy expects one full filesystem, not %d layers", len(srcLayers))
+	}
+	source, flags := srcLayers[0], uintptr(unix.MS_NOSUID|unix.MS_NODEV)
+	if upper == "" {
+		flags |= unix.MS_RDONLY
+	} else {
+		if err := rootfs.Merge(ctx, source, upper); err != nil {
+			return "", fmt.Errorf("copy the build filesystem: %w", err)
+		}
+		source = upper
+	}
 	root, err := os.MkdirTemp(workspace, "mount-")
 	if err != nil {
 		return "", err
 	}
-	fd, err := unix.Fsopen("overlay", unix.FSOPEN_CLOEXEC)
+	if err := unix.Mount(source, root, "", unix.MS_BIND, ""); err != nil {
+		return "", fmt.Errorf("bind the build filesystem: %w", err)
+	}
+	if err := kernel.RestrictMount(root, flags); err != nil {
+		return "", errors.Join(fmt.Errorf("restrict the build filesystem: %w", err), unmount(root))
+	}
+	// Unlike an overlay, a bind mount keeps this flag of the filesystem below.
+	var stat unix.Statfs_t
+	err = unix.Statfs(root, &stat)
+	if err == nil && stat.Flags&unix.MS_NOEXEC != 0 {
+		err = fmt.Errorf("the filesystem of %s is mounted noexec, so RUN could not start a program", workspace)
+	}
 	if err != nil {
-		return "", fmt.Errorf("open kernel overlayfs: %w", err)
+		return "", errors.Join(err, unmount(root))
+	}
+	return root, nil
+}
+
+// freeze makes a mount from mountLayers read-only.
+func freeze(layers kernel.Layers, root string) error {
+	if layers == kernel.LayersCopy {
+		return kernel.RestrictMount(root, unix.MS_RDONLY)
+	}
+	return unix.MountSetattr(unix.AT_FDCWD, root, 0, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY})
+}
+
+// openOverlay starts an overlay mount. It fails where the worker lacks the mount API.
+func openOverlay() (int, error) {
+	fd, err := unix.Fsopen("overlay", unix.FSOPEN_CLOEXEC)
+	if errors.Is(err, unix.ENOSYS) {
+		return -1, fmt.Errorf("open kernel overlayfs: fsopen: %w (this kernel or sandbox lacks the mount API that --layers overlay needs; --layers copy does not use it)", err)
+	}
+	if err != nil {
+		return -1, fmt.Errorf("open kernel overlayfs: %w", err)
+	}
+	return fd, nil
+}
+
+func mountOverlay(workspace string, srcLayers []string, upper string) (string, error) {
+	root, err := os.MkdirTemp(workspace, "mount-")
+	if err != nil {
+		return "", err
+	}
+	fd, err := openOverlay()
+	if err != nil {
+		return "", err
 	}
 	defer unix.Close(fd)
 	layers := slices.Clone(srcLayers)
@@ -1615,6 +1725,7 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		StrictSync: e.options.Strict,
 		SingleID:   e.options.IDMap == kernel.MapSingle,
 		Network:    e.options.RunNetwork,
+		Layers:     e.options.Layers,
 	}
 	for key, value := range s.Args {
 		spec.Env = setEnv(spec.Env, key, value, false)
@@ -1814,7 +1925,7 @@ func (e *engine) bindSource(ctx context.Context, m *instructions.Mount, plan *ro
 	index, _ := e.recipe.StageIndex(m.From)
 	mount := e.stageRoot
 	if !m.ReadOnly {
-		mount = e.writableStage
+		mount = func(index int) (string, error) { return e.writableStage(ctx, index) }
 	}
 	root, err := mount(index)
 	if err != nil {
@@ -1828,7 +1939,7 @@ func (e *engine) bindSource(ctx context.Context, m *instructions.Mount, plan *ro
 	return filepath.Join(root, rel), errors.Join(err, fs.Close())
 }
 
-func (e *engine) writableStage(index int) (string, error) {
+func (e *engine) writableStage(ctx context.Context, index int) (string, error) {
 	directory, err := os.MkdirTemp(e.workspace, "bind-")
 	if err != nil {
 		return "", err
@@ -1837,7 +1948,7 @@ func (e *engine) writableStage(index int) (string, error) {
 	if err := os.Mkdir(upper, 0755); err != nil {
 		return "", err
 	}
-	root, err := e.mount(e.states[index], upper)
+	root, err := e.mount(ctx, e.states[index], upper)
 	if err != nil {
 		return "", err
 	}

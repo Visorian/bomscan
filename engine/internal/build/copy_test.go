@@ -1,6 +1,7 @@
 package build
 
 import (
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 )
@@ -74,6 +76,60 @@ COPY --link --from=build /tool /bin/
 	}
 	if data, err := os.ReadFile(filepath.Join(s.Layers[0], "bin/tool")); err != nil || string(data) != "tool" {
 		t.Fatalf("linked output %q, %v", data, err)
+	}
+}
+
+func TestCopiedLayersAreFullAndHaveTheirOwnKeys(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader(`FROM scratch AS build
+FROM scratch
+COPY --link --from=build /tool /bin/
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, lower, cache := t.TempDir(), t.TempDir(), t.TempDir()
+	err = errors.Join(
+		os.WriteFile(filepath.Join(src, "tool"), []byte("tool"), 0755),
+		os.WriteFile(filepath.Join(lower, "kept"), []byte("kept"), 0644),
+		os.Mkdir(filepath.Join(lower, "other"), 0755),
+		os.Symlink("other", filepath.Join(lower, "bin")),
+		os.Mkdir(filepath.Join(cache, "locks"), 0755),
+		os.Mkdir(filepath.Join(cache, "snapshots"), 0755),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := make(map[string]kernel.Layers)
+	for _, layers := range []kernel.Layers{kernel.LayersOverlay, kernel.LayersCopy} {
+		e := &engine{
+			recipe:  parsed,
+			options: Options{Cache: cache, Layers: layers},
+			states:  []state{{Layers: []string{src}, Key: "build"}},
+			roots:   []string{src},
+			log:     &syncWriter{w: io.Discard},
+		}
+		s, _, err := e.step(t.Context(), shell.NewLex(parsed.EscapeToken), state{Layers: []string{lower}, Key: "base"}, parsed.Stages[1].Commands[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		keys[s.Key] = layers
+		if layers == kernel.LayersOverlay {
+			continue
+		}
+		if len(s.Layers) != 1 {
+			t.Fatalf("layers: %v", s.Layers)
+		}
+		for name, want := range map[string]string{"kept": "kept", "bin/tool": "tool"} {
+			if data, err := os.ReadFile(filepath.Join(s.Layers[0], name)); err != nil || string(data) != want {
+				t.Errorf("%s: %q, %v", name, data, err)
+			}
+		}
+		if entries, err := os.ReadDir(filepath.Join(s.Layers[0], "other")); err != nil || len(entries) != 0 {
+			t.Errorf("COPY --link followed the symlink below it: %v, %v", entries, err)
+		}
+	}
+	if len(keys) != 2 {
+		t.Fatalf("overlay and copy share a snapshot: %v", keys)
 	}
 }
 

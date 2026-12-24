@@ -10,13 +10,31 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
+	"golang.org/x/sys/unix"
 )
 
-// CheckWorker runs one command in the current worker with the ID map, overlay,
-// mounts and network of a RUN. The overlay is on cache, since the filesystem
-// there decides whether the kernel accepts it. The command is the engine
+// checkLayers fails before a build downloads or runs anything if the kernel has no
+// mount API for overlays. Copied layers get the full check. Other overlay failures
+// depend on the mount, which reports them.
+func checkLayers(ctx context.Context, options Options) error {
+	if options.Layers == kernel.LayersCopy {
+		return CheckWorker(ctx, options.Cache, options.IDMap, options.RunNetwork, options.Layers)
+	}
+	fd, err := openOverlay()
+	if errors.Is(err, unix.ENOSYS) {
+		return err
+	}
+	if err == nil {
+		return unix.Close(fd)
+	}
+	return nil
+}
+
+// CheckWorker runs one command in the current worker with the ID map, layers,
+// mounts and network of a RUN. The layers are on cache, since the filesystem
+// there decides whether the kernel accepts them. The command is the engine
 // itself, so the check needs no image.
-func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network kernel.Network) (err error) {
+func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network kernel.Network, layers kernel.Layers) (err error) {
 	work := filepath.Join(cache, "work")
 	if err := os.MkdirAll(work, 0700); err != nil {
 		return err
@@ -32,7 +50,7 @@ func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network 
 			return err
 		}
 	}
-	root, err := mountLayers(workspace, []string{lower}, upper)
+	root, err := mountLayers(ctx, layers, workspace, []string{lower}, upper)
 	if err != nil {
 		return err
 	}
@@ -55,6 +73,7 @@ func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network 
 		Mounts:     []kernel.Mount{{Source: executable, Target: command, ReadOnly: true}},
 		SingleID:   idMap == kernel.MapSingle,
 		Network:    network,
+		Layers:     layers,
 	}, &output)
 	var failed *errcode.Error
 	if errors.As(err, &failed) {
