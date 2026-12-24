@@ -1,3 +1,4 @@
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { array, boolean, fields, number, string } from '../../shared/json.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
 import { dependencyInput, needsInput } from './dependency-input.ts'
@@ -7,15 +8,6 @@ import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import type { BuildLog } from './messages.ts'
 import { workspacePlan } from './pnpm-workspace.ts'
 import type { WorkspacePlan } from './pnpm-workspace.ts'
-
-export interface BuildRequest {
-  repository: string
-  ref: string
-  directory: string
-  entry: string
-  pythonVersion?: string
-  scripts?: 'auto' | 'run' | 'skip'
-}
 
 const HASH = /^[\da-f]{40}$/u
 const SLASH = /^\.\/|\/$/gu

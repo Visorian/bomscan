@@ -4,7 +4,7 @@ import type { ComputedRef, InjectionKey, Ref, ShallowRef } from 'vue'
 import { parseSettings } from '../../shared/settings-model.ts'
 import type { GitHubAuth, Settings } from '../../shared/settings-model.ts'
 import { apiRequest } from './api-request.ts'
-import { direct } from './engine.ts'
+import { pages } from './engine.ts'
 import type { ImportsState } from './use-imports.ts'
 
 /** The connection form. Secret fields stay empty unless a new value is entered. */
@@ -21,7 +21,7 @@ interface GitHubDraft {
   removePersonalAccessToken: boolean
 }
 
-type Part = 'github' | 'selection' | 'public'
+type Part = 'github' | 'selection' | 'public' | 'remove'
 
 interface SettingsSession {
   readonly imports: ImportsState
@@ -30,6 +30,8 @@ interface SettingsSession {
   readonly owners: Ref<string[]>
   readonly repositories: Ref<string[]>
   readonly savePublic: (names: readonly string[]) => Promise<void>
+  /** Deselects one repository at once, leaving other unsaved picks in draft. */
+  readonly removeRepository: (name: string) => Promise<void>
   readonly githubDirty: ComputedRef<boolean>
   readonly selectionDirty: ComputedRef<boolean>
   /** The part being saved, or `load` while reading the settings. */
@@ -66,7 +68,7 @@ function secret(value: string, remove: boolean): string | null | undefined {
 }
 
 /**
- * The saved settings and the unsaved drafts of the Settings page. Each part saves on its own, and
+ * The saved settings and the unsaved drafts of Settings and the repository dialog. Each part saves on its own, and
  * a save or reload leaves the other part's unsaved draft alone.
  */
 export function useSettings(onSaved: (part: Part) => void, imports: ImportsState): SettingsSession {
@@ -83,8 +85,8 @@ export function useSettings(onSaved: (part: Part) => void, imports: ImportsState
   const githubDirty = computed(() => JSON.stringify(github) !== savedGithub.value)
   const selectionDirty = computed(() => selectionDraft.value !== savedSelection.value)
   const busy = ref<Part | 'load' | null>(null)
-  const errors = reactive({ github: '', load: '', selection: '', public: '' })
-  const feedback = reactive({ github: '', selection: '', public: '' })
+  const errors = reactive({ github: '', load: '', selection: '', public: '', remove: '' })
+  const feedback = reactive({ github: '', selection: '', public: '', remove: '' })
 
   /** Takes saved settings, replacing the drafts of `parts` and of parts without edits. */
   function apply(next: Settings, parts: readonly Part[]): void {
@@ -105,8 +107,8 @@ export function useSettings(onSaved: (part: Part) => void, imports: ImportsState
     errors.load = ''
     try {
       apply(parseSettings(await apiRequest('/api/settings')), ['github', 'selection'])
-      Object.assign(errors, { github: '', selection: '', public: '' })
-      Object.assign(feedback, { github: '', selection: '', public: '' })
+      Object.assign(errors, { github: '', selection: '', public: '', remove: '' })
+      Object.assign(feedback, { github: '', selection: '', public: '', remove: '' })
     } catch (error) {
       errors.load = error instanceof Error ? error.message : 'The settings could not be loaded.'
     } finally {
@@ -153,6 +155,30 @@ export function useSettings(onSaved: (part: Part) => void, imports: ImportsState
         '',
       )
     },
+    removeRepository: async (name) => {
+      const selection = settings.value?.selection
+      if (busy.value !== null || selection === undefined) {
+        errors.remove = errors.load || 'Settings are still loading or saving. Try again.'
+        return
+      }
+      const others = (names: readonly string[]) => names.filter((entry) => entry !== name)
+      await save(
+        'remove',
+        {
+          revision: settings.value?.revision,
+          section: 'selection',
+          selection: {
+            owners: selection.owners,
+            publicRepositories: others(selection.publicRepositories ?? []),
+            repositories: others(selection.repositories),
+          },
+        },
+        '',
+      )
+      if (!errors.remove) {
+        repositories.value = others(repositories.value)
+      }
+    },
     repositories,
     saveGithub: async () => {
       await save(
@@ -168,7 +194,7 @@ export function useSettings(onSaved: (part: Part) => void, imports: ImportsState
           revision: settings.value?.revision,
           section: 'github',
         },
-        direct.value ? 'GitHub access updated for this tab.' : 'GitHub connection saved.',
+        pages ? 'GitHub access updated for this tab.' : 'GitHub connection saved.',
       )
     },
     saveSelection: async () => {
@@ -191,14 +217,14 @@ export function useSettings(onSaved: (part: Part) => void, imports: ImportsState
   }
 }
 
-/** The Settings page provides its session to its sections under this key. */
+/** The app provides its session to Findings and Settings under this key. */
 const settingsSession: InjectionKey<SettingsSession> = Symbol('settings session')
 
-/** The session the Settings page provides. */
+/** The session the app provides. */
 export function useSettingsSession(): SettingsSession {
   const session = inject(settingsSession)
   if (session === undefined) {
-    throw new Error('A settings section is used outside the Settings page.')
+    throw new Error('The settings session is used outside the app.')
   }
   return session
 }

@@ -6,9 +6,10 @@ import type {
   ImportedTargetSummary,
   ImportKind,
 } from '../../server/import-targets.ts'
+import { importTargetName } from '../../shared/import-keys.ts'
 import { array, fields, number, optional, string } from '../../shared/json.ts'
 import { apiRequest } from './api-request.ts'
-import { archiveSupported, direct, pages } from './engine.ts'
+import { archiveSupported, pages } from './engine.ts'
 
 const INVALID_RESPONSE = 'The server returned an invalid imported targets response.'
 const FILE_EXTENSION = /(?:(?:\.cdx|\.sbom|\.spdx)?\.json|\.tar)$/iu
@@ -120,9 +121,9 @@ async function readUpload(
     progress(`Opening ${file.name} in WebAssembly…`)
     const { readArchive } = await import('../../browser/loader/read-archive.ts')
     const { document, record } = await readArchive(file, signal, progress)
-    return { document, service, ...(direct.value ? { source: 'archive', record } : {}) }
+    return { document, service, source: 'archive', record }
   }
-  if (direct.value && file.size > JSON_LIMIT) {
+  if (pages && file.size > JSON_LIMIT) {
     throw new Error(`Choose an SBOM up to 32 MiB. “${file.name}” exceeds this limit.`)
   }
   progress(`Reading ${file.name}…`)
@@ -134,7 +135,7 @@ async function readUpload(
     throw new Error(`“${file.name}” is not valid JSON.`)
   }
   let data = fields(document)
-  if (direct.value && data.has('sbom')) {
+  if (pages && data.has('sbom')) {
     document = data.get('sbom')
     data = fields(document)
   }
@@ -143,11 +144,11 @@ async function readUpload(
   }
   if (
     data.get('bomFormat') === 'CycloneDX' ||
-    (direct.value && string(data.get('spdxVersion') ?? '').startsWith('SPDX-2.'))
+    (pages && string(data.get('spdxVersion') ?? '').startsWith('SPDX-2.'))
   ) {
     return { document, service }
   }
-  const formats = direct.value ? 'CycloneDX, SPDX 2 or Bomscan' : 'CycloneDX or Bomscan'
+  const formats = pages ? 'CycloneDX, SPDX 2 or Bomscan' : 'CycloneDX or Bomscan'
   throw new Error(`Choose a ${formats} SBOM. “${file.name}” has an unsupported format.`)
 }
 
@@ -196,9 +197,9 @@ function useImports(onChanged?: () => void): ImportsState {
         controller.signal.throwIfAborted()
         items.push(item)
       }
-      progress.value = direct.value ? 'Checking packages with OSV…' : ''
+      progress.value = pages ? 'Checking packages with OSV…' : ''
       await apiRequest('/api/imports', {
-        ...(direct.value ? { signal: controller.signal } : {}),
+        ...(pages ? { signal: controller.signal } : {}),
         body: {
           ...(items.length > 0 ? { items } : {}),
           ...(submission.files.length > 0 ? { files: submission.files } : {}),
@@ -245,7 +246,7 @@ function useImports(onChanged?: () => void): ImportsState {
     try {
       await apiRequest('/api/imports', { body: { name }, method: 'DELETE' })
       targets.value = parseImportedTargetsResponse(await apiRequest('/api/imports'))
-      feedback.value = `Removed "${name}".`
+      feedback.value = `Removed "${importTargetName(name)}".`
       onChanged?.()
       return true
     } catch (error_) {

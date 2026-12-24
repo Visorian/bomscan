@@ -132,7 +132,7 @@
           <p class="note">
             Scan public lockfiles, SBOMs and image archives or
             <a href="./demo.html?build#findings">build a public project in this tab</a>. For
-            registry pulls, connect Tailscale or <a href="#bun">run the dashboard locally</a>.
+            registry pulls and Dockerfiles, <a href="#bun">run the dashboard locally</a>.
           </p>
         </div>
 
@@ -308,8 +308,8 @@
         </p>
         <p data-view="browser" hidden>
           Each run opens this site in a new browser profile with nothing cached and builds the
-          project in the tab. The time starts with <strong>Build and scan</strong> and ends when the
-          SBOM is ready to download. See
+          project in the tab. The time starts with <strong>Scan</strong> and ends when the SBOM is
+          ready to download. See
           <a
             href="https://github.com/Visorian/bomscan/blob/main/docs/browser.md#browser-build-coverage"
             >what a browser build covers</a
@@ -613,19 +613,14 @@ concurrency:
         </div>
         <div id="modes" hidden>
           <p>
-            <strong>Direct</strong> is the default. Scan public GitHub lockfiles, SBOM files and
+            <strong>Lockfiles</strong> is the default. Scan public GitHub lockfiles, SBOM files and
             image archives in this tab without installing anything.
           </p>
           <p>
-            <strong>Direct browser build</strong> scans public Go, JavaScript, TypeScript, Python
-            and Rust projects. <a href="./demo.html?build#findings">Build a project</a> to download
-            its CycloneDX inventory and check for vulnerabilities. Each result describes what the
-            scan covered.
-          </p>
-          <p>
-            <strong>Tailscale</strong> connects the Linux engine in this tab to an approved exit
-            node for Dockerfile builds and registry pulls.
-            <a href="./demo.html#settings-computed">Choose a scan mode in Settings</a>.
+            <strong>Build</strong> scans public Go, JavaScript, TypeScript, Python and Rust
+            projects. <a href="./demo.html?build#findings">Build a project</a> to download its
+            CycloneDX inventory and check for vulnerabilities. Each result describes what the scan
+            covered.
           </p>
         </div>
         <span class="sr" id="copy-status" role="status"></span>

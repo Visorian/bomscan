@@ -90,7 +90,7 @@ it('keeps reconstructed and published subjects distinct', () => {
   ).toThrow('invalid receipt')
 })
 
-it('limits browser guest builds to one target and one stage while preserving host settings', async () => {
+it('passes the stage limit of a batch target in the manifest without changing engine arguments', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bomscan-engine-arguments-'))
   try {
     const executable = join(directory, 'probe')
@@ -107,19 +107,6 @@ exit 1
       { mode: 0o755 },
     )
     const engine = { cache: directory, executable, syft: '', timeout: 5000 }
-    const started: number[] = []
-    const browser = {
-      ...engine,
-      onTarget: (index: number) => {
-        started.push(index)
-      },
-      browserGuest: {
-        distro: { image: 'debian', sha256: 'a'.repeat(64) },
-        kernel: { sha256: 'b'.repeat(64) },
-        name: 'unkernel' as const,
-        sdk: { version: '0.2.0' },
-      },
-    }
     const target = {
       context: directory,
       dockerfile: 'Dockerfile',
@@ -130,22 +117,6 @@ exit 1
     const batch = { manifestPath: join(directory, 'batch.json'), targets: [target] }
     const args = async (): Promise<string> => await readFile(`${executable}.args`, 'utf8')
     const manifest = async (): Promise<string> => await readFile(`${executable}.manifest`, 'utf8')
-
-    await expect(
-      collectInventory(
-        {
-          output: target.output,
-          source: { context: directory, dockerfile: 'Dockerfile', kind: 'build' },
-        },
-        browser,
-      ),
-    ).rejects.toThrow('status 1')
-    await expect(args()).resolves.toContain('--stage-concurrency\n1\n')
-    await expect(collectInventoryBatch(batch, browser)).rejects.toThrow('status 1')
-    await expect(args()).resolves.toContain('--stage-concurrency\n1\n')
-    await expect(args()).resolves.toContain('--target-concurrency\n1\n')
-    await expect(manifest()).resolves.not.toContain('stageConcurrency')
-    expect(started).toStrictEqual([0])
 
     await expect(collectInventoryBatch(batch, engine)).rejects.toThrow('status 1')
     await expect(args()).resolves.not.toContain('-concurrency')

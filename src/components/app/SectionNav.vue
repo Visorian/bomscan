@@ -38,7 +38,8 @@ watch(
     document.addEventListener(
       'keydown',
       (event) => {
-        if (event.key === 'Escape') {
+        // The first Escape closes a repository's menu, the next one this panel.
+        if (event.key === 'Escape' && !dock.value?.querySelector(':popover-open')) {
           open.value = false
           toggle.value?.focus()
         }
@@ -94,7 +95,7 @@ watch(
       <div id="menu-repositories" />
     </div>
     <div class="nav-footer">
-      <a v-if="open" class="menu-add" href="#settings-repositories" @click="open = false">
+      <a v-if="open" class="menu-add" href="#findings-add" @click="open = false">
         <AppIcon name="add" /> Add repository
       </a>
       <button

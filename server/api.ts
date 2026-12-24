@@ -6,6 +6,7 @@ import { fields, parse } from '../shared/json.ts'
 import { computedSettings, updateComputedSettings } from './computed-api.ts'
 import type { ComputedEngine } from './computed-engine.ts'
 import { findingsFeed } from './findings-feed.ts'
+import { resetFindings } from './findings.ts'
 import type { GitHubConnector } from './github-connect.ts'
 import type { GitHubDevice } from './github-device.ts'
 import {
@@ -143,7 +144,7 @@ async function refreshTarget(body: unknown, services: Services): Promise<string 
   }
   const repository = data?.get('repository')
   if (data?.size !== 1 || typeof repository !== 'string' || repository === '') {
-    throw new SettingsError('Send an empty object or the name of one repository to refresh.')
+    throw new SettingsError('Send an empty object or the name of one repository.')
   }
   const name = repository.toLowerCase()
   const selection = services.settings.selection()
@@ -259,6 +260,18 @@ const routes: ReadonlyMap<string, Route> = new Map<string, Route>([
   [
     '/api/findings',
     {
+      DELETE: async ({ request, services }) => {
+        const repository = await refreshTarget(await readJson(request), services)
+        if (repository === undefined) {
+          throw new SettingsError('Name one repository or imported target to reset.')
+        }
+        // A running refresh would write findings back while they are removed.
+        if (services.refresher.status().running !== null) {
+          throw new SettingsError('Wait for the running refresh to finish.', status.conflict)
+        }
+        await resetFindings(services.database, repository)
+        return {}
+      },
       GET: async ({ services }) =>
         await findingsFeed(services.database, services.settings.selection()),
     },
@@ -301,9 +314,9 @@ async function completeAuthorization(
   try {
     const parameters = new URL(request.url ?? '/', 'http://localhost').searchParams
     const cookie = await connector.complete(parameters, request.headers.cookie)
-    redirect(response, '/#settings', cookie)
+    redirect(response, '/#repositories', cookie)
   } catch {
-    redirect(response, '/?github_error=authorization_failed#settings')
+    redirect(response, '/?github_error=authorization_failed#repositories')
   }
 }
 

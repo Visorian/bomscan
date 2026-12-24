@@ -1,6 +1,5 @@
-import type { GuestSession } from '../../shared/browser-engine.ts'
 import { fields } from '../../shared/json.ts'
-import { direct, guest, pages } from './engine.ts'
+import { pages } from './engine.ts'
 
 export interface ApiRequest {
   readonly method?: 'POST' | 'PUT' | 'DELETE'
@@ -23,18 +22,10 @@ function failure(body: unknown, status: number): string {
 
 /** Sends a request to bomscan's API and answers its JSON, or throws the server's message. */
 export async function apiRequest(path: string, options: ApiRequest = {}): Promise<unknown> {
-  if (pages && direct.value) {
+  if (pages) {
     const { directApi } = await import('../../browser/loader/direct.ts')
     return await directApi(path, options)
   }
-  return await serverRequest(path, options, guest.value)
-}
-
-export async function serverRequest(
-  path: string,
-  options: ApiRequest,
-  session?: GuestSession,
-): Promise<unknown> {
   const init: RequestInit = {
     ...(options.method === undefined
       ? {}
@@ -45,7 +36,7 @@ export async function serverRequest(
         }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   }
-  const response = session ? await session.request(path, init) : await fetch(path, init)
+  const response = await fetch(path, init)
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     throw new Error(failure(body, response.status))

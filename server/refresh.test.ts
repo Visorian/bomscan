@@ -259,45 +259,6 @@ afterEach(async () => {
   await rm(directory, { force: true, recursive: true })
 })
 
-it('blocks browser builds when GitHub truncates the Dockerfile listing', async () => {
-  const engine: ComputedEngine = {
-    ...engineFromEnvironment(root, directory),
-    browserGuest: {
-      distro: { image: 'debian', sha256: 'd'.repeat(64) },
-      kernel: { sha256: '1'.repeat(64) },
-      name: 'unkernel',
-      sdk: { version: 'test' },
-    },
-    runtime: 'unkernel',
-  }
-  await saveComputedChoice(
-    database,
-    computedRepo,
-    { directories: [], enabled: true, excluded: [] },
-    engine,
-  )
-  const github = new GitHub(
-    { auth: 'token', personalAccessToken: token },
-    replayGitHub(repoRecordings(computedRepo, 'a'.repeat(40), true), token),
-  )
-  try {
-    const report = await refreshRepositories(
-      database,
-      github,
-      { ...scanner, advisoryDatabase: advisoriesDir },
-      [computedRepo],
-      null,
-      () => true,
-      engine,
-    )
-    const computed = report.collected[0]?.images?.computed
-    expect(computed?.status).toBe('failed')
-    expect(computed?.problem).toContain('GitHub truncated the tree')
-  } finally {
-    github.close()
-  }
-})
-
 it(
   'keeps unrelated lockfile collection and OSV matching moving while a computed build runs, then matches the completed build',
   async () => {

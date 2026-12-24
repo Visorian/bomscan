@@ -59,7 +59,7 @@ with-env { BOMSCAN_E2E_PUBLIC: "1" } { bun run test server/computed-public.test.
 
 ### Browser and unkernel checks
 
-- **Browser build.** Run `bun install --cwd browser --frozen-lockfile` and `bun run --cwd browser check`. The browser package has its own formatting, lint, type checks and Bun tests for the dashboard loader, build workers and Tailscale guest. The root check excludes `browser/`. To try the full flow, [build and serve the static site](browser.md#build-and-run-the-static-site-locally).
+- **Browser build.** Run `bun install --cwd browser --frozen-lockfile` and `bun run --cwd browser check`. The browser package has its own formatting, lint, type checks and Bun tests for the browser API and build workers. The root check excludes `browser/`. To try the full flow, [build and serve the static site](browser.md#build-and-run-the-static-site-locally).
 - **unkernel runner:** run `bun run --cwd engine-vm check` to type-check against the pinned SDK. Manual guest boot and build checks are documented in [Inventory engine](engine.md#unkernel-runtime).
 
 ### SBOM bundle schema
@@ -148,7 +148,7 @@ Updates use the public preset and workflow in `Visorian/public-workflows`:
 | `packages/matching/`             | Matching code, which other projects can import from a checkout                      |
 | `engine/`                        | Go engine: native Dockerfile builds, registry fetch, and SBOM extraction            |
 | `schemas/`                       | JSON Schema of the `bomscan.sboms/v1` bundle                                        |
-| `browser/`                       | Dashboard loader, direct build workers, Tailscale guest and static site build       |
+| `browser/`                       | Browser API, build workers and static site build                                    |
 | `scripts/engine-pins.sh`         | Keeps the engine archives the action installs equal to the released ones            |
 | `scripts/engine-module.sh`       | Packs the WASI module of the engine for a release                                   |
 | `tools/`                         | Builds `bomscan-engine` and optional pinned Syft                                    |

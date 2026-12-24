@@ -32,6 +32,21 @@
   .wordmark-mark rect:nth-child(3) {
     opacity: 0.45;
   }
+  /* Last in the bar, also when the connection moves into it on tablets. */
+  .topbar-github {
+    order: 1;
+    margin-left: -22px;
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
+  .topbar-github:hover {
+    color: var(--text);
+  }
+  .topbar-github svg {
+    width: 20px;
+    height: 20px;
+  }
   .nav-dock,
   .nav-body {
     display: contents;
@@ -124,9 +139,6 @@
     max-width: 72ch;
     margin: 4px 0 0;
     color: var(--muted);
-  }
-  .mode-summary strong {
-    color: var(--text);
   }
   .page-actions {
     display: flex;
@@ -351,20 +363,8 @@
       flex-wrap: nowrap;
       align-items: center;
     }
-    .page-heading p:not(.mode-summary) {
+    .page-heading p {
       display: none;
-    }
-    .page-heading:has(.mode-summary) {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 4px 12px;
-    }
-    .page-heading > div:has(.mode-summary) {
-      display: contents;
-    }
-    .page-heading .mode-summary {
-      grid-area: 2 / 1 / auto / -1;
-      font-size: var(--text-sm);
     }
     .empty-state {
       padding: 28px 20px;

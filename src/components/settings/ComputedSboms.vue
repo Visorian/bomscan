@@ -103,11 +103,7 @@ watch(
   >
     <template #description>
       Generate image SBOMs from Dockerfiles on the next refresh. No prebuilt application image is
-      required.
-      <template v-if="settings?.browser"
-        >This overrides published SBOMs for enabled repositories.</template
-      >
-      <template v-else-if="settings">Published SBOMs take priority on the server.</template>
+      required. Published SBOMs take priority.
     </template>
     <template #actions>
       <a v-if="changes.length === 0" href="#findings" class="text-button">Back to Findings</a>
@@ -116,16 +112,9 @@ watch(
       <div v-if="settings?.engine.runtime" class="computed-runtime">
         <p>
           <strong>Only enable trusted repositories.</strong> The experimental engine runs Dockerfile
-          commands
-          {{
-            settings.browser ? "in this browser's Linux VM" : 'on the server with host networking'
-          }}
-          and may download base images and dependencies.
+          commands on the server with host networking and may download base images and dependencies.
         </p>
-        <p v-if="settings.browser" class="settings-help">
-          WebAssembly · Linux arm64 · Tailscale exit node · Tailnet policy applies
-        </p>
-        <p v-else>
+        <p>
           Engine runtime: <code>{{ settings.engine.runtime }}</code>,
           <template v-if="settings.engine.picked === 'auto'">picked by <code>auto</code>.</template>
           <template v-else>set by <code>BOMSCAN_ENGINE_RUNTIME</code>.</template>
@@ -141,7 +130,7 @@ watch(
         <p v-if="settings.engine.runtime === null">
           This server can't build with either engine runtime, so <code>auto</code> picked none.
         </p>
-        <p v-else-if="!settings.browser">This server can't build with the engine yet.</p>
+        <p v-else>This server can't build with the engine yet.</p>
         <template v-for="group in settings.engine.missing" :key="group.runtime">
           <p>The <code>{{ group.runtime }}</code> runtime needs:</p>
           <ul>
@@ -152,7 +141,7 @@ watch(
     </template>
     <p v-if="settings === null" class="settings-help">Loading repositories…</p>
     <p v-else-if="!settings.repositories.length" class="settings-help">
-      <a href="#settings-repositories">Add a repository</a> with a Dockerfile, then
+      <a href="#findings-add">Add a repository</a> with a Dockerfile, then
       <a href="#findings">refresh it in Findings</a> to discover its build files.
     </p>
     <fieldset
@@ -167,14 +156,11 @@ watch(
           type="checkbox"
           role="switch"
           :checked="current(repository).enabled"
-          :disabled="settings?.browser && settings.engine.missing.length > 0 && !repository.enabled"
           @change="edit(repository, { enabled: ($event.target as HTMLInputElement).checked })"
         />
-        <span>{{
-          settings?.browser ? 'Scan Dockerfiles in this browser' : 'Compute image SBOMs'
-        }}</span>
+        <span>Compute image SBOMs</span>
       </label>
-      <p v-if="repository.authoritative && !settings?.browser" class="settings-help">
+      <p v-if="repository.authoritative" class="settings-help">
         Its CI publishes <code>{{ repository.authoritative }}</code>, which bomscan reads instead.
         Computed SBOMs never replace it.
       </p>

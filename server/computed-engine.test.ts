@@ -8,8 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { fields, parse, string } from '../shared/json.ts'
 import {
-  computedExecutable,
-  computedPlatform,
   DEFAULT_GOPROXY_UPSTREAM,
   depCacheScopeFor,
   effectiveGoProxyDepCache,
@@ -356,51 +354,6 @@ async function pathWith(dir: string, commands: readonly string[]): Promise<strin
 }
 
 describe('the unkernel runtime', () => {
-  it('runs the local engine in the browser guest and records the actual engine and VM identities', async () => {
-    const { dir, fakeEngine } = await makeCheckoutFixture()
-    const guest = {
-      distro: RUNNER_ANSWER.distro,
-      kernel: { sha256: 'b'.repeat(64) },
-      name: 'unkernel',
-      sdk: RUNNER_ANSWER.sdk,
-    }
-    vi.stubEnv('BOMSCAN_BROWSER_BUILD', '1')
-    vi.stubEnv('BOMSCAN_BROWSER_GUEST', JSON.stringify(guest))
-    vi.stubEnv('BOMSCAN_ENGINE_RUNTIME', 'auto')
-    vi.stubEnv('BOMSCAN_ENGINE_VM_PATH', join(dir, 'missing-runner'))
-    vi.stubEnv('BOMSCAN_ENGINE_PATH', fakeEngine)
-    vi.stubEnv('BOMSCAN_SYFT_PATH', '')
-    const engine = engineFromEnvironment(dir, dir)
-    expect(computedExecutable(engine)).toBe(fakeEngine)
-    expect(computedPlatform(engine)).toBe('linux/arm64')
-    await expect(toolIdentities(engine)).resolves.toStrictEqual({
-      engine: { sha256: await sha256(fakeEngine), version: '0.1.0' },
-      runtime: guest,
-    })
-
-    vi.stubEnv('PATH', '')
-    const choice = await runtimeChoice(engine)
-    expect(choice).toMatchObject({ picked: 'configured', runtime: 'unkernel' })
-    const missing = choice.missing.flatMap((group) => group.missing).join(' ')
-    const expected =
-      platform() === 'linux' && arch() === 'arm64'
-        ? ['Git on PATH', 'flock on PATH', 'newuidmap on PATH', 'newgidmap on PATH']
-        : ['Linux on arm64']
-    for (const problem of expected) {
-      expect(missing).toContain(problem)
-    }
-    expect(missing).not.toContain('Node')
-    expect(missing).not.toContain('runner')
-  })
-
-  it('rejects a browser guest with missing or invalid runtime provenance', () => {
-    vi.stubEnv('BOMSCAN_BROWSER_BUILD', '1')
-    for (const guest of [undefined, '{', JSON.stringify({ ...RUNNER_ANSWER, name: 'native' })]) {
-      vi.stubEnv('BOMSCAN_BROWSER_GUEST', guest)
-      expect(() => engineFromEnvironment('/repo', '/data')).toThrow('BOMSCAN_BROWSER_GUEST')
-    }
-  })
-
   it('runs computed builds through engine-vm only when selected, keeping the native engine for imports', () => {
     vi.stubEnv('BOMSCAN_ENGINE_RUNTIME', 'native')
     expect(engineFromEnvironment('/repo', '/data')).not.toHaveProperty('runtime')

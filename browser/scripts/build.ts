@@ -1,7 +1,6 @@
 /*
- * Builds the static site into browser/dist: the loader, the service worker, the kernel and the
- * Debian image engine-vm/pins.json pins, each checked against its SHA-256 before it is served, and
- * the Linux downloads. The browser guest uses the arm64 dashboard archive.
+ * Builds the static site into browser/dist: the landing page, the dashboard, the kernel, checked
+ * against the SHA-256 engine-vm/pins.json pins, and the Linux dashboard archives.
  * Needs the root install to build dist/.
  */
 import { spawnSync } from 'node:child_process'
@@ -20,9 +19,6 @@ const repository = join(browser, '..')
 const out = join(browser, 'dist')
 const cache = join(browser, '.cache')
 const sdk = join(browser, 'node_modules', 'unkernel')
-const RELEASES = 'https://github.com/pithings/unkernel/releases/download'
-const BUN_RELEASES = 'https://github.com/oven-sh/bun/releases/download'
-const PACKAGE_MANAGER = /^bun@(?<version>\S+)$/u
 
 function fail(message: string): never {
   process.stderr.write(`browser build: ${message}\n`)
@@ -40,10 +36,6 @@ function fields(value: unknown, what: string): ReadonlyMap<string, unknown> {
   return new Map(Object.entries(value))
 }
 
-function list(value: unknown, what: string): unknown[] {
-  return Array.isArray(value) ? value : fail(`${what} is not a JSON array`)
-}
-
 function text(map: ReadonlyMap<string, unknown>, key: string, what: string): string {
   const value = map.get(key)
   return typeof value === 'string' && value !== '' ? value : fail(`${what} has no ${key}`)
@@ -52,14 +44,6 @@ function text(map: ReadonlyMap<string, unknown>, key: string, what: string): str
 async function jsonFile(path: string): Promise<ReadonlyMap<string, unknown>> {
   const parsed: unknown = JSON.parse(await readFile(path, 'utf8'))
   return fields(parsed, path)
-}
-
-async function download(url: string): Promise<Uint8Array> {
-  const response = await fetch(url)
-  if (!response.ok) {
-    return fail(`GET ${url} answered ${String(response.status)}`)
-  }
-  return new Uint8Array(await response.arrayBuffer())
 }
 
 /** The pinned kernel from the SDK package, after checking the SDK's version and its SHA-256. */
@@ -76,78 +60,6 @@ async function kernel(pins: ReadonlyMap<string, unknown>): Promise<Uint8Array> {
     fail(`the SDK's unkernel.wasm has SHA-256 ${digest}, not the pinned one`)
   }
   return bytes
-}
-
-/**
- * The pinned Debian image from the release of the pinned SDK, after checking that the release's
- * distros.json lists it with the pinned SHA-256, and that the bytes have it. A checked download is
- * kept in browser/.cache. Null means the published image already has the pinned digest.
- */
-async function distro(pins: ReadonlyMap<string, unknown>): Promise<Uint8Array | null> {
-  const pin = fields(pins.get('distro'), 'engine-vm/pins.json distro')
-  const [name, image, expected] = ['name', 'image', 'sha256'].map((key) =>
-    text(pin, key, 'engine-vm/pins.json distro'),
-  )
-  const release = `${RELEASES}/v${text(pins, 'unkernel', 'engine-vm/pins.json')}`
-  const index = fields(
-    JSON.parse(new TextDecoder().decode(await download(`${release}/distros.json`))),
-    'distros.json',
-  )
-  const listed = list(index.get('distros'), 'distros.json distros')
-    .map((entry) => fields(entry, 'a distros.json entry'))
-    .find((entry) => entry.get('name') === name)
-  if (listed === undefined) {
-    return fail(`the release's distros.json has no ${name ?? ''} image`)
-  }
-  if (listed.get('sha256') !== expected || listed.get('image') !== image) {
-    fail(
-      `the release's distros.json lists ${String(listed.get('image'))} with SHA-256 ${String(listed.get('sha256'))}, not the pinned image`,
-    )
-  }
-  const filename = `${image ?? ''}.erofs`
-  const published = await readFile(join(out, 'distros', filename)).catch(() => null)
-  if (published !== null && sha256(published) === expected) {
-    return null
-  }
-  const cached = join(cache, filename)
-  const kept = await readFile(cached).catch(() => null)
-  if (kept !== null && sha256(kept) === expected) {
-    return new Uint8Array(kept)
-  }
-  const bytes = await download(`${release}/${text(listed, 'file', 'the distros.json entry')}`)
-  const digest = sha256(bytes)
-  if (digest !== expected) {
-    fail(`the downloaded ${image ?? ''} has SHA-256 ${digest}, not the pinned one`)
-  }
-  await mkdir(cache, { recursive: true })
-  await writeFile(cached, bytes)
-  return bytes
-}
-
-/** The guest's Bun: the version `packageManager` names, which browser/pins.json must pin. */
-async function bunPin(): Promise<{ version: string; url: string; sha256: string }> {
-  const manager = text(
-    await jsonFile(join(repository, 'package.json')),
-    'packageManager',
-    'package.json',
-  )
-  const version =
-    PACKAGE_MANAGER.exec(manager)?.groups?.['version'] ??
-    fail(`packageManager is ${manager}, not bun@<version>`)
-  const pin = fields(
-    (await jsonFile(join(browser, 'pins.json'))).get('bun'),
-    'browser/pins.json bun',
-  )
-  if (text(pin, 'version', 'browser/pins.json bun') !== version) {
-    fail(
-      `packageManager names Bun ${version}; browser/pins.json pins ${String(pin.get('version'))}`,
-    )
-  }
-  return {
-    sha256: text(pin, 'sha256', 'browser/pins.json bun'),
-    url: `${BUN_RELEASES}/bun-v${version}/${text(pin, 'asset', 'browser/pins.json bun')}`,
-    version,
-  }
 }
 
 /** Files below `directory`, relative to the repository, without tests and test fixtures. */
@@ -256,8 +168,7 @@ async function buildArchiveScanner(): Promise<void> {
 }
 
 const pins = await jsonFile(join(repository, 'engine-vm', 'pins.json'))
-const distroPin = fields(pins.get('distro'), 'engine-vm/pins.json distro')
-const [kernelBytes, distroBytes, bun] = await Promise.all([kernel(pins), distro(pins), bunPin()])
+const kernelBytes = await kernel(pins)
 for (const args of [
   ['build'],
   ['build', '--mode', 'pages', '--base', './', '--outDir', 'browser/.cache/dashboard'],
@@ -273,52 +184,22 @@ const notice = await readFile(join(browser, 'NOTICE.md'), 'utf8')
 const stale = [
   text(pins, 'unkernel', 'engine-vm/pins.json'),
   text(pins, 'kernelSha256', 'engine-vm/pins.json'),
-  text(distroPin, 'image', 'engine-vm/pins.json distro'),
-  text(distroPin, 'sha256', 'engine-vm/pins.json distro'),
-  bun.version,
 ].filter((pinned) => !notice.includes(pinned))
 if (stale.length > 0) {
   fail(`browser/NOTICE.md doesn't name the pinned ${stale.join(', ')}`)
 }
 const [app, x64] = await Promise.all([bundle('arm64'), bundle('amd64')])
 const dashboard = 'bomscan-dashboard.tar.gz'
-const info = {
-  bun,
-  bundle: {
-    path: `./${app.directory}/${dashboard}?v=${app.version.slice(0, 16)}`,
-    sha256: sha256(app.tar),
-    version: app.version,
-  },
-  distro: {
-    image: text(distroPin, 'image', 'engine-vm/pins.json distro'),
-    path: `./distros/${text(distroPin, 'image', 'engine-vm/pins.json distro')}.erofs`,
-    sha256: text(distroPin, 'sha256', 'engine-vm/pins.json distro'),
-  },
-  kernel: { path: './unkernel.wasm', sha256: text(pins, 'kernelSha256', 'engine-vm/pins.json') },
-  sdk: text(pins, 'unkernel', 'engine-vm/pins.json'),
-}
 
-// Running browser guests read Debian in ranges. Rewriting identical bytes changes the
-// local server's ETag and causes an I/O error on the next range request.
-if (distroBytes === null) {
-  const entries = (await readdir(out)).filter((entry) => entry !== 'distros')
-  await Promise.all(
-    entries.map(async (entry) => {
-      await rm(join(out, entry), { recursive: true })
-    }),
-  )
-} else {
-  await rm(out, { force: true, recursive: true })
-  await place(info.distro.path, distroBytes)
-}
-await place(info.kernel.path, kernelBytes)
+await rm(out, { force: true, recursive: true })
+await place('unkernel.wasm', kernelBytes)
 await Promise.all(
   [app, x64].flatMap(({ directory, tar }) => [
     place(`${directory}/${dashboard}`, tar),
     place(`${directory}/SHA256SUMS`, `${sha256(tar)}  ${dashboard}\n`),
   ]),
 )
-await bundleSite(out, JSON.stringify(info))
+await bundleSite(out)
 const pages = join(cache, 'dashboard')
 // The hosted UI can change between engine releases. Stamp only the two Pages documents.
 const description = spawnSync(
@@ -379,14 +260,13 @@ await place(
 )
 await place(
   'licenses/NOTICE.md',
-  `${notice}\n## Direct browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
+  `${notice}\n## Browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
 )
 await Promise.all(
   ['THIRD-PARTY.md', 'LICENSE', 'LICENSE-MIT'].map(async (name) => {
     await place(`licenses/unkernel/${name}`, await readFile(join(sdk, name)))
   }),
 )
-await place('build.json', `${JSON.stringify(info, null, 2)}\n`)
 process.stdout.write(
-  `browser build: ${relative(repository, out)} with bundle ${app.version.slice(0, 16)} (${String(app.tar.length)} bytes), ${info.distro.image}, unkernel ${info.sdk}\n`,
+  `browser build: ${relative(repository, out)} with bundle ${app.version.slice(0, 16)} (${String(app.tar.length)} bytes)\n`,
 )

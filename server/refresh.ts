@@ -571,7 +571,7 @@ async function refresh(
   const publicNames = new Set(selection.publicRepositories?.filter(requested))
   progress?.({ step: 'Preparing OSV-Scanner' })
   // The tool checks and repository selection use independent resources. Overlap the
-  // first scanner download with GitHub discovery on an empty browser profile.
+  // first scanner download with GitHub discovery on an empty data directory.
   const [scanner, bun, connected] = await Promise.all([
     sources
       .scanner()
@@ -644,7 +644,7 @@ async function refresh(
 
 /** Whether a refresh runs now, and the last one that finished. */
 interface RefreshStatus {
-  readonly scanner: { readonly version: string; readonly browser: boolean }
+  readonly scanner: { readonly version: string }
   readonly recent: readonly (RefreshActivity & { readonly at: number })[]
   readonly running:
     | (RefreshRun & { readonly activity: RefreshActivity | null; readonly building?: string })
@@ -742,7 +742,6 @@ class Refresher {
     return {
       scanner: {
         version: OSV_SCANNER.version,
-        browser: this.#sources.engine?.browserGuest !== undefined,
       },
       last: this.#last,
       recent: this.#recent,

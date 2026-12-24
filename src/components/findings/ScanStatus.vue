@@ -3,15 +3,16 @@ import { computed, ref, useId, watch } from 'vue'
 
 import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
+import { importTargetName } from '../../../shared/import-keys.ts'
 import { apiRequest } from '../../composables/api-request.ts'
-import { direct, pages, modeName, modeSummary, routeUnavailable } from '../../composables/engine.ts'
+import { pages } from '../../composables/engine.ts'
 import type { RefreshState } from '../../composables/use-findings.ts'
 import { downloadSbom } from '../../composables/use-imports.ts'
 import { plural } from '../../utils/findings-order.ts'
 import { isRateLimit, localProblem } from '../../utils/github-limit.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
-import { repositoryLabel } from './finding-row.ts'
+import { repositoryLabel, SHORT_SHA } from './finding-row.ts'
 
 const { refresh, repositories, publicRepositories } = defineProps<{
   readonly refresh: RefreshState
@@ -24,7 +25,7 @@ const downloadError = ref('')
 async function download(repository: string): Promise<void> {
   downloadError.value = ''
   try {
-    await downloadSbom(repository, `${repository}.cdx.json`)
+    await downloadSbom(repository, `${importTargetName(repository)}.cdx.json`)
   } catch (error) {
     downloadError.value = error instanceof Error ? error.message : 'Could not download the SBOM.'
   }
@@ -78,6 +79,9 @@ function imageSource(entry: FeedRepository): string {
       return 'Built from Dockerfiles'
     }
     case 'imported': {
+      if (entry.build) {
+        return `Built from ${entry.build.sha.slice(0, SHORT_SHA)}`
+      }
       return entry.importKind === null ? 'Imported SBOM' : imports[entry.importKind]
     }
     case null: {
@@ -109,11 +113,15 @@ const inputs = computed(() => {
   if (contracts.has('bomscan-engine')) {
     names.push('Dockerfile SBOMs')
   }
-  if (contracts.has('imported')) {
+  if (repositories.some((entry) => entry.build)) {
+    names.push('browser builds')
+  }
+  if (repositories.some((entry) => entry.contract === 'imported' && !entry.build)) {
     names.push('imported SBOMs')
   }
   const images = repositories.some((entry) => entry.contract !== null)
-  const label = images ? new Intl.ListFormat('en').format(names) : 'GitHub lockfiles only'
+  const list = new Intl.ListFormat('en').format(names)
+  const label = images ? list.charAt(0).toUpperCase() + list.slice(1) : 'GitHub lockfiles only'
   return { images, label: names.length > 0 ? label : null }
 })
 const matched = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
@@ -131,14 +139,8 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
     >
       <span class="scan-engine"
         ><AppIcon name="engine" />
-        <template v-if="pages"
-          ><strong>{{ modeName }}</strong
-          ><span :class="{ 'scan-warning': routeUnavailable }">{{ modeSummary }}</span></template
-        >
-        <template v-else
-          ><strong>{{ refresh.scanner?.browser ? 'Browser (Linux Wasm)' : 'Server' }}</strong>
-          <span>OSV-Scanner {{ refresh.scanner?.version }}</span></template
-        >
+        <strong>{{ pages ? 'Browser' : 'Server' }}</strong>
+        <span v-if="!pages">OSV-Scanner {{ refresh.scanner?.version }}</span>
       </span>
       <span class="scan-inputs">
         <AppIcon :name="inputs.images ? 'image' : 'lockfile'" />
@@ -168,7 +170,7 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
         <div v-if="refresh.building">{{ refresh.building }}</div>
         <div v-if="!refresh.activity && !refresh.building">Updating findings…</div>
       </div>
-      <button v-if="direct" type="button" class="text-button" @click="cancel">Cancel</button>
+      <button v-if="pages" type="button" class="text-button" @click="cancel">Cancel</button>
       <span class="scan-duration">
         <span v-if="refresh.activity?.total && refresh.activity.total > 1"
           >{{ refresh.activity.current }} of {{ refresh.activity.total }}</span
@@ -193,12 +195,8 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
       </details>
       <p v-if="downloadError" role="alert" class="error">{{ downloadError }}</p>
       <p v-if="pages">
-        {{ direct ? 'OSV API' : `OSV-Scanner ${refresh.scanner?.version}` }} ·
-        {{
-          direct
-            ? 'Files are read on this device. Package identities go to OSV.'
-            : 'The Linux engine runs in this tab.'
-        }}
+        Files stay on this device. Only package names and versions go to OSV.
+        <a class="text-button" href="./pilot/licenses/NOTICE.md">Software notices</a>
       </p>
       <div class="scan-caption">
         <strong>{{
@@ -213,12 +211,12 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
         <div>
           <strong>{{ repositoryLabel(entry.repository) }}</strong>
           <span v-if="entry.matchError" class="scan-warning">{{
-            direct ? 'Scan incomplete' : 'OSV match failed'
+            pages ? 'Scan incomplete' : 'OSV match failed'
           }}</span>
           <span v-else-if="entry.matchedAt">Checked {{ matched.format(entry.matchedAt) }}</span>
           <span v-else class="scan-warning">{{ repositoryIssue(entry) ?? 'Not yet matched' }}</span>
           <button
-            v-if="direct && entry.contract === null && entry.lockfiles.collected"
+            v-if="pages && (entry.build || (entry.contract === null && entry.lockfiles.collected))"
             type="button"
             class="text-button"
             @click="download(entry.repository)"
@@ -254,6 +252,7 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
               : (entry.lockfiles.problem ?? 'Incomplete coverage')
           }}</span>
         </div>
+        <div v-else-if="entry.build">Rebuilt on refresh when its branch has new commits</div>
         <div v-else>Stored snapshot, rechecked without downloading</div>
         <div>
           <b

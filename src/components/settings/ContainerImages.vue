@@ -5,9 +5,8 @@ import { useSettingsSession } from '../../composables/use-settings.ts'
 import { imageReference, projectImage, releaseImages } from '../../utils/project-images.ts'
 import AppIcon from '../app/AppIcon.vue'
 
-const { acrLoginServer, showImports } = defineProps<{
+const { acrLoginServer } = defineProps<{
   readonly acrLoginServer: string | undefined
-  readonly showImports: boolean
 }>()
 const { busy: saving, errors, settings, savePublic, imports } = useSettingsSession()
 const { busy, loading, targets, submitImport, error, feedback, load } = imports
@@ -246,15 +245,8 @@ async function scan(): Promise<void> {
         Add repo
       </button>
     </p>
-    <p
-      v-if="showImports && requestedRepo && errors.public"
-      role="alert"
-      class="settings-feedback error"
-    >
+    <p v-if="requestedRepo && errors.public" role="alert" class="settings-feedback error">
       {{ errors.public }}
-    </p>
-    <p v-if="!showImports" class="settings-help custom-image">
-      <a href="#settings-imports">Manage images and import SBOMs</a>
     </p>
   </section>
 </template>
@@ -345,9 +337,6 @@ async function scan(): Promise<void> {
 .source-repo .text-button,
 .source-repo a {
   margin-left: auto;
-}
-.custom-image {
-  margin-top: 14px;
 }
 @media (--phone) {
   .image-entry,

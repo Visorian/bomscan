@@ -47,7 +47,6 @@ interface RuntimeChoice {
 }
 
 interface ComputedSettings {
-  readonly browser?: true
   /** Where this host runs the engine's builds, and what it lacks when it can't. */
   readonly engine: RuntimeChoice
   readonly repositories: readonly ComputedRepository[]
@@ -105,7 +104,6 @@ function parseRuntimeChoice(value: unknown): RuntimeChoice {
 function parseComputedSettings(value: unknown): ComputedSettings {
   const data = fields(value)
   return {
-    ...(data.get('browser') === true ? { browser: true as const } : {}),
     engine: parseRuntimeChoice(data.get('engine')),
     repositories: array(data.get('repositories')).map((entry) => {
       const repository = fields(entry)

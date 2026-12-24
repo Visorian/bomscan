@@ -1,7 +1,7 @@
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { gitlabCache } from '../pilot/inputs.ts'
 import type { BuildLog, BuildMessage, BuildResult } from '../pilot/messages.ts'
 import type { WorkspaceOption } from '../pilot/pnpm-workspace.ts'
-import type { BuildRequest } from '../pilot/repository.ts'
 
 const goFetchFailure = /\bGet "(https:\/\/[^"\s]+)": net\/http: fetch\(\) failed/gu
 
@@ -58,21 +58,30 @@ export async function buildProject(
   signal.throwIfAborted()
   const worker = new Worker(new URL('pilot/run.js', location.href), { type: 'module' })
   let deadline: ReturnType<typeof setTimeout> | undefined
+  let left = 10 * 60 * 1000
   let completed = false
   try {
     const result = await new Promise<BuildResult>((resolve, reject) => {
-      if (request instanceof File || request.scripts !== 'run') {
-        deadline = setTimeout(
-          () => {
-            reject(
-              new Error(
-                'Reached the ten-minute limit. Choose a smaller directory or a specific entry point.',
-              ),
-            )
-          },
-          10 * 60 * 1000,
-        )
+      let started = 0
+      function resume(): void {
+        if (!(request instanceof File) && request.scripts === 'run') {
+          return
+        }
+        started = Date.now()
+        deadline = setTimeout(() => {
+          reject(
+            new Error(
+              'Reached the ten-minute limit. Choose a smaller directory or a specific entry point.',
+            ),
+          )
+        }, left)
       }
+      /** Waiting for an answer does not count toward the limit. */
+      function pause(): void {
+        clearTimeout(deadline)
+        left -= Date.now() - started
+      }
+      resume()
       signal.addEventListener(
         'abort',
         () => {
@@ -85,11 +94,15 @@ export async function buildProject(
       })
       worker.addEventListener('message', ({ data }: MessageEvent<BuildMessage>) => {
         if ('approval' in data) {
+          pause()
           approve(data.approval, (allow) => {
+            resume()
             worker.postMessage(allow ? data.approval : null, [])
           })
         } else if ('workspaces' in data) {
+          pause()
           choose(data.workspaces, (path) => {
+            resume()
             worker.postMessage(path, [])
           })
         } else if ('log' in data) {

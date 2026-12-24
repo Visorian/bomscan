@@ -5,7 +5,6 @@
  * unkernel Linux guest, which needs Node 24 with JSPI, Git and flock instead of the checks below.
  * `auto`, the default, picks native when this host passes the native check, else unkernel when the
  * runner works, once per process.
- * In the browser the server already runs in the arm64 guest and calls its engine directly.
  * Local builds need Linux 6.8 or newer with unprivileged user namespaces (rootless overlayfs
  * comes with that kernel), subordinate IDs with `newuidmap` and `newgidmap`, and Git for the build
  * context. When installed, Syft must match the pinned patched build or official release.
@@ -49,8 +48,6 @@ interface ComputedEngine {
   readonly runtime?: RuntimeSetting
   /** engine-vm's executable, which runs computed builds when the runtime is unkernel. */
   readonly runner?: string
-  /** Supplied by the browser launcher when this server is already inside the guest. */
-  readonly browserGuest?: GuestRuntime
   /** Current repository or service in the refresh's build worker. */
   readonly onBuild?: (description: string | null) => void
   /** Candidate for fallback scans. An empty path disables Syft. */
@@ -115,11 +112,9 @@ function computedPlatform(engine: ComputedEngine): string {
   return unkernel(engine) ? 'linux/arm64' : 'linux/amd64'
 }
 
-/** Only hosts outside the guest launch engine-vm. */
+/** The executable computed builds call: engine-vm when they run in its guest. */
 function computedExecutable(engine: ComputedEngine): string {
-  return unkernel(engine) && engine.browserGuest === undefined
-    ? (engine.runner ?? engine.executable)
-    : engine.executable
+  return unkernel(engine) ? (engine.runner ?? engine.executable) : engine.executable
 }
 
 /**
@@ -235,22 +230,7 @@ function guestRuntime(answer: ReadonlyMap<string, unknown>): GuestRuntime {
   }
 }
 
-function runtimeFromEnvironment(
-  root: string,
-): Pick<ComputedEngine, 'runtime' | 'runner' | 'browserGuest'> {
-  if (process.env['BOMSCAN_BROWSER_BUILD'] === '1') {
-    try {
-      const guest = fields(parse(string(process.env['BOMSCAN_BROWSER_GUEST'])))
-      if (guest.get('name') !== 'unkernel') {
-        throw new TypeError('Unknown guest runtime.')
-      }
-      return { browserGuest: guestRuntime(guest), runtime: 'unkernel' }
-    } catch (error) {
-      throw new Error('BOMSCAN_BROWSER_GUEST must identify the running unkernel guest.', {
-        cause: error,
-      })
-    }
-  }
+function runtimeFromEnvironment(root: string): Pick<ComputedEngine, 'runtime' | 'runner'> {
   const runtime = parseEngineRuntime(process.env['BOMSCAN_ENGINE_RUNTIME'])
   return runtime === 'native'
     ? {}
@@ -629,9 +609,8 @@ async function missingUnkernelPrerequisites(engine: ComputedEngine): Promise<str
  * only when AppArmor restricts unprivileged user namespaces.
  */
 async function missingLocalPrerequisites(engine: ComputedEngine): Promise<string[]> {
-  const browser = engine.browserGuest !== undefined
-  if (platform() !== 'linux' || arch() !== (browser ? 'arm64' : 'x64')) {
-    return [`Linux on ${browser ? 'arm64' : 'amd64'} (this server runs on ${platform()} ${arch()})`]
+  if (platform() !== 'linux' || arch() !== 'x64') {
+    return [`Linux on amd64 (this server runs on ${platform()} ${arch()})`]
   }
   const engineFound = await executable(engine.executable)
   const [namespaces, subordinate, uidmap, gidmap, git, flock, syft] = await Promise.all([
@@ -658,7 +637,7 @@ async function missingLocalPrerequisites(engine: ComputedEngine): Promise<string
 
 /** What this host lacks to run computed builds with `runtime`. */
 async function missingFor(engine: ComputedEngine, runtime: EngineRuntime): Promise<string[]> {
-  return runtime === 'unkernel' && engine.browserGuest === undefined
+  return runtime === 'unkernel'
     ? await missingUnkernelPrerequisites(engine)
     : await missingLocalPrerequisites(engine)
 }
@@ -757,7 +736,7 @@ async function chosenEngine(engine: ComputedEngine): Promise<ComputedEngine> {
  */
 async function toolIdentities(given: ComputedEngine): Promise<ToolIdentities> {
   const engine = await chosenEngine(given)
-  if (unkernel(engine) && engine.browserGuest === undefined) {
+  if (unkernel(engine)) {
     const tools = await runnerIdentities(engine.runner ?? '')
     return engine.syft === '' ? { engine: tools.engine, runtime: tools.runtime } : tools
   }
@@ -772,7 +751,6 @@ async function toolIdentities(given: ComputedEngine): Promise<ToolIdentities> {
   ])
   return {
     engine: { sha256: engineSha256, version },
-    ...(engine.browserGuest === undefined ? {} : { runtime: engine.browserGuest }),
     ...(syft.tool === undefined ? {} : { syft: syft.tool }),
   }
 }

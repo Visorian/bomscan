@@ -22,7 +22,7 @@ const failed = {
 
 const status = (name: string) =>
   Response.json({
-    scanner: { browser: true, version: '2.7.1' },
+    scanner: { version: '2.7.1' },
     recent: [],
     running: null,
     last: {

@@ -1,11 +1,9 @@
 import type { SettingsService } from './settings.ts'
 
 export interface ApplicationStatus {
-  readonly browserBuild?: true
   readonly runtime: {
     readonly name: 'Bun' | 'Node.js' | 'Browser'
     readonly version: string
-    readonly browser?: true
     readonly acrLoginServer?: string
   }
   readonly github: {
@@ -14,10 +12,6 @@ export interface ApplicationStatus {
     readonly connected: boolean
     readonly publicRepositories?: true
   }
-}
-
-export function isBrowserBuild(): boolean {
-  return process.env['BOMSCAN_BROWSER_BUILD'] === '1'
 }
 
 // Azure can append a DNS hash to the registry name. Never publish a URL or credentials.
@@ -29,11 +23,9 @@ export function applicationStatus(
   login?: string | null,
 ): ApplicationStatus {
   const bun = process.versions['bun']
-  const browser = isBrowserBuild()
   const acrLoginServer = process.env['BOMSCAN_ACR_LOGIN_SERVER']?.trim().toLowerCase()
   const connected = settings.configured()
   return {
-    ...(browser ? { browserBuild: true } : {}),
     github: {
       connected,
       ...(connected && settings.read().github.auth === 'token'
@@ -47,8 +39,7 @@ export function applicationStatus(
     runtime: {
       name: bun === undefined ? 'Node.js' : 'Bun',
       version: bun ?? process.versions.node,
-      ...(browser ? { browser: true as const } : {}),
-      ...(!browser && acrLoginServer !== undefined && acrHostname.test(acrLoginServer)
+      ...(acrLoginServer !== undefined && acrHostname.test(acrLoginServer)
         ? { acrLoginServer }
         : {}),
     },

@@ -1,8 +1,8 @@
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { fields, optional } from '../../shared/json.ts'
 import { packageAt } from './javascript-npm.ts'
 import { javascriptPlan } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
-import type { BuildRequest } from './repository.ts'
 
 type Files = ReadonlyMap<string, Uint8Array>
 type Scripts = ReadonlyMap<string, unknown>
