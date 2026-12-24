@@ -127,7 +127,7 @@ export function workspacePins(plan: WorkspacePlan, path: string): Map<string, Pr
           continue
         }
         if (version.startsWith('link:')) {
-          const linked = workspaceLink(owner, version, importers)
+          const linked = workspaceLink(owner, version, (dir) => importers.has(dir))
           pending.set(linked, { entry: importers.get(linked), owner: linked })
           continue
         }

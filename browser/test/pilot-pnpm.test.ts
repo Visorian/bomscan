@@ -168,6 +168,37 @@ test('links declared workspaces including sibling imports without registry reque
   )
 })
 
+test('links the root package and overridden directories outside the workspace', async () => {
+  const source = project()
+  const plugin = archive('plugin')
+  source.writeFile('package.json', '{"bin":{"root":"./dist/cli.mjs"}}')
+  source.writeFile('examples/app/package.json', '{}')
+  source.writeFile('shims/parser/package.json', '{}')
+  await install(
+    source,
+    {
+      ...onePlugin(plugin),
+      importers: {
+        '.': { dependencies: { parser: { version: 'link:shims/parser' } } },
+        'examples/app': {
+          dependencies: { plugin: { version: '1.0.0' }, root: { version: 'link:../..' } },
+        },
+      },
+      snapshots: { 'plugin@1.0.0': { dependencies: { parser: 'link:shims/parser' } } },
+    },
+    new Map([[pluginURL, plugin]]),
+  )
+  const shim = '/tmp/project/shims/parser'
+  assert.equal(source.readlink('node_modules/parser'), shim)
+  const target = local(source.readlink('examples/app/node_modules/plugin'))
+  assert.equal(source.readlink(`${target.slice(0, -'plugin'.length)}parser`), shim)
+  assert.equal(source.readlink('examples/app/node_modules/root'), '/tmp/project/.')
+  assert.equal(
+    source.readlink('examples/app/node_modules/.bin/root'),
+    '/tmp/project/./dist/cli.mjs',
+  )
+})
+
 const invalidLink = /Invalid pnpm workspace link/u
 const invalidRegistry = /registry tarball/u
 const invalidTar = /Unsupported npm tar entry/u
@@ -180,6 +211,11 @@ test('rejects workspace escapes and foreign tarball URLs before downloading', as
     importers: { '.': { dependencies: { tool: { version: 'link:../tool' } } } },
   }
   await assert.rejects(install(project(), badLink, new Map()), invalidLink)
+  const missing = {
+    lockfileVersion: '9.0',
+    importers: { '.': { dependencies: { tool: { version: 'link:shims/tool' } } } },
+  }
+  await assert.rejects(install(project(), missing, new Map()), invalidLink)
   const badURL = {
     ...onePlugin(archive('plugin')),
     packages: {
