@@ -42,8 +42,8 @@ func Start(cmd *exec.Cmd) error {
 }
 
 // WatchParent ends the engine with SIGTERM when the process that started it dies, even by SIGKILL,
-// so the engine stops its build and removes its scratch as on a requested stop. The worker and
-// every RUN are bound to the engine by their own parent-death signal. With ParentEnv set, an
+// so the engine stops its build and removes its scratch as on a requested stop. The worker arms
+// its own parent-death signal in InitMapped, and its death ends every RUN. With ParentEnv set, an
 // engine whose parent died before the signal was armed has been reparented and exits.
 func WatchParent() error {
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGTERM), 0, 0, 0); err != nil {
@@ -67,9 +67,11 @@ func Enter(ctx context.Context, idMap IDMap, args []string, stdin io.Reader, std
 	}
 	defer r.Close()
 	defer w.Close()
+	// Pdeathsig must stay unset with CLONE_NEWPID. Go's child then sees parent PID 0, takes
+	// its parent for dead and kills itself. Linux ignores that for a namespace's init, gVisor
+	// does not. The worker instead waits on the barrier and arms the signal in InitMapped.
 	attributes := &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
-		Pdeathsig:  syscall.SIGKILL,
 	}
 	entry := "__worker"
 	selfMapped := idMap == MapDirect || idMap == MapSingle
@@ -92,7 +94,7 @@ func Enter(ctx context.Context, idMap IDMap, args []string, stdin io.Reader, std
 		return unavailable("start rootless builder: %w (the kernel, seccomp and AppArmor must allow user namespaces)", err)
 	}
 	if selfMapped {
-		return cmd.Wait()
+		return waitWorker(ctx, cmd)
 	}
 	mapErr := mapIDs(ctx, cmd.Process.Pid)
 	if mapErr == nil {
@@ -103,7 +105,18 @@ func Enter(ctx context.Context, idMap IDMap, args []string, stdin io.Reader, std
 		_ = cmd.Wait() // Reports only the kill.
 		return errors.Join(killErr, unavailable("--id-map helpers: %w", mapErr))
 	}
-	return cmd.Wait()
+	return waitWorker(ctx, cmd)
+}
+
+// waitWorker explains the end of a worker that a signal kept from reporting an error.
+func waitWorker(ctx context.Context, cmd *exec.Cmd) error {
+	err := cmd.Wait()
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && ctx.Err() == nil {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return fmt.Errorf("the build worker was killed, for example at a memory limit or by its sandbox: %w", err)
+		}
+	}
+	return err
 }
 
 func mapIDs(ctx context.Context, pid int) error {
@@ -252,9 +265,10 @@ func Run(ctx context.Context, spec RunSpec, stderr io.Writer) error {
 	// The spec is small, but use a writer goroutine so a pipe's capacity cannot deadlock Start.
 	cmd := exec.CommandContext(ctx, executable, "__run")
 	cmd.ExtraFiles, cmd.Stdout, cmd.Stderr = []*os.File{r, setupW}, stderr, stderr
+	// Without Pdeathsig, for the reason in Enter. This process is init of the build PID
+	// namespace, so the kernel ends the child with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags: unix.CLONE_NEWNS | unix.CLONE_NEWPID | unix.CLONE_NEWIPC | unix.CLONE_NEWUTS,
-		Pdeathsig:  syscall.SIGKILL,
 	}
 	if spec.Network == NetworkNone {
 		cmd.SysProcAttr.Cloneflags |= unix.CLONE_NEWNET

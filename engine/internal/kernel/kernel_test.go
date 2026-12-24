@@ -51,11 +51,12 @@ func TestMain(m *testing.M) {
 		switch os.Args[1] {
 		case "__worker":
 			if err := InitWorker(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 		case "__engine":
 			// Stands in for the outer engine process that the test kills.
-			if err := Enter(context.Background(), MapHelpers, os.Args[2:], nil, os.Stdout, os.Stderr); err != nil {
+			if err := Enter(context.Background(), IDMap(os.Args[2]), os.Args[3:], nil, os.Stdout, os.Stderr); err != nil {
 				os.Exit(1)
 			}
 			os.Exit(0)
@@ -64,6 +65,7 @@ func TestMain(m *testing.M) {
 			os.Exit(0)
 		case "__mapped":
 			if err := InitMapped(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
 			}
 			if len(os.Args) > 2 && os.Args[2] == "sleep" {
@@ -148,7 +150,39 @@ func TestKilledEngineTerminatesWorker(t *testing.T) {
 	if os.Getenv("BOMSCAN_E2E_SYFT") == "" {
 		t.Skip("enable native executor checks with BOMSCAN_E2E_SYFT")
 	}
-	engine := exec.Command(os.Args[0], "__engine", "sleep")
+	for _, idMap := range []IDMap{MapHelpers, MapSingle} {
+		t.Run(string(idMap), func(t *testing.T) { killEngine(t, idMap) })
+	}
+}
+
+// The worker has no parent-death signal until InitMapped arms it. An engine that
+// dies earlier has closed the barrier.
+func TestWorkerStopsWithoutItsEngine(t *testing.T) {
+	for entry, want := range map[string]string{
+		"__worker": "wait for UID mapping: unexpected EOF",
+		"__mapped": "engine process exited before the builder started",
+	} {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(os.Args[0], entry, "sleep")
+		cmd.ExtraFiles = []*os.File{r}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		output, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(output), want) {
+			t.Errorf("%s: %v, want %q in:\n%s", entry, err, want, output)
+		}
+		if err := r.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+func killEngine(t *testing.T, idMap IDMap) {
+	engine := exec.Command(os.Args[0], "__engine", string(idMap), "sleep")
 	stdout, err := engine.StdoutPipe()
 	if err != nil {
 		t.Fatal(err)

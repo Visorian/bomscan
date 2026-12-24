@@ -90,6 +90,13 @@ func restrict(limits string, command []string) error {
 				{Code: unix.BPF_JMP | unix.BPF_JGT | unix.BPF_K, K: unix.SYS_FSPICK, Jt: 1}, verdict(missing),
 				verdict(allow),
 			}
+		case "init-kill":
+			// gVisor lets the init of a PID namespace kill itself, which Linux ignores.
+			// The arguments of kill(2) are its PID there and the signal.
+			filter = []unix.SockFilter{
+				load(0), unless(unix.SYS_KILL, 5), load(16), unless(1, 3), load(24), unless(uint32(unix.SIGKILL), 1),
+				verdict(unix.SECCOMP_RET_KILL_PROCESS), verdict(allow),
+			}
 		case "devpts":
 			// The fourth argument of mount(2) holds flags only devpts is mounted with.
 			filter = []unix.SockFilter{
@@ -271,7 +278,7 @@ func TestLayersWithoutTheMountAPI(t *testing.T) {
 	options := []string{"check-namespaces", "--cache", w.cache, "--id-map", "single", "--run-network", "none", "--layers"}
 	for _, tc := range []struct{ name, limits, layers, want string }{
 		{"overlay names the missing call", "mount-api", "overlay", "fsopen: function not implemented"},
-		{"copy", "mount-api", "copy", ""},
+		{"copy", "mount-api,init-kill", "copy", ""},
 		{"copy without devpts", "devpts", "copy", "/dev/pts"},
 		{"copy with denied network namespaces", "network", "copy", "RUN namespaces"},
 	} {
@@ -292,7 +299,7 @@ func TestLayersWithoutTheMountAPI(t *testing.T) {
 
 func TestRestrictedExample(t *testing.T) {
 	w := newRestrictedWorkers(t)
-	worker := limited(w.restricted, "mount-api")
+	worker := limited(w.restricted, "mount-api,init-kill")
 	build := func(layers string) (string, string, error) {
 		args := []string{"build", "--syft=", "--cache", w.cache, "--output", filepath.Join(w.workspace, layers),
 			"--id-map", "single", "--run-network", "none", "--layers", layers}
