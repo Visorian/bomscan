@@ -1,23 +1,5 @@
 # Changelog
 
-## [0.10.0](https://github.com/Visorian/bomscan/compare/v0.9.0...v0.10.0) (2026-12-24)
-
-
-### Features
-
-* **client:** bundle compiler-built libraries from source in automatic mode ([#74](https://github.com/Visorian/bomscan/issues/74)) ([86eafcf](https://github.com/Visorian/bomscan/commit/86eafcfd3c874bf4173bbb9e5f6bda98b081338a)), closes [#52](https://github.com/Visorian/bomscan/issues/52)
-* **client:** manage repositories in Findings and remove the Tailscale mode ([#85](https://github.com/Visorian/bomscan/issues/85)) ([7eaf24c](https://github.com/Visorian/bomscan/commit/7eaf24cddeea705d7439e2b67930ec0940357375))
-* **engine:** record Rust crates selected by cargo install --path ([#82](https://github.com/Visorian/bomscan/issues/82)) ([0f53041](https://github.com/Visorian/bomscan/commit/0f53041f51cb6aea23d18628f1385deea26af162)), closes [#76](https://github.com/Visorian/bomscan/issues/76)
-* **engine:** record Rust crates without compiling eligible binaries ([#77](https://github.com/Visorian/bomscan/issues/77)) ([c2dc64a](https://github.com/Visorian/bomscan/commit/c2dc64acecd593cc9660aa839d7c47a469e430e3)), closes [#51](https://github.com/Visorian/bomscan/issues/51)
-* **engine:** support copied layers on restricted Linux workers ([#84](https://github.com/Visorian/bomscan/issues/84)) ([42b392d](https://github.com/Visorian/bomscan/commit/42b392d9e446a0c3c263501d048af177a49fd3c7))
-
-
-### Bug Fixes
-
-* **client:** skip unused source links in browser builds ([#73](https://github.com/Visorian/bomscan/issues/73)) ([cb6c9cb](https://github.com/Visorian/bomscan/commit/cb6c9cb3c27d8851792e949e772d517beb6d336c)), closes [#53](https://github.com/Visorian/bomscan/issues/53)
-* **release:** publish approved Release Please merges automatically ([#78](https://github.com/Visorian/bomscan/issues/78)) ([90b660e](https://github.com/Visorian/bomscan/commit/90b660e06cda4c1a8c3dde47e532bb022869ec92)), closes [#62](https://github.com/Visorian/bomscan/issues/62)
-* **server:** update OSV-Scanner to 2.8.1 and preserve Yarn package names ([#75](https://github.com/Visorian/bomscan/issues/75)) ([da3b3c1](https://github.com/Visorian/bomscan/commit/da3b3c1fa76bd82fefe1ce2db360027e8a8e66e3)), closes [#54](https://github.com/Visorian/bomscan/issues/54)
-
 ## [0.9.0](https://github.com/Visorian/bomscan/compare/v0.8.0...v0.9.0) (2026-12-23)
 
 
