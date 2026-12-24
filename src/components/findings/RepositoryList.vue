@@ -3,21 +3,30 @@ import { computed } from 'vue'
 
 import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
+import { isImportStorageKey } from '../../../shared/import-keys.ts'
 import type { FindingCounts } from '../../utils/findings-filters.ts'
 import { plural, severities } from '../../utils/findings-order.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
-import { repositoryDisplayName, repositoryLabel, SHORT_SHA } from './finding-row.ts'
+import { repositoryDisplayName, SHORT_SHA } from './finding-row.ts'
+import RepositoryMenu from './RepositoryMenu.vue'
 
-const { counts, picked, repositories } = defineProps<{
+const { counts, owners, picked, repositories } = defineProps<{
   /** Open findings of every repository, whatever else is picked. */
   readonly counts: FindingCounts
   readonly picked: string | null
+  /** Owners selected as a whole, whose repositories can't be removed one by one. */
+  readonly owners: readonly string[]
   readonly repositories: readonly FeedRepository[]
   readonly refreshing: boolean
   readonly refreshTarget: string | null
 }>()
-const emit = defineEmits<{ repository: [name: string | null]; refresh: [name: string] }>()
+const emit = defineEmits<{
+  repository: [name: string | null]
+  refresh: [name: string]
+  reset: [name: string]
+  remove: [name: string]
+}>()
 
 const byName = computed(() => new Map(repositories.map((entry) => [entry.repository, entry])))
 const most = computed(() => Math.max(1, ...counts.repositories.map((entry) => entry.total ?? 0)))
@@ -25,6 +34,16 @@ const anyResults = computed(() => counts.repositories.some((entry) => entry.tota
 
 /** The source, freshness and known gaps of the repository's image findings. */
 function images(entry: FeedRepository | undefined): { text: string; gap: boolean } | null {
+  if (entry?.build) {
+    const { request, sha, workspace } = entry.build
+    const parts = [
+      sha.slice(0, SHORT_SHA),
+      request.ref,
+      workspace ?? request.directory,
+      request.entry,
+    ]
+    return { gap: entry.imageError !== null, text: parts.filter(Boolean).join(' · ') }
+  }
   if (entry === undefined || entry.imageState === 'none') {
     return null
   }
@@ -126,9 +145,7 @@ function short(name: string): string {
           <span class="repository-name"
             ><span class="repository-owner">{{ owner(entry.repository) }}</span
             ><b>{{ short(entry.repository) }}</b
-            ><template v-if="byName.get(entry.repository)?.contract === 'imported'">
-              (imported)</template
-            ></span
+            ><template v-if="isImportStorageKey(entry.repository)"> (imported)</template></span
           >
           <span class="repository-total">{{ entry.total ?? '—' }}</span>
           <span v-if="entry.total !== null" class="repository-bar" aria-hidden="true"
@@ -154,23 +171,22 @@ function short(name: string): string {
               v-if="images(byName.get(entry.repository))"
               class="repository-fact"
               :data-gap="images(byName.get(entry.repository))?.gap"
-              ><AppIcon name="image" />{{ images(byName.get(entry.repository))?.text }}</span
+              :title="byName.get(entry.repository)?.build ? 'Built in this browser' : undefined"
+              ><AppIcon :name="byName.get(entry.repository)?.build ? 'engine' : 'image'" />{{
+                images(byName.get(entry.repository))?.text
+              }}</span
             >
           </span>
         </button>
-        <button
-          type="button"
-          class="button button-icon repository-refresh"
-          :aria-label="`Refresh ${repositoryLabel(entry.repository)}`"
-          :title="`Refresh ${repositoryLabel(entry.repository)}`"
-          :aria-disabled="refreshing"
-          @click="refreshing ? undefined : emit('refresh', entry.repository)"
-        >
-          <AppIcon
-            name="refresh"
-            :class="{ spinning: refreshing && refreshTarget === entry.repository }"
-          />
-        </button>
+        <RepositoryMenu
+          :repository="entry.repository"
+          :whole-owner="owners.find((name) => entry.repository.startsWith(`${name}/`))"
+          :busy="refreshing"
+          :spinning="refreshing && refreshTarget === entry.repository"
+          @refresh="emit('refresh', entry.repository)"
+          @reset="emit('reset', entry.repository)"
+          @remove="emit('remove', entry.repository)"
+        />
       </li>
     </ul>
   </nav>

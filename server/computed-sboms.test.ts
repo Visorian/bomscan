@@ -7,10 +7,8 @@ import { fileURLToPath } from 'node:url'
 import type { Database } from '@tursodatabase/database'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
-import { parseComputedSettings } from '../shared/computed-model.ts'
 import { array, fields, parse, string } from '../shared/json.ts'
 import type { CheckedOut } from './build-context.ts'
-import { computedSettings, updateComputedSettings } from './computed-api.ts'
 import { engineFromEnvironment } from './computed-engine.ts'
 import type { ComputedEngine, ToolIdentities } from './computed-engine.ts'
 import { commitFile, createFixtureRepository, removeScratch, TAG } from './computed-fixture.ts'
@@ -432,36 +430,6 @@ const GUEST = {
   name: 'unkernel',
   sdk: { version: '0.2.0-261128-df6d726' },
 } as const
-
-it('requires a separate browser opt-in to build over CI and keeps CI on failure', async () => {
-  const branch = 'feat/plan-1-bomscan'
-  const engine: ComputedEngine = { ...absentEngine(), browserGuest: GUEST, runtime: 'unkernel' }
-  const refresh = async () =>
-    await refreshOn('image-sboms.json', branch, recorded.checkout.commit, engine)
-  await storeRecorded()
-  expect((await refresh()).computed.status).toBe('ci')
-  const sources = { database, engine, settings: { selection: () => selection } }
-  const initial = parseComputedSettings(await computedSettings(sources))
-  expect(initial).toMatchObject({
-    browser: true,
-    repositories: [{ authoritative: SBOMS, enabled: false, repository }],
-  })
-  const choice = { directories: [], enabled: true, excluded: [], repository }
-  const updated = parseComputedSettings(
-    await updateComputedSettings(sources, { changes: [choice] }),
-  )
-  expect(updated.repositories[0]?.enabled).toBe(true)
-  const result = await refresh()
-  expect(result.artifact).toBe('none')
-  expect(result.computed.status).toBe('failed')
-  await expect(imageInventory(database, repository)).resolves.toMatchObject({
-    inventory: { contract: SBOMS },
-    stale: true,
-  })
-  await updateComputedSettings(sources, { changes: [{ ...choice, enabled: false }] })
-  expect((await refresh()).computed.status).toBe('ci')
-  expect((await imageInventory(database, repository)).stale).toBe(false)
-})
 
 /** The recorded receipt, as the engine writes it for an arm64 build. */
 function arm64Receipt(): string {

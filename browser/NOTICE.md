@@ -2,48 +2,17 @@
 
 The browser build serves bomscan's own code together with the third-party software below. bomscan's own code is in the [Visorian/bomscan](https://github.com/Visorian/bomscan) repository.
 
-Direct browser builds for Python and Rust read dependency files in a web worker. The worker uses [smol-toml](smol-toml.txt) (BSD-3-Clause) to parse Cargo, uv and Poetry files.
+Browser builds for Python and Rust read dependency files in a web worker. The worker uses [smol-toml](smol-toml.txt) (BSD-3-Clause) to parse Cargo, uv and Poetry files.
 
-Other browser builds use unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The browser fetches project inputs from GitHub, GitLab, the public Go module mirror and npm. Only Tailscale mode uses the Debian image and downloads software inside the Debian guest.
+Other browser builds use unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The browser fetches project inputs from GitHub, GitLab, the public Go module mirror and npm.
 
 ## unkernel
 
-The [unkernel](https://github.com/pithings/unkernel) SDK, version `0.3.0-261211-8c60aa6`, from source commit [`8c60aa603a3e57e385b2abc7217702faf9a6cf81`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81). The npm package is `MIT AND GPL-2.0-only`. The JavaScript SDK in `loader.js` and the direct build workers uses the MIT license ([unkernel/LICENSE-MIT](unkernel/LICENSE-MIT)).
+The [unkernel](https://github.com/pithings/unkernel) SDK, version `0.3.0-261211-8c60aa6`, from source commit [`8c60aa603a3e57e385b2abc7217702faf9a6cf81`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81). The npm package is `MIT AND GPL-2.0-only`. The JavaScript SDK in the build workers uses the MIT license ([unkernel/LICENSE-MIT](unkernel/LICENSE-MIT)).
 
 - **The kernel bundle** `unkernel.wasm`, SHA-256 `462be42ae29e3b0797dbb49fd55bf1a092d8b7f31c4dcd781c42038edd52d61b`, served unmodified from that npm package. It holds Linux 7.3 with unkernel's patches (GPL-2.0-only, [unkernel/LICENSE](unkernel/LICENSE)) and BusyBox 1.37.0 (GPL-2.0) in its base initramfs. The source of the kernel and its patches is in [`kernel/`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81/kernel) at that commit, and the BusyBox package is pinned in [`guest/base/pins.sh`](https://github.com/pithings/unkernel/blob/8c60aa603a3e57e385b2abc7217702faf9a6cf81/guest/base/pins.sh), with its source at <https://busybox.net> and in Alpine's [aports](https://gitlab.alpinelinux.org/alpine/aports/-/tree/master/main/busybox).
-- **The Debian image** `distros/debian-13.7-f690ed220a14dcec.erofs`, SHA-256 `15c80aff5089bf6cbcd82964bcecafa1bea5086aa526170bcbd4974b947cdf78`, served unmodified from the release asset `debian.erofs` of [unkernel v0.3.0-261211-8c60aa6](https://github.com/pithings/unkernel/releases/tag/v0.3.0-261211-8c60aa6). It holds Debian 13 packages, which keep their own licenses (`/usr/share/doc/*/copyright` in the guest); their source is in the Debian archive for trixie, such as <https://sources.debian.org>. The image's recipe is in [`guest/`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81/guest) at that commit. The files unkernel adds are listed with their licenses in `/usr/share/licenses/unkernel` in the guest.
-
-Bomscan patches the JavaScript SDK's `fetchOver` function so it forwards request data to the guest when Firefox omits `Request.body`.
 
 unkernel's own list of third-party software, with the notices its licenses ask for, is [unkernel/THIRD-PARTY.md](unkernel/THIRD-PARTY.md).
-
-## Dashboard and guest communication
-
-The service worker `sw.js` and the guest API client in `loader.js` are adapted from unkernel's `web/public/vm-sw.js` and `web/src/preview.ts` at [commit `3ef745b`](https://github.com/pithings/unkernel/tree/3ef745b6d1bbe3c0af1f96cb0ed5591bf7ea2d56) under the MIT license.
-
-```
-MIT License
-
-Copyright (c) 2026 Pooya Parsa <pooya@pi0.io>
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
 
 ## Browser archive scanner
 
@@ -139,7 +108,3 @@ ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## Downloads inside the Tailscale guest
-
-The guest installs Git, uidmap and e2fsprogs with their dependencies from the Debian archive. Their license notices are in `/usr/share/doc/*/copyright` in the guest. During setup the guest downloads [Bun](https://github.com/oven-sh/bun) 1.4.5 for linux/arm64 (MIT, with its bundled components' licenses) and bomscan's production dependencies from npm under their own licenses. On first use it downloads [osv-scanner](https://github.com/google/osv-scanner) 2.7.1 for linux/arm64 (Apache-2.0). The guest disk keeps these downloads.

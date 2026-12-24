@@ -31,10 +31,7 @@
         Build arguments, secrets and other Git history are not part of it, and they can change
         stamped versions.
       </li>
-      <li>
-        Published image SBOMs take precedence unless you explicitly select a Dockerfile scan in the
-        browser.
-      </li>
+      <li>Published image SBOMs take precedence.</li>
     </ul>
   </details>
 </template>

@@ -1,12 +1,11 @@
 <script setup lang="ts" vapor>
-import { direct, canRunLinux, buildRunning, modeOpen } from '../../composables/engine.ts'
+import { pages } from '../../composables/engine.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
 import GitHubSignIn from './GitHubSignIn.vue'
 import SecretField from './SecretField.vue'
 import SettingsSection from './SettingsSection.vue'
 
-const { browser, connected, login } = defineProps<{
-  readonly browser: boolean
+const { connected, login } = defineProps<{
   readonly connected: boolean
   readonly login: string | undefined
 }>()
@@ -20,7 +19,7 @@ function useCurrentAddress(): void {
 
 <template>
   <SettingsSection
-    v-if="direct"
+    v-if="pages"
     anchor="settings-github"
     title="GitHub access"
     :dirty="githubDirty"
@@ -31,8 +30,8 @@ function useCurrentAddress(): void {
     @save="saveGithub"
   >
     <template #description>
-      Use a personal access token (PAT) to raise the GitHub API limit for lockfile scans. Direct
-      browser builds always use public access.
+      Use a personal access token (PAT) to raise the GitHub API limit for lockfile scans. Builds
+      always use public access.
     </template>
     <SecretField
       v-model="github.personalAccessToken"
@@ -44,20 +43,9 @@ function useCurrentAddress(): void {
       Use a token with public read access. It goes directly to GitHub and stays in memory until you
       reload or close this tab.
     </p>
-    <p v-if="canRunLinux" class="settings-help">
-      For GitHub sign-in, private repositories or published Actions artifacts,
-      <button type="button" class="text-button" :disabled="buildRunning" @click="modeOpen = true">
-        choose Tailscale</button
-      >.
-    </p>
-    <p v-else class="settings-help">
-      GitHub sign-in and private repository connections require the Linux engine on a supported
-      browser.
-    </p>
   </SettingsSection>
   <template v-else>
     <GitHubSignIn
-      :browser="browser"
       :login="login"
       :token-configured="
         settings?.github.auth === 'token' && settings.github.hasPersonalAccessToken
@@ -78,7 +66,7 @@ function useCurrentAddress(): void {
       >
         <template #description>
           Use a token for public API requests or connect private repositories and GitHub Actions.
-          After saving, choose <a href="#settings-repositories">repositories</a> to scan.
+          After saving, choose <a href="#repositories">repositories</a> to scan.
         </template>
         <label class="settings-field settings-narrow">
           <span>Authentication</span>
@@ -103,7 +91,7 @@ function useCurrentAddress(): void {
             :saved="settings?.github.hasPrivateKey === true"
             multiline
           />
-          <details v-if="!browser" class="settings-browser" :open="github.clientId !== ''">
+          <details class="settings-browser" :open="github.clientId !== ''">
             <summary>Connect through the browser (optional)</summary>
             <div class="settings-browser-body">
               <p class="settings-help">
@@ -152,9 +140,8 @@ function useCurrentAddress(): void {
           />
         </template>
         <p class="settings-help">
-          Credentials are stored encrypted
-          {{ browser ? 'in this browser’s VM' : 'on this server' }}. Leave a secret blank to keep
-          its saved value.
+          Credentials are stored encrypted on this server. Leave a secret blank to keep its saved
+          value.
         </p>
       </SettingsSection>
     </details>

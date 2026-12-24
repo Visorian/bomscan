@@ -2,7 +2,7 @@
   "name": "bomscan-browser",
   "version": "0.1.0",
   "private": true,
-  "description": "Builds and scans projects in the browser with an optional Tailscale Linux guest.",
+  "description": "Builds and scans projects in the browser.",
   "type": "module",
   "scripts": {
     "build": "bun scripts/build.ts && bun run build:pilot",
@@ -12,13 +12,10 @@
     "fmt:check": "cd .. && node_modules/.bin/oxfmt --check browser",
     "lint": "../node_modules/.bin/oxlint -c lint.config.ts",
     "serve": "bun scripts/serve.ts",
-    "typecheck": "../node_modules/.bin/tsc -p . && ../node_modules/.bin/tsc -p sw"
+    "typecheck": "../node_modules/.bin/tsc -p ."
   },
   "dependencies": {
     "smol-toml": "1.9.1",
     "unkernel": "0.3.0-261211-8c60aa6"
-  },
-  "patchedDependencies": {
-    "unkernel@0.3.0-261211-8c60aa6": "patches/unkernel@0.3.0-261211-8c60aa6.patch"
   }
 }

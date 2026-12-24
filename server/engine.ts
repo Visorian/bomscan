@@ -5,7 +5,6 @@ import { readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { array, boolean, fields, parse, string } from '../shared/json.ts'
-import type { GuestRuntime } from './image-artifacts.ts'
 
 const MAX_RECEIPT_BYTES = 1_048_576
 const MAX_SBOM_BYTES = 134_217_728
@@ -49,8 +48,6 @@ interface EnginePaths {
   readonly executable: string
   readonly syft: string
   readonly cache: string
-  /** Browser guests have memory for one build stage at a time. */
-  readonly browserGuest?: GuestRuntime
 }
 
 interface InventoryRequest {
@@ -189,9 +186,6 @@ function engineArguments(request: InventoryRequest, paths: EnginePaths): string[
   }
   if (source.kind === 'build') {
     args.push('--file', source.dockerfile)
-    if (paths.browserGuest !== undefined) {
-      args.push('--stage-concurrency', '1')
-    }
     if (source.target !== undefined) {
       args.push('--target', source.target)
     }
@@ -544,8 +538,7 @@ async function collectInventoryBatch(
       ...(target.target === undefined ? {} : { target: target.target }),
       ...(target.platform === undefined ? {} : { platform: target.platform }),
       ...(target.buildArgs === undefined ? {} : { buildArgs: target.buildArgs }),
-      // Per-target limits override the CLI default, so omit them in a browser guest.
-      ...(target.stageConcurrency === undefined || engine.browserGuest !== undefined
+      ...(target.stageConcurrency === undefined
         ? {}
         : { stageConcurrency: target.stageConcurrency }),
     })),
@@ -562,9 +555,6 @@ async function collectInventoryBatch(
         engine.syft,
         '--cache',
         engine.cache,
-        ...(engine.browserGuest === undefined
-          ? []
-          : ['--target-concurrency', '1', '--stage-concurrency', '1']),
       ],
       request.targets,
       engine,

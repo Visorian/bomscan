@@ -92,8 +92,8 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           if git diff --quiet --no-renames "$BASE" HEAD -- \
-            .github/workflows/browser-pages.yml browser/scripts browser/patches \
-            browser/NOTICE.md browser/bun.lock browser/package.json browser/pins.json \
+            .github/workflows/browser-pages.yml browser/scripts \
+            browser/NOTICE.md browser/bun.lock browser/package.json \
             engine/go.mod engine/go.sum engine/cmd/bomscan-browser engine/cmd/bomscan-pilot \
             engine-vm/pins.json package.json tools/build-engine.ts tools/engine-version.ts; then
             # The offline fixture runs the Go scan through the bundled worker.
@@ -138,8 +138,6 @@ jobs:
 
       - name: Build the static site
         if: steps.scope.outputs.mode == ''
-        env:
-          BOMSCAN_GITHUB_CLIENT_ID: ${{ vars.BOMSCAN_GITHUB_CLIENT_ID }}
         run: bun run --cwd browser build
 
       - name: Configure Pages

@@ -258,8 +258,8 @@ async function repositoryFiles(name: string, signal: AbortSignal, request: ScanR
     throw new RepositoryProblem(
       'unsupported',
       first
-        ? `${first.path} cannot be read in Direct mode.`
-        : 'No supported lockfiles found. Direct scans need an npm, pnpm or Bun lockfile or go.mod.',
+        ? `${first.path} cannot be read in the browser.`
+        : 'No supported lockfiles found. Lockfile scans need an npm, pnpm or Bun lockfile or go.mod.',
     )
   }
   if (bytes > LIMIT) {

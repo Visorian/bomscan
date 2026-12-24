@@ -1,0 +1,252 @@
+<script setup lang="ts" vapor>
+import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
+
+import type { BuildState } from '../../composables/use-build.ts'
+import { plural } from '../../utils/findings-order.ts'
+import AppIcon from '../app/AppIcon.vue'
+
+const { build } = defineProps<{ readonly build: BuildState }>()
+const output = useTemplateRef<HTMLPreElement>('output')
+const question = useTemplateRef<HTMLHeadingElement>('question')
+const id = useId()
+
+/** A package named like its repository comes first, since it is the likely choice. */
+const packages = computed(() => {
+  const main = build.name.value.split('/').at(-1)
+  const options = build.workspace.value?.options ?? []
+  return options.toSorted((a, b) => Number(b.name === main) - Number(a.name === main))
+})
+
+// The build stops here until the user answers, so bring the question into view.
+watch(
+  () => build.workspace.value,
+  () => {
+    question.value?.focus()
+  },
+  { flush: 'post' },
+)
+
+// New lines keep the log at its end, unless the reader scrolled up.
+watch(
+  () => build.log.value.length,
+  async () => {
+    const pre = output.value
+    if (pre && pre.scrollHeight - pre.clientHeight - pre.scrollTop <= 2) {
+      await nextTick()
+      pre.scrollTop = pre.scrollHeight
+    }
+  },
+  { flush: 'pre' },
+)
+</script>
+
+<template>
+  <div class="build-progress">
+    <section
+      v-if="build.workspace.value"
+      class="build-question"
+      :aria-labelledby="`${id}-packages`"
+    >
+      <h2 :id="`${id}-packages`" ref="question" tabindex="-1">
+        <AppIcon name="image" />Which {{ build.name.value }} package do you want to scan?
+      </h2>
+      <ul>
+        <li v-for="item in packages" :key="item.path">
+          <button type="button" @click="build.workspace.value?.choose(item.path)">
+            <span><strong>{{ item.name }}</strong><span>{{ item.path }}</span></span
+            ><AppIcon name="chevron" />
+          </button>
+        </li>
+      </ul>
+    </section>
+    <section v-if="build.approval.value" class="build-question" role="alert">
+      <h2><AppIcon name="import" />Allow {{ build.name.value }} to download this file?</h2>
+      <code>{{ build.approval.value.url }}</code>
+      <div class="build-answers">
+        <button type="button" class="button" @click="build.approval.value?.answer(false)">
+          Deny
+        </button>
+        <button type="button" class="button" @click="build.approval.value?.answer(true)">
+          Allow
+        </button>
+      </div>
+    </section>
+    <template v-if="!build.waiting.value">
+      <progress
+        v-if="build.running.value"
+        aria-label="Build progress"
+        max="100"
+        :value="build.progress.value"
+      />
+      <p v-if="build.status.value" role="status" class="build-status">
+        <AppIcon v-if="build.running.value" name="refresh" class="spinning" />
+        <AppIcon v-else-if="build.progress.value === 100" name="check" />
+        <strong v-if="build.running.value && build.name.value">{{ build.name.value }}</strong>
+        <span :title="build.status.value">{{ build.status.value }}</span>
+      </p>
+    </template>
+    <p v-for="problem in build.errors.value" :key="problem" class="error" role="alert">
+      {{ problem }}
+    </p>
+    <div
+      v-for="result in build.results.value"
+      :key="result.name"
+      class="build-result"
+      :title="result.scope"
+    >
+      <strong>{{
+        result.components === undefined ? 'Unscanned' : plural(result.components, 'component')
+      }}</strong>
+      <a v-if="result.artifact" :download="result.name" :href="result.artifact">{{
+        result.name
+      }}</a>
+      <span v-else>{{ result.name }}</span>
+      <a v-if="result.sbom" :download="result.filename" :href="result.sbom">SBOM</a>
+    </div>
+    <details v-if="build.log.value.length">
+      <summary>Log</summary>
+      <pre ref="output" tabindex="0">{{ build.log.value.join('\n') }}</pre>
+    </details>
+  </div>
+</template>
+
+<style scoped>
+.build-progress {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.build-progress p {
+  margin: 0;
+}
+pre {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--sunken);
+}
+.build-question {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklab, var(--accent) 6%, var(--surface));
+}
+.build-question h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  outline: none;
+  font-size: var(--text-md);
+}
+.build-question svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.build-question ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+  max-height: min(60vh, 480px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.build-question li button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  text-align: left;
+  cursor: pointer;
+}
+.build-question li button:hover {
+  border-color: var(--accent);
+}
+.build-question li button > span {
+  display: grid;
+  min-width: 0;
+}
+.build-question li button > span > span {
+  color: var(--muted);
+}
+.build-answers {
+  display: flex;
+  gap: 8px;
+}
+progress {
+  display: block;
+  width: 100%;
+  height: 6px;
+  border: 0;
+  border-radius: 3px;
+  overflow: hidden;
+  appearance: none;
+  background: var(--sunken);
+  accent-color: var(--accent);
+}
+progress::-webkit-progress-bar {
+  background: var(--sunken);
+}
+progress::-webkit-progress-value {
+  background: var(--accent);
+}
+progress::-moz-progress-bar {
+  background: var(--accent);
+}
+.build-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+/* One line keeps the card's height while messages change. */
+.build-status span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.build-status strong {
+  flex-shrink: 0;
+}
+.build-status svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.build-result {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+a,
+summary {
+  color: var(--accent);
+  font-weight: 600;
+}
+a:hover {
+  text-decoration: underline;
+}
+summary {
+  width: fit-content;
+  cursor: pointer;
+}
+pre {
+  max-height: 200px;
+  margin: 8px 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+</style>

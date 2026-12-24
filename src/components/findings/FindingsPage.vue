@@ -2,15 +2,16 @@
 import { computed, shallowRef, useId, watch } from 'vue'
 
 import { incompleteImages } from '../../../shared/coverage.ts'
+import type { BuildRequest } from '../../../shared/findings-model.ts'
 import {
-  direct,
-  pages,
-  modeOpen,
-  mode,
-  buildRunning,
-  archiveSupported,
-} from '../../composables/engine.ts'
+  importTargetName,
+  isBuildStorageKey,
+  isImportStorageKey,
+} from '../../../shared/import-keys.ts'
+import { canBuild, chooseMode, pages } from '../../composables/engine.ts'
+import { useBuild } from '../../composables/use-build.ts'
 import { useFindings } from '../../composables/use-findings.ts'
+import { useSettingsSession } from '../../composables/use-settings.ts'
 import { groupFindings, groupKey } from '../../utils/finding-groups.ts'
 import { investigationPrompt } from '../../utils/finding-prompt.ts'
 import {
@@ -34,7 +35,6 @@ import {
 import { lockfileIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
 import LockfileCoverage from '../app/LockfileCoverage.vue'
-import BrowserBuild from './BrowserBuild.vue'
 import CopyPrompt from './CopyPrompt.vue'
 import { findingRows, repositoryLabel } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
@@ -46,22 +46,26 @@ import FindingsSummary from './FindingsSummary.vue'
 import FindingsTable from './FindingsTable.vue'
 import NoFindings from './NoFindings.vue'
 import PendingScans from './PendingScans.vue'
+import RepositoryInput from './RepositoryInput.vue'
 import RepositoryList from './RepositoryList.vue'
 import ScanStatus from './ScanStatus.vue'
 
 const {
   connected,
+  picker,
   publicAuthenticated,
   inMenu,
   reloadKey = 0,
 } = defineProps<{
   readonly connected: boolean
+  /** Whether a GitHub connection lists repositories to pick from. */
+  readonly picker: boolean
   readonly publicAuthenticated: boolean
   readonly inMenu: boolean
   readonly reloadKey?: number
 }>()
 const emit = defineEmits<{ picked: []; scanned: [] }>()
-const { error, feed, load, loading, refresh, startRefresh } = useFindings(() => connected)
+const { error, feed, load, loading, refresh, reset, startRefresh } = useFindings(() => connected)
 watch(
   () => refresh.value.running,
   (running) => {
@@ -70,6 +74,10 @@ watch(
     }
   },
 )
+const { errors, imports, removeRepository } = useSettingsSession()
+const builds = useBuild()
+const busy = computed(() => refresh.value.running || builds.running.value)
+const removeError = shallowRef('')
 const picks = shallowRef<Picks>(noPicks)
 const opened = shallowRef<FindingRow | null>(null)
 const search = shallowRef('')
@@ -266,7 +274,50 @@ function leaveMenu(): void {
   }
 }
 
-async function showBuild(key: string): Promise<void> {
+async function resetRepository(key: string): Promise<void> {
+  await reset(key)
+  emit('scanned')
+}
+
+/** Saving the change reloads the feed through `reloadKey`. */
+async function remove(key: string): Promise<void> {
+  removeError.value = ''
+  if (isImportStorageKey(key) || isBuildStorageKey(key)) {
+    const removed = await imports.removeTarget(isBuildStorageKey(key) ? key : importTargetName(key))
+    removeError.value = removed ? '' : imports.error.value
+  } else {
+    await removeRepository(key)
+    removeError.value = errors.remove
+  }
+}
+
+/** Repeats the scan each repository was added with, all of them without a target. */
+async function refreshOne(target?: string): Promise<void> {
+  if (busy.value) {
+    return
+  }
+  const saved = repositories.value.flatMap((entry) =>
+    entry.build && (target === undefined || entry.repository === target) ? [entry.build] : [],
+  )
+  if (saved.length > 0) {
+    const { cancelled, rebuilt } = await builds.refresh(saved)
+    if (rebuilt > 0) {
+      await load()
+      emit('scanned')
+    }
+    // A new build was just matched. Without one, the saved packages still are.
+    if (cancelled || (target !== undefined && rebuilt > 0)) {
+      return
+    }
+  }
+  await startRefresh(target)
+}
+
+async function buildSource(source: BuildRequest | File): Promise<void> {
+  const key = await builds.start(source)
+  if (key === null) {
+    return
+  }
   await load()
   clear()
   pick('repository', key)
@@ -304,10 +355,10 @@ function refreshed(value: number): string {
             <li v-for="name in targets" :key="name">{{ name }}</li>
           </ul>
           <div>
-            <template v-if="direct"
-              >Checks npm, pnpm and Bun lockfiles and Go modules on GitHub, then matches them and
-              saved SBOMs against OSV. To rebuild a project, use Direct browser build.</template
-            >
+            <template v-if="pages"
+              >Repeats each scan in its saved mode. Builds run again only when their branch has new
+              commits.
+            </template>
             <template v-else
               >Refresh all checks GitHub lockfiles and looks for published SBOMs through connected
               GitHub accounts. Public access skips Actions artifacts. Enabled Dockerfile builds can
@@ -338,40 +389,27 @@ function refreshed(value: number): string {
             >
           </template>
         </span>
-        <button
-          type="button"
-          class="button"
-          :aria-disabled="refresh.running"
-          @click="refresh.running ? undefined : startRefresh()"
-        >
+        <button type="button" class="button" :aria-disabled="busy" @click="refreshOne()">
           <AppIcon name="refresh" :class="{ spinning: refresh.running && !refreshTarget }" />
           {{ refresh.running && !refreshTarget ? 'Refreshing all…' : 'Refresh all' }}
         </button>
       </div>
     </div>
+    <RepositoryInput
+      :build="builds"
+      :busy="busy"
+      :connected="picker"
+      @scan="refreshOne($event)"
+      @build="buildSource"
+    />
     <ScanStatus
       v-if="refresh.scanner"
       :refresh="refresh"
       :repositories="repositories"
       :previous-limits="rateLimits.previous"
       :public-repositories="feed?.selection.publicRepositories ?? []"
-      @retry="startRefresh($event)"
+      @retry="refreshOne($event)"
     />
-    <nav v-if="targets.length || pages" class="scan-links" aria-label="Scan settings">
-      <a v-if="targets.length" href="#settings-repositories">Manage repositories</a>
-      <a v-if="targets.length && direct" href="#settings-imports">Images and SBOMs</a>
-      <a v-if="targets.length" href="#settings-computed">Computed SBOMs</a>
-      <button
-        v-if="pages"
-        type="button"
-        class="text-button"
-        :disabled="refresh.running || buildRunning"
-        @click="modeOpen = true"
-      >
-        Scan mode
-      </button>
-    </nav>
-    <BrowserBuild v-if="pages && mode === 'build'" @saved="showBuild" />
     <div class="findings-notices">
       <div v-if="limits.length && !refresh.running" class="notice" role="alert">
         <AppIcon name="warning" />
@@ -382,7 +420,7 @@ function refreshed(value: number): string {
           Results may be incomplete or out of date.
           <template v-if="!publicAuthenticated && feed?.selection.publicRepositories?.length"
             ><a href="#settings-github">{{
-              direct ? 'Add a PAT' : 'Sign in to GitHub or add a PAT'
+              pages ? 'Add a PAT' : 'Sign in to GitHub or add a PAT'
             }}</a>
             for a higher limit.
           </template>
@@ -400,7 +438,7 @@ function refreshed(value: number): string {
         role="alert"
       >
         <AppIcon name="warning" /><span>{{
-          direct ? refresh.problem : `The last refresh couldn't read GitHub: ${refresh.problem}`
+          pages ? refresh.problem : `The last refresh couldn't read GitHub: ${refresh.problem}`
         }}</span>
       </p>
       <p v-if="refresh.unavailable.length && !refresh.running" class="notice">
@@ -413,6 +451,9 @@ function refreshed(value: number): string {
           <AppIcon name="warning" /><span>{{ problem }}</span>
         </p>
       </template>
+      <p v-if="removeError" class="notice error" role="alert">
+        <AppIcon name="warning" /><span>{{ removeError }}</span>
+      </p>
       <p v-if="error && !isRateLimit(error)" class="notice error" role="alert">
         <AppIcon name="warning" /><span>{{ error }}</span>
       </p>
@@ -425,36 +466,16 @@ function refreshed(value: number): string {
       :class="{ 'pending-inline': repositories.length }"
       :names="pending"
       :refresh="refresh"
-      @scan="startRefresh($event)"
+      @scan="refreshOne($event)"
+      @remove="remove"
     />
-    <div v-else-if="feed && targets.length === 0 && mode !== 'build'" class="empty-state">
-      <h2>No repositories or imported targets yet</h2>
-      <p v-if="direct">
-        Scan a public GitHub repository’s lockfiles or open
-        {{ archiveSupported ? 'an image archive or ' : '' }}an SBOM on this device. No sign-in
-        required.
-      </p>
-      <p v-else>
-        Start with a public GitHub repository. You can scan its lockfiles without signing in and
-        enable Dockerfile scans separately.
-      </p>
-      <div class="page-actions">
-        <a class="button button-primary" href="#settings-repositories">Add repository</a>
-        <a class="text-button" href="#settings-imports">{{
-          direct && archiveSupported ? 'Import image or SBOM' : 'Import an SBOM'
-        }}</a>
-      </div>
+    <div v-else-if="feed && targets.length === 0 && !busy" class="empty-state">
+      <h2>Nothing scanned yet</h2>
+      <p>Enter a public GitHub repository above. No sign-in needed.</p>
     </div>
-    <div
-      v-else-if="feed && repositories.length === 0 && !refresh.running && mode !== 'build'"
-      class="empty-state"
-    >
-      <h2>No vulnerability results yet</h2>
-      <p>
-        Choose Refresh all to scan the selected repositories. To generate image SBOMs, enable
-        <a class="text-button" href="#settings-computed">Dockerfile scans</a> first.
-      </p>
-      <a class="button" href="#settings-repositories">Manage repositories</a>
+    <div v-else-if="feed && repositories.length === 0 && !busy" class="empty-state">
+      <h2>No results yet</h2>
+      <p>Choose Refresh all to scan the selected repositories.</p>
     </div>
     <template v-if="feed && repositories.length > 0">
       <div
@@ -477,19 +498,21 @@ function refreshed(value: number): string {
             </p>
             <template v-if="entry.lockfiles.failure === 'unsupported'">
               <a href="#settings-imports">Import an SBOM</a>
-              <template v-if="pages">
+              <template v-if="pages && canBuild">
                 or
-                <button
-                  type="button"
-                  class="text-button"
-                  :disabled="refresh.running || buildRunning"
-                  @click="modeOpen = true"
-                >
-                  change scan mode
-                </button></template
+                <a href="#findings-add" @click="chooseMode(true)">build the repository</a></template
               >
             </template>
-            <a v-else href="#settings-repositories">Manage repositories</a>
+            <a
+              v-else-if="
+                feed?.selection.owners.some((owner) => entry.repository.startsWith(`${owner}/`))
+              "
+              href="#repositories"
+              >Change the selection</a
+            >
+            <button v-else type="button" class="text-button" @click="remove(entry.repository)">
+              Remove repository
+            </button>
           </div>
         </div>
         <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
@@ -508,14 +531,19 @@ function refreshed(value: number): string {
             {{ entry.images.join(', ') }}. Some findings may be missing.</span
           >
         </p>
-        <p v-for="entry in matchErrors" :key="entry.repository" class="notice error">
+        <p
+          v-for="entry in matchErrors"
+          :key="entry.repository"
+          class="notice"
+          :class="{ error: entry.matchError }"
+        >
           <AppIcon name="warning" /><span
             >{{ repositoryLabel(entry.repository) }}:
             {{
-              direct && entry.matchError
+              pages && entry.matchError
                 ? entry.matchError
                 : entry.matchedAt === null
-                  ? `never matched against OSV${entry.matchError ? `: ${entry.matchError}` : '.'}`
+                  ? `not matched against OSV yet${entry.matchError ? `: ${entry.matchError}` : '.'}`
                   : `the last match failed, these findings are from ${time(entry.matchedAt)}: ${entry.matchError}`
             }}</span
           >
@@ -549,26 +577,40 @@ function refreshed(value: number): string {
       <div class="findings-layout">
         <Teleport defer to="#menu-repositories" :disabled="!inMenu">
           <aside class="findings-rail">
-            <h2 class="findings-rail-heading">Repositories</h2>
+            <div class="findings-rail-top">
+              <h2 class="findings-rail-heading">Repositories</h2>
+              <a
+                v-if="!inMenu"
+                class="button button-icon"
+                href="#findings-add"
+                aria-label="Add repository"
+                title="Add repository"
+                ><AppIcon name="add"
+              /></a>
+            </div>
             <PendingScans
               v-if="pending.length"
               :names="pending"
               :refresh="refresh"
               @scan="
-                startRefresh($event);
+                refreshOne($event);
                 leaveMenu()
               "
+              @remove="remove"
             />
             <RepositoryList
               :counts="counts"
               :picked="facets.picks.repository"
+              :owners="feed.selection.owners"
               :repositories="repositories"
-              :refreshing="refresh.running"
+              :refreshing="busy"
               :refresh-target="refresh.repository ?? refresh.activity?.repository ?? null"
               @refresh="
-                startRefresh($event);
+                refreshOne($event);
                 leaveMenu()
               "
+              @reset="resetRepository"
+              @remove="remove"
               @repository="
                 pick('repository', $event);
                 leaveMenu()
@@ -639,20 +681,33 @@ function refreshed(value: number): string {
             </template>
             <template #trail>
               <div class="filters-repositories">
-                <h3>Repositories</h3>
+                <div class="findings-rail-top">
+                  <h3>Repositories</h3>
+                  <a
+                    class="button button-icon"
+                    href="#findings-add"
+                    aria-label="Add repository"
+                    title="Add repository"
+                    ><AppIcon name="add"
+                  /></a>
+                </div>
                 <PendingScans
                   v-if="pending.length"
                   :names="pending"
                   :refresh="refresh"
-                  @scan="startRefresh($event)"
+                  @scan="refreshOne($event)"
+                  @remove="remove"
                 />
                 <RepositoryList
                   :counts="counts"
                   :picked="facets.picks.repository"
+                  :owners="feed.selection.owners"
                   :repositories="repositories"
-                  :refreshing="refresh.running"
+                  :refreshing="busy"
                   :refresh-target="refresh.repository ?? refresh.activity?.repository ?? null"
-                  @refresh="startRefresh($event)"
+                  @refresh="refreshOne($event)"
+                  @reset="resetRepository"
+                  @remove="remove"
                   @repository="pick('repository', $event)"
                 />
               </div>
@@ -717,8 +772,8 @@ function refreshed(value: number): string {
               v-if="selectedRepository"
               type="button"
               class="button"
-              :disabled="refresh.running"
-              @click="startRefresh(selectedRepository.repository)"
+              :disabled="busy"
+              @click="refreshOne(selectedRepository.repository)"
             >
               Retry scan
             </button>

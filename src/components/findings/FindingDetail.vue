@@ -287,6 +287,10 @@ function date(value: number): string {
                   is newer and not scanned yet.</template
                 >
               </template>
+              <template v-else-if="repository?.build"
+                >Built in the browser from
+                <code>{{ repository.build.sha.slice(0, SHORT_SHA) }}</code>.</template
+              >
               <template v-else-if="repository?.contract === 'imported'"
                 >Imported directly{{
                   repository.scannedAt === null ? '' : ` on ${date(repository.scannedAt)}`
@@ -310,7 +314,7 @@ function date(value: number): string {
             <dt>Since the build</dt>
             <dd>
               <template v-if="repository?.contract === 'imported'"
-                >Imported target; no repository branch lockfiles are tracked.</template
+                >No branch lockfiles are tracked.</template
               >
               <template v-else-if="finding.branch === null"
                 >Found in {{ branch }}'s own lockfile, so it is still installed there.</template

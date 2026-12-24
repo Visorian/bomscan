@@ -345,6 +345,17 @@ async function matchRepository(
   return await matchState(database, repository)
 }
 
+/** Forgets a repository's findings and match. Its inventory stays, so the next refresh matches it. */
+async function resetFindings(database: Database, repository: string): Promise<void> {
+  await database.batch(
+    [
+      ...replaceFindings(repository, []),
+      { args: [repository], sql: 'DELETE FROM matches WHERE repository = ?' },
+    ],
+    'immediate',
+  )
+}
+
 /** Every repository with a stored lockfile or image inventory. */
 async function storedRepositories(database: Database): Promise<string[]> {
   const rows: unknown = await database.all(
@@ -513,5 +524,5 @@ async function repositoryFindings(
   }
 }
 
-export { matchInputs, matchRepository, repositoryFindings, storedRepositories }
+export { matchInputs, matchRepository, repositoryFindings, resetFindings, storedRepositories }
 export type { MatchState, StoredFinding }

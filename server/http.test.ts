@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 import type { Database } from '@tursodatabase/database'
 import { createServer as createViteServer } from 'vite'
-import { afterAll, beforeAll, expect, it, onTestFinished, vi } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 import { fields, parse, string } from '../shared/json.ts'
 import type { Services } from './api.ts'
@@ -180,37 +180,10 @@ it(
   firstScannerDownload,
 )
 
-it('reports the browser build and defaults its first connection to a token', async () => {
-  vi.stubEnv('BOMSCAN_BROWSER_BUILD', '1')
-  vi.stubEnv(
-    'BOMSCAN_BROWSER_GUEST',
-    JSON.stringify({
-      distro: { image: 'debian', sha256: 'a'.repeat(64) },
-      kernel: { sha256: 'b'.repeat(64) },
-      name: 'unkernel',
-      sdk: { version: 'test' },
-    }),
-  )
-  onTestFinished(() => {
-    vi.unstubAllEnvs()
-  })
-  const { base, server } = await listen({
-    root: directory,
-    services: await servicesWith(),
-    vite: null,
-  })
-  onTestFinished(async () => {
-    await close(server)
-  })
-  await expect(json(`${base}/api/status`)).resolves.toMatchObject({ browserBuild: true })
-  await expect(json(`${base}/api/settings`)).resolves.toMatchObject({ github: { auth: 'token' } })
-})
-
 it('advertises only a self-hosted ACR login hostname in the runtime status', async () => {
   const { base, server } = await listen({ root: directory, services, vite: null })
   try {
     const url = `${base}/api/status`
-    vi.stubEnv('BOMSCAN_BROWSER_BUILD', undefined)
     vi.stubEnv('BOMSCAN_ACR_LOGIN_SERVER', 'Contoso-abc123.azurecr.io')
     await expect(json(url)).resolves.toMatchObject({
       runtime: { acrLoginServer: 'contoso-abc123.azurecr.io' },
@@ -219,8 +192,6 @@ it('advertises only a self-hosted ACR login hostname in the runtime status', asy
     await expect(json(url)).resolves.not.toHaveProperty('runtime.acrLoginServer')
     vi.stubEnv('BOMSCAN_ACR_LOGIN_SERVER', 'contoso.azurecr.io')
     await expect(json(url)).resolves.toHaveProperty('runtime.acrLoginServer', 'contoso.azurecr.io')
-    vi.stubEnv('BOMSCAN_BROWSER_BUILD', '1')
-    await expect(json(url)).resolves.not.toHaveProperty('runtime.acrLoginServer')
   } finally {
     vi.unstubAllEnvs()
     await close(server)
@@ -271,7 +242,7 @@ it('rejects invalid refresh scopes and reports a single imported target through 
       last: null,
       recent: [],
       running: null,
-      scanner: { browser: false, version: OSV_SCANNER.version },
+      scanner: { version: OSV_SCANNER.version },
     })
 
     const pick = { repository: 'import:demo' }
@@ -286,6 +257,68 @@ it('rejects invalid refresh scopes and reports a single imported target through 
         { step: 'Preparing OSV-Scanner' },
       ],
       running: null,
+    })
+  } finally {
+    gate.abort()
+    await refresher.close()
+    await close(server)
+    await deleteImportedTarget(database, 'demo')
+  }
+})
+
+it('resets one target to an unknown status without losing its inventory', async () => {
+  await importTarget(services, {
+    document: { bomFormat: 'CycloneDX', components: [], specVersion: '1.6' },
+    match: false,
+    service: 'web',
+    target: 'demo',
+  })
+  const key = 'import:demo'
+  await database.run(
+    `INSERT INTO findings (repository, origin, advisory, ecosystem, name, version, ids, cves,
+       severity, summary, fixed) VALUES (?, 'osv', 'GHSA-1', 'npm', 'demo', '1.0.0', '["GHSA-1"]',
+       '[]', 'high', 'Demo', '[]')`,
+    key,
+  )
+  await database.run("INSERT INTO matches VALUES (?, 1, 1, '2.8.1', NULL, NULL)", key)
+  const gate = new AbortController()
+  const refresher = new Refresher({
+    database,
+    settings: services.settings,
+    scanner: async () => {
+      await once(gate.signal, 'abort')
+      throw new Error('Offline')
+    },
+  })
+  const { base, server } = await listen({
+    root: directory,
+    services: { ...services, refresher },
+    vite: null,
+  })
+  const reset = async (body: unknown) => {
+    const response = await fetch(`${base}/api/findings`, {
+      body: JSON.stringify(body),
+      headers: { 'Content-Type': 'application/json', Origin: base },
+      method: 'DELETE',
+    })
+    return response.status
+  }
+  try {
+    await expect(reset({})).resolves.toBe(400)
+    await expect(reset({ repository: 'unselected/repo' })).resolves.toBe(404)
+    refresher.start('api', 'import:other')
+    await expect(reset({ repository: key })).resolves.toBe(409)
+    gate.abort()
+    await refresher.settled()
+    await expect(json(`${base}/api/findings`)).resolves.toMatchObject({
+      findings: [{ repository: key }],
+      repositories: [{ matchedAt: 1, repository: key }],
+    })
+
+    await expect(reset({ repository: key })).resolves.toBe(200)
+    await expect(json(`${base}/api/findings`)).resolves.toMatchObject({
+      findings: [],
+      repositories: [{ images: [{ service: 'web' }], matchedAt: null, repository: key }],
     })
   } finally {
     gate.abort()
@@ -541,7 +574,7 @@ it('starts a browser authorization bound to this browser and refuses a callback 
       redirect: 'manual',
     })
     expect(foreign.status).toBe(303)
-    expect(foreign.headers.get('location')).toBe('/?github_error=authorization_failed#settings')
+    expect(foreign.headers.get('location')).toBe('/?github_error=authorization_failed#repositories')
     expect(foreign.headers.get('set-cookie')).toBeNull()
   } finally {
     await close(server)

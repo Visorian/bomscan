@@ -25,8 +25,7 @@ export default defineKnipConfig({
       oxlint: { config: ['lint.config.ts'] },
       entry: [
         // Bundled into browser/dist by browser/scripts/build.ts.
-        'loader/{archive,landing,main}.ts',
-        'sw/sw.ts',
+        'loader/{archive,landing}.ts',
         // The dashboard loads its build worker by URL.
         'pilot/run.ts',
       ],

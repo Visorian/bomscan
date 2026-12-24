@@ -3,7 +3,8 @@ import { computed, onMounted, ref, watch } from 'vue'
 
 import type { RepositoryInventory } from '../../../server/inventory.ts'
 import type { LockfileCoverage as LockfileCoverageData } from '../../../server/lockfile-coverage.ts'
-import { pages, modeName, modeSummary } from '../../composables/engine.ts'
+import { isBuildStorageKey } from '../../../shared/import-keys.ts'
+import { pages } from '../../composables/engine.ts'
 import { useInventory, useInventorySearch } from '../../composables/use-inventory.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import { lockfileIssue } from '../../utils/repository-status.ts'
@@ -105,8 +106,7 @@ onMounted(() => {
     <div class="page-heading">
       <div>
         <h1 id="inventory-heading">Inventory</h1>
-        <p v-if="pages" class="mode-summary"><strong>{{ modeName }}</strong> · {{ modeSummary }}</p>
-        <p v-else>What each repository's images ship next to what its lockfiles declare.</p>
+        <p>What each repository's images ship next to what its lockfiles declare.</p>
       </div>
       <button type="button" class="button" :aria-disabled="loading" @click="loading || load()">
         <AppIcon name="refresh" :class="{ spinning: loading }" />
@@ -132,7 +132,7 @@ onMounted(() => {
       <h2>No inventories yet</h2>
       <p>Start with a public GitHub repository or an SBOM from your device or registry.</p>
       <div class="page-actions">
-        <a class="button button-primary" href="#settings-repositories">Add repository</a>
+        <a class="button button-primary" href="#findings-add">Add repository</a>
         <a class="text-button" href="#settings-imports">Import an SBOM</a>
       </div>
     </div>
@@ -157,7 +157,12 @@ onMounted(() => {
             <AppIcon name="image" />
             <span>
               <template v-if="entry.images.contract === 'imported'">
-                Imported directly on {{ scanned(entry.images.scannedAt) }} UTC
+                {{
+                  isBuildStorageKey(entry.repository)
+                    ? 'Built in this browser'
+                    : 'Imported directly'
+                }}
+                on {{ scanned(entry.images.scannedAt) }} UTC
               </template>
               <template v-else-if="entry.images.contract === 'bomscan-engine'">
                 Computed by bomscan from {{ short(entry.build.commit) }} on
@@ -229,9 +234,15 @@ onMounted(() => {
       <h2 id="lockfile-only-heading">Lockfiles only</h2>
       <p class="inventory-note">
         These results come from lockfiles alone. To see which packages ship in each image, import an
-        <a href="#settings-imports" class="text-button">SBOM</a>, connect a
-        <a href="#settings-github" class="text-button">GitHub Actions workflow</a> that publishes
-        SBOMs, or enable <a class="text-button" href="#settings-computed">Computed SBOMs</a>.
+        <a href="#settings-imports" class="text-button">SBOM</a
+        ><template v-if="pages">
+          or <a href="#findings-add" class="text-button">build the repository</a></template
+        ><template v-else
+          >, connect a
+          <a href="#settings-github" class="text-button">GitHub Actions workflow</a> that publishes
+          SBOMs, or enable
+          <a class="text-button" href="#settings-computed">Computed SBOMs</a></template
+        >.
       </p>
       <div class="lockfile-only-table">
         <div class="lockfile-only-head" aria-hidden="true">

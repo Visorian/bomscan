@@ -22,7 +22,6 @@ function isApplicationStatus(value: unknown): value is ApplicationStatus {
   }
   const { github, runtime } = value
   return (
-    (!('browserBuild' in value) || value.browserBuild === true) &&
     typeof runtime === 'object' &&
     runtime !== null &&
     'name' in runtime &&

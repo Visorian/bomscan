@@ -1,6 +1,12 @@
 /** The Pages implementation of the same operations the Vue dashboard uses on the server. */
-import type { FeedRepository } from '../../shared/findings-model.ts'
-import { importStorageKey, importTargetName, isImportStorageKey } from '../../shared/import-keys.ts'
+import type { BuildRequest, FeedRepository, RepositoryBuild } from '../../shared/findings-model.ts'
+import {
+  buildStorageKey,
+  importStorageKey,
+  importTargetName,
+  isBuildStorageKey,
+  isImportStorageKey,
+} from '../../shared/import-keys.ts'
 import { fields, string } from '../../shared/json.ts'
 import { RepositoryProblem } from '../../shared/repository-problem.ts'
 import { publicRepositoryNames } from '../../shared/settings-model.ts'
@@ -9,15 +15,7 @@ import { sha256 } from '../pilot/inputs.ts'
 import type { BuildLog, BuildResult } from '../pilot/messages.ts'
 import { directFindings, UNAVAILABLE } from './advisories.ts'
 import { directInventory, directSearch } from './direct-inventory.ts'
-import {
-  insertBuild,
-  remove,
-  save,
-  select,
-  selection,
-  snapshot,
-  snapshots,
-} from './direct-store.ts'
+import { remove, save, select, selection, snapshot, snapshots } from './direct-store.ts'
 import type { Snapshot } from './direct-store.ts'
 import { blank, buildTarget, localTarget } from './direct-target.ts'
 import type { ScanInput } from './direct-target.ts'
@@ -226,52 +224,108 @@ function failedMatch(input: ScanInput, error: unknown, saved?: Snapshot): Snapsh
   }
 }
 
-/** Keep artifact downloads in the tab. Persist only the SBOMs and OSV snapshot. */
-export async function saveBuild(
-  repository: string | File,
-  build: BuildResult,
-  signal: AbortSignal,
-  progress: BuildLog,
-): Promise<string> {
-  const [repo] =
-    typeof repository === 'string'
-      ? publicRepositoryNames([repository])
-      : [
-          `rust-${repository.name
-            .toLowerCase()
-            .replaceAll(/[^a-z0-9_-]+/gu, '-')
-            .slice(0, 100)}`,
-        ]
+const defaults = { directory: '', entry: '', pythonVersion: '3.14', ref: '', scripts: 'auto' }
+
+async function shortDigest(text: string): Promise<string> {
+  return (await sha256(new TextEncoder().encode(text))).slice(0, 8)
+}
+
+/** Building with the same options replaces the last scan. Other options get their own entry. */
+async function buildName(request: BuildRequest, workspace: string | undefined): Promise<string> {
+  const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
     throw new Error('Enter a public GitHub repository.')
   }
   let name = repo.replaceAll(/\.{2,}/gu, '-')
-  if (build.workspace !== undefined) {
-    // Different packages at the same commit must not replace each other.
-    const path = build.workspace.toLowerCase().replaceAll(/[^a-z0-9_/-]/gu, '-')
-    const digest = await sha256(new TextEncoder().encode(build.workspace))
-    const prefix = `${name}/${path}`.slice(0, 180)
-    name = `${prefix}-${digest.slice(0, 8)}`
+  if (workspace !== undefined) {
+    const path = workspace.toLowerCase().replaceAll(/[^a-z0-9_/-]/gu, '-')
+    const full = `${name}/${path}`
+    // A digest keeps paths apart that the storage name cannot hold unchanged.
+    name =
+      path === workspace && full.length <= 180
+        ? full
+        : `${full.slice(0, 180)}-${await shortDigest(workspace)}`
   }
-  const target = `${name}-${build.sha.slice(0, 10)}`
+  const { directory, entry, pythonVersion, ref, scripts } = { ...defaults, ...request }
+  const options = { directory, entry, pythonVersion, ref, scripts }
+  return JSON.stringify(options) === JSON.stringify(defaults)
+    ? name
+    : `${name}-${await shortDigest(JSON.stringify(options))}`
+}
+
+/** Keep artifact downloads in the tab. Persist only the SBOMs, the options and the OSV snapshot. */
+export async function saveBuild(
+  source: BuildRequest | File,
+  build: BuildResult,
+  signal: AbortSignal,
+  progress: BuildLog,
+): Promise<string> {
+  let target: string
+  if (source instanceof File) {
+    const name = source.name
+      .toLowerCase()
+      .replaceAll(/[^a-z0-9_-]+/gu, '-')
+      .slice(0, 100)
+    target = `rust-${name}-${build.sha.slice(0, 10)}`
+  } else {
+    target = await buildName(source, build.workspace)
+  }
   const input = await buildTarget(target, build)
+  if (!(source instanceof File)) {
+    input.repository = {
+      ...input.repository,
+      repository: buildStorageKey(target),
+      build: {
+        request: source,
+        sha: build.sha,
+        ...(build.workspace === undefined ? {} : { workspace: build.workspace }),
+      },
+    }
+  }
+  const saved = await snapshot(input.repository.repository)
   signal.throwIfAborted()
   let result: Snapshot
   try {
     result = await match(input.repository, input.document, input.packages, signal, progress)
   } catch (error) {
     signal.throwIfAborted()
-    result = failedMatch(input, error)
+    result = failedMatch(input, error, saved)
   }
   signal.throwIfAborted()
   progress('Saving the scan in this browser', 99)
-  return await insertBuild(result)
+  await save(result)
+  return result.repository.repository
+}
+
+/** Whether the branch, tag or commit of a saved build now names another commit. */
+export async function buildChanged(
+  { request, sha }: RepositoryBuild,
+  signal: AbortSignal,
+): Promise<boolean> {
+  const [repo] = publicRepositoryNames([request.repository])
+  const ref = encodeURIComponent(request.ref || 'HEAD')
+  const response = await requestGitHub(
+    `https://api.github.com/repos/${repo ?? ''}/commits/${ref}`,
+    { credentials: 'omit', headers: { Accept: 'application/vnd.github.sha' }, signal },
+  )
+  if (!response.ok) {
+    const limited = response.status === 403 || response.status === 429
+    throw new Error(
+      `GitHub ${response.status} ${limited ? 'rate limit ' : ''}reading the latest commit.`,
+    )
+  }
+  return (await response.text()).trim() !== sha
+}
+
+/** Imports and builds live only in this browser, outside the repository selection. */
+function isStored(name: string): boolean {
+  return isImportStorageKey(name) || isBuildStorageKey(name)
 }
 
 async function check(name: string, signal: AbortSignal, progress: BuildLog): Promise<void> {
   const saved = await snapshot(name)
   const previous = saved?.repository ?? blank(name)
-  const imported = isImportStorageKey(name)
+  const imported = isStored(name)
   let input: ScanInput | undefined
   let result: Snapshot
   try {
@@ -310,6 +364,22 @@ async function check(name: string, signal: AbortSignal, progress: BuildLog): Pro
   }
 }
 
+/** Drops the match, but keeps the packages for the next one. */
+async function reset(name: string): Promise<void> {
+  if (running !== null) {
+    throw new Error('Wait for the running refresh to finish.')
+  }
+  const saved = await snapshot(name)
+  if (saved) {
+    await save({
+      ...saved,
+      repository: { ...saved.repository, matchedAt: null, matchError: null },
+      matches: Array.from(saved.matches, (pkg) => ({ ...pkg, advisories: [] })),
+      findings: [],
+    })
+  }
+}
+
 async function refresh(target: string | null, signal: AbortSignal): Promise<void> {
   const job: Refresh = { repository: target, startedAt: Date.now() }
   running = job
@@ -323,9 +393,7 @@ async function refresh(target: string | null, signal: AbortSignal): Promise<void
   try {
     const names = [
       ...(await selection()).names,
-      ...(await snapshots())
-        .filter((s) => isImportStorageKey(s.repository.repository))
-        .map((s) => s.repository.repository),
+      ...(await snapshots()).map((s) => s.repository.repository).filter((name) => isStored(name)),
     ]
     for (const name of names) {
       if (target !== null && name !== target) {
@@ -355,7 +423,7 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
   switch (url.pathname) {
     case '/api/status': {
       return {
-        runtime: { name: 'Browser', version: '', browser: true },
+        runtime: { name: 'Browser', version: '' },
         github: {
           connected: false,
           tokenConfigured: githubToken !== '' || undefined,
@@ -367,6 +435,10 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
       return method === 'PUT' ? await changeSettings(body, signal) : await settings()
     }
     case '/api/findings': {
+      if (method === 'DELETE') {
+        await reset(string(fields(body).get('repository')))
+        return {}
+      }
       const scans = await snapshots()
       return {
         selection: (await settings()).selection,
@@ -380,7 +452,7 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
         controller = new AbortController()
         void refresh(typeof name === 'string' ? name : null, controller.signal)
       }
-      return { running, last, recent, scanner: { browser: true, version: 'OSV API' } }
+      return { running, last, recent, scanner: { version: 'OSV API' } }
     }
     case '/api/direct/cancel': {
       controller?.abort()
@@ -401,7 +473,8 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
     }
     case '/api/imports': {
       if (method === 'DELETE') {
-        await remove(importStorageKey(string(fields(body).get('name'))))
+        const name = string(fields(body).get('name'))
+        await remove(isBuildStorageKey(name) ? name : importStorageKey(name))
         return {}
       }
       if (method === 'POST') {
@@ -420,7 +493,7 @@ async function directApi(path: string, options: Options = {}): Promise<unknown> 
       }
     }
     default: {
-      throw new Error('This operation requires the Linux engine. Choose Tailscale in Scan mode.')
+      throw new Error('The hosted dashboard doesn’t support this. Run Bomscan locally instead.')
     }
   }
 }

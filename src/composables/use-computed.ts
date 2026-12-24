@@ -51,9 +51,7 @@ export function useComputedSettings(): ComputedState {
       settings.value = parseComputedSettings(
         await apiRequest('/api/computed', { body: { changes }, method: 'PUT' }),
       )
-      feedback.value = settings.value.browser
-        ? 'Saved. Refresh to use the selected source.'
-        : 'Saved. The next refresh computes or removes the images.'
+      feedback.value = 'Saved. The next refresh computes or removes the images.'
     } catch (error_) {
       error.value = message(error_, 'The computed SBOM settings could not be saved.')
     } finally {

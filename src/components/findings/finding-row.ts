@@ -1,6 +1,6 @@
 import type { Severity } from '../../../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
-import { importTargetName, isImportStorageKey } from '../../../shared/import-keys.ts'
+import { importTargetName, storageKeyLabel } from '../../../shared/import-keys.ts'
 import type { RemediationState } from '../../../shared/remediation-model.ts'
 import { exposure, releasedFix } from '../../utils/findings-order.ts'
 import type { Exposure, ReleasedFix } from '../../utils/findings-order.ts'
@@ -44,9 +44,9 @@ function repositoryDisplayName(repository: string): string {
   return importTargetName(repository)
 }
 
-/** Label distinguishing an imported target from a GitHub repository of the same display name. */
+/** Label distinguishing an import or a browser build from a GitHub repository of the same name. */
 function repositoryLabel(repository: string): string {
-  return isImportStorageKey(repository) ? `${importTargetName(repository)} (imported)` : repository
+  return storageKeyLabel(repository)
 }
 
 /** The branch the repository's build is compared with, by name when known. */

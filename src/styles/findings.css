@@ -79,22 +79,6 @@
     margin-top: 6px;
     font-size: var(--text-sm);
   }
-  .scan-links {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px 18px;
-    margin: 8px 0 var(--section-gap);
-    color: var(--accent);
-    font-size: var(--text-sm);
-    font-weight: 600;
-    overflow-wrap: anywhere;
-  }
-  .scan-links a {
-    padding-block: 3px;
-  }
-  .scan-links a:hover {
-    text-decoration: underline;
-  }
   .rate-details {
     margin-top: 6px;
   }
@@ -114,6 +98,7 @@
     overflow: clip;
     border: 1px solid var(--line);
     border-radius: var(--radius);
+    margin-bottom: var(--section-gap);
     color: var(--muted);
     font-size: var(--text-sm);
     overflow-wrap: anywhere;
@@ -231,10 +216,6 @@
     color: var(--warning);
   }
   @media (--phone) {
-    .scan-links {
-      column-gap: 14px;
-      margin-top: 4px;
-    }
     .scan-overview {
       grid-template-columns: minmax(0, 1fr) auto;
       padding: 10px 12px;
@@ -445,6 +426,21 @@
     font-size: var(--text-sm);
     font-weight: 700;
   }
+  .findings-rail-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .findings-rail-top > * {
+    margin: 0;
+  }
+  .findings-rail-top .button {
+    margin-right: 3px;
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
+  }
   .pending-scans {
     margin: 0 0 12px;
     padding: 0;
@@ -455,9 +451,9 @@
   }
   .pending-scans li {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
-    gap: 12px;
+    gap: 8px;
     padding: 10px 12px;
     overflow-wrap: anywhere;
   }
@@ -472,6 +468,11 @@
   }
   .pending-scans .button {
     color: var(--accent);
+  }
+  .pending-scans .button-icon {
+    border-color: transparent;
+    background: none;
+    color: var(--muted);
   }
   @media (--wide) {
     .pending-inline {
@@ -492,10 +493,10 @@
   }
   /* The two buttons share a row so its highlight and severity bar span the full width. */
   .repository,
-  .repository-refresh {
+  .repository-more {
     grid-area: 1 / 1;
   }
-  .repository-refresh {
+  .repository-more {
     justify-self: end;
     margin: 3px 3px 0 0;
     border: 3px solid transparent;
@@ -503,11 +504,46 @@
     background: none;
     color: var(--muted);
   }
-  .repository-refresh:not([aria-disabled='true']):hover,
-  .repository-refresh:focus-visible {
+  .repository-more:hover,
+  .repository-more:focus-visible {
     background: var(--accent-soft) padding-box;
     color: var(--accent);
     outline-offset: -5px;
+  }
+  /* The button that opens the menu is its anchor. */
+  .repository-menu {
+    position-area: bottom span-left;
+    position-try-fallbacks: flip-block;
+    inset: auto;
+    min-width: 180px;
+    max-width: 280px;
+    margin: 4px 0;
+    padding: 4px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-pop);
+  }
+  .repository-menu > * {
+    display: block;
+    width: 100%;
+    padding: 8px 10px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    font-size: var(--text-md);
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .repository-menu > :not(:disabled):hover {
+    background: var(--raised);
+  }
+  .repository-menu > :disabled {
+    color: var(--faint);
+  }
+  .repository-menu > .repository-menu-remove {
+    color: var(--danger);
   }
   .repository {
     display: grid;

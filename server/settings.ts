@@ -19,7 +19,6 @@ import { decryptSecrets, encryptionKey, encryptSecrets } from './settings-secret
 import type { SettingsSecrets } from './settings-secrets.ts'
 import { parseUpdate } from './settings-update.ts'
 import type { GitHubUpdate, SecretChange, SettingsUpdate } from './settings-update.ts'
-import { isBrowserBuild } from './status.ts'
 
 const UNAUTHORIZED = 401
 const NOT_FOUND = 404
@@ -270,7 +269,15 @@ export class SettingsService {
           this.publicToken,
         )
       }
-      await verifyAccess(next, update.section, this.#request)
+      // Removing entries needs no access, so an expired connection can't keep them selected.
+      const { owners, repositories } = this.selection()
+      if (
+        update.section === 'github' ||
+        update.selection.owners.some((name) => !owners.includes(name)) ||
+        update.selection.repositories.some((name) => !repositories.includes(name))
+      ) {
+        await verifyAccess(next, update.section, this.#request)
+      }
       await this.#database.run(
         'INSERT OR REPLACE INTO application_settings VALUES (1, ?, ?)',
         JSON.stringify(next.settings),
@@ -301,7 +308,7 @@ export async function createSettingsService(
       settings: {
         github: {
           appId: '',
-          auth: isBrowserBuild() ? 'token' : 'app',
+          auth: 'app',
           callbackUrl: '',
           clientId: '',
         },

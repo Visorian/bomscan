@@ -3,9 +3,8 @@
  * default branch head, builds each enabled Dockerfile's final stage with the engine (native, or
  * inside an unkernel guest, as BOMSCAN_ENGINE_RUNTIME selects or `auto` picks) and
  * stores the result through the image inventory as a computed source, which the match then reads
- * like any other SBOM. CI takes precedence unless the user chose to build from source in the
- * browser. The switch is a setting per repository, off by default, and a
- * person can leave single Dockerfiles out. A failed collection, or a host the engine can't build
+ * like any other SBOM. CI takes precedence. The switch is a setting per repository, off by default,
+ * and a person can leave single Dockerfiles out. A failed collection, or a host the engine can't build
  * on, keeps the computed inventory stored before, marked stale.
  */
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -95,21 +94,8 @@ function sortedJson(values: readonly string[]): string {
   return JSON.stringify([...new Set(values)].toSorted())
 }
 
-// Separate consent for running Dockerfiles even when the repository publishes an SBOM.
-// Existing switches only authorized computation in the absence of a CI artifact.
-const CI_FALLBACK = 1
-const BROWSER_SOURCE = 2
-
-function enabledMode(engine?: ComputedEngine | null): number {
-  return engine?.browserGuest === undefined ? CI_FALLBACK : BROWSER_SOURCE
-}
-
 /** A repository's switch; off, with every Dockerfile at the root, until a person saves one. */
-async function computedChoice(
-  database: Database,
-  repository: string,
-  engine?: ComputedEngine | null,
-): Promise<ComputedChoice> {
+async function computedChoice(database: Database, repository: string): Promise<ComputedChoice> {
   const row: unknown = await database.get(
     'SELECT enabled, excluded, directories FROM computed_repositories WHERE repository = ?',
     repository,
@@ -120,7 +106,7 @@ async function computedChoice(
   const data = fields(row)
   return {
     directories: paths(data.get('directories')),
-    enabled: data.get('enabled') === enabledMode(engine),
+    enabled: data.get('enabled') === 1,
     excluded: paths(data.get('excluded')),
   }
 }
@@ -130,24 +116,19 @@ async function saveComputedChoice(
   database: Database,
   repository: string,
   choice: ComputedChoice,
-  engine?: ComputedEngine | null,
 ): Promise<void> {
   await database.run(
     'INSERT OR REPLACE INTO computed_repositories VALUES (?, ?, ?, ?)',
     repository,
-    choice.enabled ? enabledMode(engine) : 0,
+    choice.enabled ? 1 : 0,
     sortedJson(choice.excluded),
     sortedJson(choice.directories),
   )
 }
 
 /** The Dockerfiles a refresh computes, each with its build context: none while the switch is off. */
-async function enabledDockerfiles(
-  database: Database,
-  repository: string,
-  engine?: ComputedEngine | null,
-): Promise<BuildTarget[]> {
-  const choice = await computedChoice(database, repository, engine)
+async function enabledDockerfiles(database: Database, repository: string): Promise<BuildTarget[]> {
+  const choice = await computedChoice(database, repository)
   if (!choice.enabled) {
     return []
   }
@@ -443,14 +424,11 @@ async function prepareComputed(
   target: ImagesTarget,
   before: ImageInventoryState,
   artifact: ArtifactOutcome,
-  selected?: BuildTarget[],
 ): Promise<PreparedComputed> {
   const { repository, commit } = target
   const stored = before.inventory
-  const dockerfiles = selected ?? (await enabledDockerfiles(database, repository, engine))
-  const fromSource =
-    github.anonymous || (engine?.browserGuest !== undefined && dockerfiles.length > 0)
-  if (!fromSource && stored !== null && stored.contract !== COMPUTED) {
+  const dockerfiles = await enabledDockerfiles(database, repository)
+  if (!github.anonymous && stored !== null && stored.contract !== COMPUTED) {
     return { computed: { problem: null, status: 'ci' }, pending: null }
   }
   if (dockerfiles.length === 0) {
@@ -516,12 +494,7 @@ async function prepareImages(
   step?: (description: string) => void,
 ): Promise<PreparedImages> {
   // A partial or failed tree read leaves a mix of old and new Dockerfile paths in storage.
-  if (
-    discoveryProblem !== null &&
-    (github.anonymous ||
-      (engine?.browserGuest !== undefined &&
-        (await computedChoice(database, target.repository, engine)).enabled))
-  ) {
+  if (discoveryProblem !== null && github.anonymous) {
     return {
       artifact: 'none',
       computed: await failed(
@@ -533,21 +506,16 @@ async function prepareImages(
     }
   }
   const before = await imageInventory(database, target.repository)
-  const selected =
-    engine?.browserGuest === undefined
-      ? undefined
-      : await enabledDockerfiles(database, target.repository, engine)
-  const artifact =
-    github.anonymous || (selected?.length ?? 0) > 0
-      ? 'none'
-      : await refreshImageInventory(database, github, target, step)
+  const artifact = github.anonymous
+    ? 'none'
+    : await refreshImageInventory(database, github, target, step)
   if (artifact === 'read') {
     return { artifact, computed: { problem: null, status: 'ci' }, pending: null }
   }
   step?.('Checking Dockerfiles and stored image SBOMs')
   return {
     artifact,
-    ...(await prepareComputed(database, github, engine, target, before, artifact, selected)),
+    ...(await prepareComputed(database, github, engine, target, before, artifact)),
   }
 }
 

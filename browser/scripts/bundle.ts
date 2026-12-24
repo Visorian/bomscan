@@ -3,15 +3,9 @@ import { fileURLToPath } from 'node:url'
 
 const browser = fileURLToPath(new URL('..', import.meta.url))
 
-export async function bundleSite(out: string, build: string): Promise<void> {
-  async function bundleScript(
-    entry: string,
-    format: 'esm' | 'iife',
-    name: string,
-    define: Record<string, string>,
-  ): Promise<void> {
+export async function bundleSite(out: string): Promise<void> {
+  async function bundleScript(entry: string, format: 'esm' | 'iife', name: string): Promise<void> {
     const result = await Bun.build({
-      define,
       entrypoints: [join(browser, entry)],
       format,
       minify: true,
@@ -25,13 +19,8 @@ export async function bundleSite(out: string, build: string): Promise<void> {
     }
   }
 
-  await bundleScript('loader/main.ts', 'esm', 'loader.js', {
-    BOMSCAN_BUILD: build,
-    BOMSCAN_GITHUB_CLIENT_ID: JSON.stringify(process.env['BOMSCAN_GITHUB_CLIENT_ID']?.trim() ?? ''),
-  })
-  await bundleScript('sw/sw.ts', 'iife', 'sw.js', {})
-  await bundleScript('loader/landing.ts', 'esm', 'landing.js', {})
-  await bundleScript('loader/archive.ts', 'iife', 'archive.js', {})
+  await bundleScript('loader/landing.ts', 'esm', 'landing.js')
+  await bundleScript('loader/archive.ts', 'iife', 'archive.js')
 }
 
 export async function bundlePilot(out: string): Promise<void> {
@@ -54,9 +43,9 @@ export async function bundlePilot(out: string): Promise<void> {
   )
 }
 
-// Check all standalone scripts without building the guest or downloading the SDK.
+// Check all standalone scripts without building the site.
 if (import.meta.main) {
   const out = join(browser, '.cache/scripts')
-  await bundleSite(out, '{}')
+  await bundleSite(out)
   await bundlePilot(join(out, 'pilot'))
 }

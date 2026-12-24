@@ -70,6 +70,7 @@ async function repositoryList(coverage: Coverage | null): Promise<string> {
   const repositories = [repository(coverage)]
   return await htmlOf(RepositoryList, {
     counts: findingCounts([], repositories),
+    owners: [],
     picked: null,
     refreshTarget: null,
     refreshing: false,

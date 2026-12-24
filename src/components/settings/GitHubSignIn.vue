@@ -5,8 +5,7 @@ import { boolean, fields, number, optional, string } from '../../../shared/json.
 import { apiRequest } from '../../composables/api-request.ts'
 import CopyPrompt from '../findings/CopyPrompt.vue'
 
-const { browser, login, tokenConfigured } = defineProps<{
-  readonly browser: boolean
+const { login, tokenConfigured } = defineProps<{
   readonly tokenConfigured: boolean
   readonly login: string | undefined
 }>()
@@ -197,8 +196,7 @@ onScopeDispose(() => {
     </form>
     <p v-if="error" class="settings-feedback error" role="alert">{{ error }}</p>
     <p v-if="!tokenConfigured || switchAccount || login" class="settings-feedback">
-      Sign-in lasts until you sign out, the token expires or
-      {{ browser ? 'the browser VM stops' : 'the server stops' }}.
+      Sign-in lasts until you sign out, the token expires or the server stops.
     </p>
   </section>
 </template>

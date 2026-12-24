@@ -4,7 +4,7 @@ import type { FindingLocation, Severity } from '../../packages/matching/src/osv-
  * order and stay visible even when their count drops to zero.
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
-import { importTargetName, isImportStorageKey } from '../../shared/import-keys.ts'
+import { storageKeyLabel } from '../../shared/import-keys.ts'
 import { releasedFix, severities } from './findings-order.ts'
 
 /**
@@ -159,10 +159,6 @@ function byCount<Value>(values: readonly Value[], of: (value: Value) => string):
   )
 }
 
-function displayRepository(repository: string): string {
-  return isImportStorageKey(repository) ? `${importTargetName(repository)} (imported)` : repository
-}
-
 /** Each service of the repositories' images, named by service alone unless two repositories share it. */
 function serviceOptions(
   repositories: readonly FeedRepository[],
@@ -177,7 +173,7 @@ function serviceOptions(
   )
   return all.map((entry) => ({
     label: shared.has(entry.service)
-      ? `${entry.service} (${displayRepository(entry.repository)})`
+      ? `${entry.service} (${storageKeyLabel(entry.repository)})`
       : entry.service,
     value: serviceKey(entry.repository, entry.service),
   }))
@@ -237,7 +233,7 @@ function findingFacets(
       named(scope.fix, (state) => fixLabels[state]),
     ),
     picks,
-    repositories: optionsOf('repository', named(scope.repository, displayRepository)).map(
+    repositories: optionsOf('repository', named(scope.repository, storageKeyLabel)).map(
       ({ value, label, picked, count }, index) => ({
         value,
         label,

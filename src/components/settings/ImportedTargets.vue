@@ -1,11 +1,10 @@
 <script setup lang="ts" vapor>
 import { computed, onScopeDispose, ref, shallowRef, useId, useTemplateRef } from 'vue'
 
-import { archiveSupported, direct, pages } from '../../composables/engine.ts'
+import { archiveSupported, pages } from '../../composables/engine.ts'
 import { downloadSbom, FILE_EXTENSION } from '../../composables/use-imports.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
 
-const { browser } = defineProps<{ readonly browser: boolean }>()
 const ids = useId()
 const {
   busy,
@@ -59,8 +58,8 @@ const hasRegistryInput = computed(
   () => imagesText.value.trim() !== '' || sbomRefsText.value.trim() !== '',
 )
 const hasInput = computed(() => {
-  const hasFiles = pages || browser ? uploads.value.length > 0 : filesText.value.trim() !== ''
-  return targetName.value.trim() !== '' && (hasFiles || (!direct.value && hasRegistryInput.value))
+  const hasFiles = pages ? uploads.value.length > 0 : filesText.value.trim() !== ''
+  return targetName.value.trim() !== '' && (hasFiles || (!pages && hasRegistryInput.value))
 })
 const replacing = computed(() =>
   targets.value?.some((item) => item.name === targetName.value.trim()),
@@ -69,7 +68,7 @@ const replacing = computed(() =>
 function chooseFiles(): void {
   uploads.value = Array.from(picker.value?.files ?? [])
   const first = uploads.value[0]
-  if (direct.value && first && targetName.value.trim() === '') {
+  if (pages && first && targetName.value.trim() === '') {
     targetName.value = first.name
       .replace(FILE_EXTENSION, '')
       .toLowerCase()
@@ -87,24 +86,15 @@ async function submit(): Promise<void> {
   if (!hasInput.value || busy.value || !targets.value || loading.value) {
     return
   }
-  if (
-    !direct.value &&
-    browser &&
-    publicKeysText.value.trim() &&
-    !publicKeysText.value.includes('-----BEGIN ')
-  ) {
-    error.value = 'Paste a PEM public key for verification.'
-    return
-  }
   const ok = await submitImport({
-    files: pages || browser ? [] : splitLines(filesText.value),
-    uploads: pages || browser ? uploads.value : [],
-    images: direct.value ? [] : splitLines(imagesText.value),
-    platform: direct.value ? '' : platform.value.trim(),
-    publicKeys: direct.value ? [] : parsePublicKeyInputs(publicKeysText.value),
-    sbomReferences: direct.value ? [] : splitLines(sbomRefsText.value),
-    sbomRepo: direct.value ? '' : sbomRepo.value.trim(),
-    scanMissing: !direct.value && scanMissing.value,
+    files: pages ? [] : splitLines(filesText.value),
+    uploads: pages ? uploads.value : [],
+    images: pages ? [] : splitLines(imagesText.value),
+    platform: pages ? '' : platform.value.trim(),
+    publicKeys: pages ? [] : parsePublicKeyInputs(publicKeysText.value),
+    sbomReferences: pages ? [] : splitLines(sbomRefsText.value),
+    sbomRepo: pages ? '' : sbomRepo.value.trim(),
+    scanMissing: !pages && scanMissing.value,
     target: targetName.value.trim(),
   })
   if (ok) {
@@ -174,13 +164,13 @@ async function remove(name: string): Promise<void> {
     <div class="settings-section-heading">
       <div class="settings-title-row">
         <h2 :id="`${ids}-title`">
-          <template v-if="direct">{{
+          <template v-if="pages">{{
             archiveSupported ? 'Image archives and SBOMs' : 'SBOM files'
           }}</template>
           <template v-else>Saved images and advanced imports</template>
         </h2>
       </div>
-      <p v-if="direct">
+      <p v-if="pages">
         Files stay on this device. Bomscan sends package names, versions and ecosystems to OSV. View
         results in <a href="#findings">Findings</a> and <a href="#inventory">Inventory</a>.
       </p>
@@ -210,7 +200,7 @@ async function remove(name: string): Promise<void> {
             </span>
           </div>
           <button
-            v-if="direct"
+            v-if="pages"
             type="button"
             class="text-button"
             :disabled="busy"
@@ -254,7 +244,7 @@ async function remove(name: string): Promise<void> {
           </span>
         </label>
 
-        <label v-if="!direct" class="settings-field" :for="`${ids}-images`">
+        <label v-if="!pages" class="settings-field" :for="`${ids}-images`">
           <span>Images from GHCR, Docker Hub or another OCI registry</span>
           <textarea
             :id="`${ids}-images`"
@@ -269,12 +259,12 @@ async function remove(name: string): Promise<void> {
           >
         </label>
 
-        <label v-if="!direct" class="imports-checkbox" :for="`${ids}-scan-missing`">
+        <label v-if="!pages" class="imports-checkbox" :for="`${ids}-scan-missing`">
           <input :id="`${ids}-scan-missing`" v-model="scanMissing" type="checkbox" />
           <span>Scan image layers if no published SBOM is available (unsigned imports only)</span>
         </label>
 
-        <label v-if="pages || browser" class="settings-field" :for="`${ids}-files`">
+        <label v-if="pages" class="settings-field" :for="`${ids}-files`">
           <span>{{ archiveSupported ? 'Image archives or SBOM files' : 'SBOM files' }}</span>
           <input
             :id="`${ids}-files`"
@@ -288,7 +278,7 @@ async function remove(name: string): Promise<void> {
             <template v-if="archiveSupported"
               >Choose a single-image Docker or OCI <code>.tar</code> archive or an SBOM.
             </template>
-            JSON formats include CycloneDX<template v-if="direct">, SPDX 2</template> and
+            JSON formats include CycloneDX<template v-if="pages">, SPDX 2</template> and
             <code>bomscan-sboms.json</code>.
           </span>
         </label>
@@ -307,7 +297,7 @@ async function remove(name: string): Promise<void> {
           >
         </label>
 
-        <details v-if="!direct" class="imports-advanced">
+        <details v-if="!pages" class="imports-advanced">
           <summary>
             SBOM artifacts and verification<span v-if="sbomRefsText.trim()"> · Included</span>
           </summary>
@@ -354,11 +344,7 @@ async function remove(name: string): Promise<void> {
                 </label>
 
                 <label class="settings-field" :for="`${ids}-public-keys`">
-                  <span
-                    >PEM public key<template v-if="!browser">
-                      or server file paths (one per line)</template
-                    ></span
-                  >
+                  <span>PEM public key or server file paths (one per line)</span>
                   <textarea
                     :id="`${ids}-public-keys`"
                     v-model="publicKeysText"
@@ -379,12 +365,12 @@ async function remove(name: string): Promise<void> {
                 ? 'Importing…'
                 : replacing
                   ? 'Replace target'
-                  : direct
+                  : pages
                     ? 'Scan files'
                     : 'Import target'
             }}
           </button>
-          <button v-if="direct && !hasExample" class="text-button" type="button" @click="example">
+          <button v-if="pages && !hasExample" class="text-button" type="button" @click="example">
             Scan CoreDNS example
           </button>
         </div>
@@ -395,7 +381,7 @@ async function remove(name: string): Promise<void> {
       </div>
       <p v-else-if="error" role="alert" class="settings-feedback error">{{ error }}</p>
       <p v-else-if="feedback" role="status" class="settings-feedback">
-        {{ feedback }} <a v-if="direct" href="#findings">Open Findings</a>
+        {{ feedback }} <a v-if="pages" href="#findings">Open Findings</a>
       </p>
     </form>
   </section>

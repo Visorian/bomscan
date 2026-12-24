@@ -1,6 +1,6 @@
 /*
  * Serves browser/dist on http://localhost:8790 as a static host such as GitHub Pages would: no
- * isolation headers (the service worker adds them), single byte ranges with a stable ETag, and
+ * isolation headers, single byte ranges with a stable ETag, and
  * revalidation through If-None-Match and If-Range.
  */
 import { stat } from 'node:fs/promises'
@@ -13,7 +13,6 @@ const RANGE = /^bytes=(?<start>\d*)-(?<end>\d*)$/u
 const TYPES: ReadonlyMap<string, string> = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.woff2', 'font/woff2'],
-  ['.erofs', 'application/octet-stream'],
   ['.html', 'text/html; charset=utf-8'],
   ['.js', 'text/javascript; charset=utf-8'],
   ['.json', 'application/json; charset=utf-8'],

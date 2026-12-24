@@ -86,15 +86,38 @@ For self-hosted Azure Container Registry (ACR) scans, set `BOMSCAN_ACR_LOGIN_SER
 
 ## Add a public repository
 
-In **Settings → Repositories**, enter a GitHub repository URL or `owner/repository` and choose **Add**. You can paste several names on separate lines. Each addition saves immediately. Choose **Remove** to deselect a repository.
-
-Open **Findings** and choose **Scan** beside a repository marked **First scan pending**. Only that repository runs. The findings totals cover repositories with scan records.
+In **Findings**, enter a GitHub repository URL or `owner/repository` and choose **Scan**. Bomscan adds the repository and scans only that one. You can paste several names on separate lines. Bomscan adds them all, and you start each first scan from the list. The findings totals cover repositories with scan records.
 
 Bomscan reads default-branch lockfiles and discovers Dockerfiles. Public scans work without signing in. GitHub API requests use your signed-in account first, then your active personal access token (PAT) if you have one, and anonymous access otherwise. Signing in and using a PAT for the same account share one API quota. Public selections always skip Actions artifacts and use anonymous Git checkouts.
 
-To use a GitHub account for the current session, open **Settings → GitHub access → Sign in to GitHub**. Enter the displayed code on GitHub, approve access, and return to Findings to retry the refresh. This sign-in takes priority over a saved token for public API reads. The session token stays in memory until you sign out, the session expires, or the server or browser VM stops.
+To use a GitHub account for the current session, open **Settings → GitHub access → Sign in to GitHub**. Enter the displayed code on GitHub, approve access, and return to Findings to retry the refresh. This sign-in takes priority over a saved token for public API reads. The session token stays in memory until you sign out, the session expires, or the server stops.
 
-To configure sign-in, register a [GitHub OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) with **Enable Device Flow** checked. Set `BOMSCAN_GITHUB_CLIENT_ID` to its public client ID before starting the server or building the browser site. For the Pages workflow, set the repository variable with the same name. Otherwise you can enter the client ID under **GitHub access**. Device flow needs no client secret.
+To configure sign-in, register a [GitHub OAuth app](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/creating-an-oauth-app) with **Enable Device Flow** checked. Set `BOMSCAN_GITHUB_CLIENT_ID` to its public client ID before starting the server. Otherwise you can enter the client ID under **GitHub access**. Device flow needs no client secret.
+
+## Scan a container image
+
+Open **Settings → Images and SBOMs → Container images**. Choose **Docker Hub** or **GHCR**, enter an image with a tag or digest, and select **Scan image**. Pasting a full reference selects its registry. Bomscan resolves the image for `linux/amd64`, checks for a published SBOM, and catalogs the layers if none is available. It does not run the image or need a GitHub connection.
+
+The example menu lists these images from upstream releases, deployment manifests, and charts:
+
+| Upstream                                                                                                                                       | Component            | Release image                                       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------- |
+| [CoreDNS](https://hub.docker.com/r/coredns/coredns)                                                                                            | DNS server           | `docker.io/coredns/coredns:1.15.0`                  |
+| [Rancher Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.38/deploy/local-path-storage.yaml#L87)            | Provisioner          | `docker.io/rancher/local-path-provisioner:v0.0.38`  |
+| [Kyverno](https://github.com/kyverno/kyverno/blob/v1.20.0/Makefile#L6-L23)                                                                     | Admission controller | `ghcr.io/kyverno/kyverno:v1.20.0`                   |
+| [KEDA](https://github.com/kedacore/charts/blob/v2.21.1/keda/values.yaml#L21-L42)                                                               | Operator             | `ghcr.io/kedacore/keda:2.21.1`                      |
+| [External Secrets](https://github.com/external-secrets/external-secrets/blob/helm-chart-2.15.0/deploy/charts/external-secrets/values.yaml#L43) | Operator             | `ghcr.io/external-secrets/external-secrets:v2.15.0` |
+
+**Inventory** shows the resolved image and digest. **Findings** checks the saved snapshot against OSV. Choose **Rescan image** to resolve the tag again, or **Add repo** to select the source separately for lockfile checks. To scan several images together, open **Settings → Images and SBOMs**, enter a target name, and paste the publisher's tags or digests, one per line. Enable **Scan image layers if no published SBOM is available** for unsigned images.
+
+## Scan Dockerfiles
+
+1. Scan the repository in **Findings** to discover its Dockerfiles.
+2. In **Settings → Computed SBOMs**, turn on Dockerfile scans for a repository you trust. Choose the Dockerfiles and build contexts, then save. Leave out test fixtures and base images that you do not ship.
+3. In **Findings**, choose **Refresh** in the repository's menu. The engine checks out the default branch and runs the selected Dockerfiles one at a time.
+4. Open **Inventory** for components and **Findings** for advisory matches. A failure keeps the last inventory and marks it stale. To switch back, turn off the setting and refresh.
+
+Their `RUN` instructions execute with network access, so enable this only for repositories you trust.
 
 ## Connect GitHub
 
@@ -103,9 +126,9 @@ To save credentials, open **Settings → GitHub access → Personal access token
 - **GitHub App.** Enter the App ID and its private key. The App needs read access to **Metadata**, **Contents**, and **Actions** on the repositories Bomscan should read, and nothing else. Bomscan asks GitHub for read-only installation tokens with exactly these three permissions, even when the App is granted more, so it never writes to GitHub. An account where the App lacks one of them is listed but cannot be selected. On the local server, the App's client ID, client secret, and callback URL (`http://localhost:<port>/api/github/callback`) let you sign in through the browser and choose from the installations your account sees.
 - **Personal access token.** Public read access is enough for public scans. For private repositories, grant a fine-grained token read access to Metadata and Contents. Add Actions read access to download workflow artifacts. A classic token needs the `repo` scope for private repositories, which also allows writing.
 
-The repository list groups every repository the connection can read by owner. Select single repositories, or a whole owner: a whole owner includes the repositories it gains later at the next refresh and drops the ones it loses, while a single repository stays selected and is reported while the connection cannot read it. Findings and Inventory show only selected repositories. Once a refresh has read the catalog, it removes what Bomscan stored of every other repository: deselected ones, ones an owner lost, the old name of a renamed one, and ones the connection can no longer read. It keeps what it stored for an owner whose repositories could not be listed, and a refresh that could not read the catalog removes nothing. Service mappings are settings and stay.
+With a saved connection, **Choose from your GitHub connection** beside the repository field in Findings groups every repository the connection can read by owner. Select single repositories, or a whole owner: a whole owner includes the repositories it gains later at the next refresh and drops the ones it loses, while a single repository stays selected and is reported while the connection cannot read it. Findings and Inventory show only selected repositories. Once a refresh has read the catalog, it removes what Bomscan stored of every other repository: deselected ones, ones an owner lost, the old name of a renamed one, and ones the connection can no longer read. It keeps what it stored for an owner whose repositories could not be listed, and a refresh that could not read the catalog removes nothing. Service mappings are settings and stay.
 
-Saving the connection or the selection first checks with GitHub that the connection can read every selected owner and repository, and changes nothing if it cannot. Credentials are encrypted with AES-256-GCM using `.data/settings.key`, which the server creates readable only by its own user (`0600`, in a `0700` directory). The API answers only whether each credential is saved, never the credential. A blank credential field keeps the saved value; removing one is an explicit choice. Keep `settings.key` with the database: without it, saved credentials cannot be decrypted.
+Saving the connection or adding to the selection first checks with GitHub that the connection can read every selected owner and repository, and changes nothing if it cannot. Removing entries needs no check. Credentials are encrypted with AES-256-GCM using `.data/settings.key`, which the server creates readable only by its own user (`0600`, in a `0700` directory). The API answers only whether each credential is saved, never the credential. A blank credential field keeps the saved value; removing one is an explicit choice. Keep `settings.key` with the database: without it, saved credentials cannot be decrypted.
 
 ## Lockfiles
 
@@ -128,9 +151,13 @@ The lockfile collector reads every lockfile on the default branch of each select
 
 ## Refresh and matching
 
-In **Findings**, **Refresh all** checks every repository selected in Settings and rechecks stored imports against OSV. Expand the line below the heading to see what the refresh includes. Filters only change the results you see.
+In **Findings**, **Refresh all** checks every selected repository and rechecks stored imports against OSV. Expand the line below the heading to see what the refresh includes. Filters only change the results you see.
 
-Use the refresh button next to a repository or import to check just that entry. On narrow screens, open **Filters** to find the list. Refreshing an import checks the stored SBOM against current advisories without fetching it again.
+The menu next to a repository or import acts on just that entry. On narrow screens, open **Filters** or the navigation menu to find the list.
+
+- **Refresh** checks the entry. For an import it checks the stored SBOM against current advisories without fetching it again.
+- **Reset findings** deletes its findings and keeps its stored dependencies and SBOMs. Its status is unknown until the next refresh. `DELETE /api/findings` with a `repository` value does the same.
+- **Remove repository** deselects it, and **Remove import** deletes the import. A repository selected with its whole owner links to the selection instead, where you can deselect the owner.
 
 A repository refresh runs three steps:
 

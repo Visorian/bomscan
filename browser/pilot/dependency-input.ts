@@ -1,5 +1,5 @@
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
-import type { BuildRequest } from './repository.ts'
 
 const inputs = ['Cargo.lock', 'uv.lock', 'poetry.lock', 'Pipfile.lock', 'requirements.txt'] as const
 export type DependencyInput = (typeof inputs)[number]

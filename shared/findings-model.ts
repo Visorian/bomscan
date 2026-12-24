@@ -41,8 +41,30 @@ interface FeedImage {
 }
 
 /** What bomscan read of one repository, and how far that reaches. */
+/** What to build of a public repository in the browser, and how. */
+interface BuildRequest {
+  readonly repository: string
+  /** A branch, tag or commit; empty for the default branch. */
+  readonly ref: string
+  readonly directory: string
+  readonly entry: string
+  readonly pythonVersion?: string
+  readonly scripts?: 'auto' | 'run' | 'skip'
+}
+
+/** A browser build's saved options, which its next refresh repeats. */
+interface RepositoryBuild {
+  readonly request: BuildRequest
+  /** The commit it was built from. */
+  readonly sha: string
+  /** The package chosen in a workspace. */
+  readonly workspace?: string
+}
+
 interface FeedRepository {
   readonly repository: string
+  /** Set when a browser build made its inventory. */
+  readonly build?: RepositoryBuild
   /** When its findings were matched; null before the first match that succeeded. */
   readonly matchedAt: number | null
   /** Why the last match failed; the findings of the last success stay. */
@@ -230,10 +252,32 @@ function lockfileCoverageOf(value: unknown): LockfileCoverage {
   }
 }
 
+function buildOf(value: unknown): RepositoryBuild {
+  const data = fields(value)
+  const request = fields(data.get('request'))
+  return {
+    request: {
+      directory: string(request.get('directory')),
+      entry: string(request.get('entry')),
+      ref: string(request.get('ref')),
+      repository: string(request.get('repository')),
+      ...(request.has('pythonVersion')
+        ? { pythonVersion: string(request.get('pythonVersion')) }
+        : {}),
+      ...(request.has('scripts')
+        ? { scripts: oneOf(request.get('scripts'), ['auto', 'run', 'skip']) }
+        : {}),
+    },
+    sha: string(data.get('sha')),
+    ...(data.has('workspace') ? { workspace: string(data.get('workspace')) } : {}),
+  }
+}
+
 function repository(value: unknown): FeedRepository {
   const data = fields(value)
   return {
     artifactId: optional(data.get('artifactId'), number),
+    ...(data.has('build') ? { build: buildOf(data.get('build')) } : {}),
     contract: optional(data.get('contract'), contractOf),
     importKind: optional(data.get('importKind'), (kind) => oneOf(kind, ['local', 'oci', 'mixed'])),
     ignores: array(data.get('ignores')).map((entry) => {
@@ -278,4 +322,4 @@ function parseFindingsFeed(value: unknown): FindingsFeed {
 }
 
 export { parseFindingsFeed, severities }
-export type { FeedFinding, FeedImage, FeedRepository, FindingsFeed }
+export type { BuildRequest, FeedFinding, FeedImage, FeedRepository, FindingsFeed, RepositoryBuild }

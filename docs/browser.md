@@ -1,94 +1,54 @@
 # Bomscan in the browser
 
-Open the [hosted browser app](https://visorian.github.io/bomscan/) on a desktop or phone and choose **Open in browser**. The landing page simulates a scan. The **Findings** dashboard checks live OSV data and saves results in your browser so you can reopen **Findings**, **Inventory**, and **Settings** without starting the Tailscale guest.
+Open the [hosted browser app](https://visorian.github.io/bomscan/) on a desktop or phone and choose **Open in browser**. The landing page simulates a scan. The **Findings** dashboard checks live OSV data and saves results in your browser so you can reopen **Findings**, **Inventory**, and **Settings**.
 
 ## Choose a scan mode
 
-Open **Scan mode** in **Findings** or **Settings**. The dashboard shows the active mode on all three pages.
+The switch beside the repository field in **Findings** selects how the next repository is scanned.
 
-| Mode                                          | What you can scan                                                                  | How it connects                                                                  |
-| --------------------------------------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| [Direct](#direct-scans) (default)             | Public GitHub lockfiles, SBOM files and local image archives                       | The tab contacts GitHub and OSV directly.                                        |
-| [Direct browser build](#direct-browser-build) | Public Go, JavaScript, TypeScript, Python and Rust projects or a local Rust binary | The tab reads project files or embedded Cargo metadata.                          |
-| [Tailscale](#tailscale)                       | Dockerfiles, registry images, private repositories and published artifacts         | The Linux engine sends internet traffic through an approved Tailscale exit node. |
+| Mode                         | What you can scan                                               | What it reads                                               |
+| ---------------------------- | --------------------------------------------------------------- | ----------------------------------------------------------- |
+| [Lockfiles](#lockfile-scans) | Public GitHub repositories                                      | Lockfiles on the default branch                             |
+| [Build](#browser-builds)     | Public Go, JavaScript, TypeScript, Python and Rust repositories | Project files, build scripts and supported Dockerfile steps |
 
-The two direct modes share your saved scans. Both work without a tailnet or a local helper.
+Bomscan saves the mode with the repository, so **Refresh** repeats the same kind of scan. The tab contacts GitHub and OSV itself and needs no local helper. For Dockerfile commands, registry images and private repositories, [run the dashboard locally](dashboard.md).
 
-## Direct scans
+## Lockfile scans
 
-- In **Settings → Repositories**, add a public GitHub repository. In **Findings**, choose **Scan** beside its name. Bomscan reads the default branch and builds a CycloneDX SBOM from npm lockfiles (v2 and v3), pnpm lockfiles (v6 and v9), `bun.lock`, and requirements in `go.mod`, including nested files. Open **Scan details** to inspect coverage and download the SBOM.
+- In **Findings**, choose **Lockfiles**, enter a public GitHub repository and choose **Scan**. Bomscan reads the default branch and builds a CycloneDX SBOM from npm lockfiles (v2 and v3), pnpm lockfiles (v6 and v9), `bun.lock`, and requirements in `go.mod`, including nested files. Open **Scan details** to inspect coverage and download the SBOM.
 - In **Settings → Images and SBOMs**, open CycloneDX, SPDX 2, or Bomscan SBOM JSON files up to 32 MiB. To try it without a file, choose **Scan CoreDNS example**.
 - To inspect what shipped in a container image, choose an uncompressed Docker save or OCI `.tar` archive containing a single Linux image. The archive scanner loads a Go cataloger in a WebAssembly worker. It verifies layer digests, reads slices of the selected file, and supports up to 256 layers and 2 GiB of expanded data (phones may run out of memory on smaller images).
 
 Files stay on your device. Bomscan sends package names, ecosystems, and versions to OSV. Lockfile scans use GitHub's API to read the Git tree and supported lockfiles. Bomscan also reads up to 60 pnpm workspace manifests to label peer dependencies, or 6 if GitHub does not report remaining quota. It reserves requests for lockfiles and limits total downloaded files to 16 MiB. If a manifest is skipped, **Scan details** explains which peer labels may be missing.
 
-For a higher GitHub API limit on lockfile scans, enter a personal access token in **Settings → GitHub access**. The token stays in memory until you reload or close the tab. Direct browser builds always use unauthenticated GitHub requests.
+For a higher GitHub API limit on lockfile scans, enter a personal access token in **Settings → GitHub access**. The token stays in memory until you reload or close the tab. Browser builds always use unauthenticated GitHub requests.
 
-## Direct browser build
+## Browser builds
 
 Browser builds require a secure context, WebAssembly and web workers. Bundling JavaScript or TypeScript, running project scripts and reconstructing runtime images also require WebAssembly JSPI. The first Go scan downloads about 42 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
-1. Choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, paste a public GitHub URL or enter `owner/repository`.
-2. Leave **Automatic** selected for a runtime inventory when supported. Under **Build options**, you can specify a branch, tag or commit, a project directory and an entry point. For a nested Go module, set the directory to the module root.
-3. Choose **Build and scan** and keep the tab open. If you see **Workspace package**, choose one package and select **Scan package**. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
+1. In **Findings**, choose **Build** and enter a public GitHub URL or `owner/repository`.
+2. To change the defaults, open **Build options**. You can specify a branch, tag or commit, a directory and an entry point. Leave **Project scripts** on **Auto** for a runtime inventory when supported. For a nested Go module, set the directory to the module root.
+3. Choose **Scan** and keep the tab open. If the repository is a workspace, Bomscan asks which package to scan. Select one to continue. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
 4. Check the coverage shown with each result. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
 
 The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
 
-Bomscan saves the generated inventories as a local import and checks package versions against OSV. Open **Findings** for advisories and **Inventory** for packages. **Refresh all** rechecks the saved snapshot against OSV. Choose **Build and scan** to build a new revision.
-
-## Tailscale
-
-Save edits before connecting. The first start may reload the tab. The Linux guest keeps its own disk, credentials, scan history and build cache. Bomscan adds your public repository names to the guest's selection. To stop the guest and return to your direct scans, choose **Scan mode → Disconnect Tailscale**.
-
-1. Have an administrator [set up an exit node](https://tailscale.com/docs/features/exit-nodes) and allow your device to use it. You can connect without installing Tailscale on the device running the browser.
-2. Select **Scan mode → Tailscale → Connect to Tailscale**. Select **Sign in to Tailscale** and authorize the temporary `bomscan` device. If device approval is enabled, wait for an administrator to approve it.
-3. Return to the tab, choose an online exit node, and select **Use exit node**. The Linux engine waits for the selected route before installing tools or starting scans. The chosen device appears under **Scan mode**.
-
-The [unkernel browser client](https://github.com/pithings/unkernel/blob/8c60aa6/README.md#join-a-tailnet) uses WireGuard over Tailscale's DERP relays to route the guest's IPv4 internet traffic and DNS through the selected node. If the node disconnects, requests fail until it reconnects.
-
-Bomscan requests an ephemeral device and keeps the node identity in memory for the session. The guest can reach tailnet devices allowed by [your access policy](https://tailscale.com/docs/reference/syntax/policy). Restrict it to destinations you intend to expose to builds, and run only Dockerfiles you trust.
-
-## Scan a container image
-
-Connect to [Tailscale](#tailscale) and open **Settings → Repositories → Container images**. Choose **Docker Hub** or **GHCR**, enter an image with a tag or digest, and select **Scan image**. Pasting a full reference selects its registry. Bomscan resolves the image for `linux/amd64`, checks for a published SBOM, and catalogs the layers if none is available. It does not run the image or need a GitHub connection.
-
-The example menu lists these images from upstream releases, deployment manifests, and charts:
-
-| Upstream                                                                                                                                       | Component            | Release image                                       |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- | --------------------------------------------------- |
-| [CoreDNS](https://hub.docker.com/r/coredns/coredns)                                                                                            | DNS server           | `docker.io/coredns/coredns:1.15.0`                  |
-| [Rancher Local Path Provisioner](https://github.com/rancher/local-path-provisioner/blob/v0.0.38/deploy/local-path-storage.yaml#L87)            | Provisioner          | `docker.io/rancher/local-path-provisioner:v0.0.38`  |
-| [Kyverno](https://github.com/kyverno/kyverno/blob/v1.20.0/Makefile#L6-L23)                                                                     | Admission controller | `ghcr.io/kyverno/kyverno:v1.20.0`                   |
-| [KEDA](https://github.com/kedacore/charts/blob/v2.21.1/keda/values.yaml#L21-L42)                                                               | Operator             | `ghcr.io/kedacore/keda:2.21.1`                      |
-| [External Secrets](https://github.com/external-secrets/external-secrets/blob/helm-chart-2.15.0/deploy/charts/external-secrets/values.yaml#L43) | Operator             | `ghcr.io/external-secrets/external-secrets:v2.15.0` |
-
-**Inventory** shows the resolved image and digest. **Findings** checks the saved snapshot against OSV. Choose **Rescan image** to resolve the tag again, or **Add repo** to select the source separately for lockfile checks. To scan several images together, open **Settings → Images and SBOMs**, enter a target name, and paste the publisher's tags or digests, one per line. Enable **Scan image layers if no published SBOM is available** for unsigned images.
-
-## Scan Dockerfiles from a GitHub repository
-
-Connect to [Tailscale](#tailscale) to run Dockerfile commands with network access. For supported public projects you can also [build directly in the browser](#direct-browser-build).
-
-1. In **Settings → Repositories**, add a public repository or select one through your GitHub connection. In **Findings**, choose **Scan** beside its name to discover Dockerfiles before choosing which to run. For a public repository, you can skip this first scan if you want to run all Dockerfiles with the repository root as the build context.
-2. In **Settings → Computed SBOMs**, turn on **Scan Dockerfiles in this browser** for a repository you trust. Choose the Dockerfiles and build contexts, then save. Leave out test fixtures and base images that you do not ship.
-3. In **Findings**, choose **Scan** or the refresh button beside the repository and keep the tab open. The browser checks out the default branch and runs the selected Dockerfiles in the Linux arm64 guest, one at a time, downloading base images and dependencies without Docker or a published application image.
-4. Open **Inventory** for components and **Findings** for advisory matches. A successful scan replaces the repository's published inventory in this browser. A failure keeps the last inventory and marks it stale. To switch back, turn off the setting and refresh.
-
-Only enable builds for trusted repositories. Their `RUN` instructions execute with access to the guest's network. The browser omits Syft, so a scan that needs Syft reports an error.
+Bomscan saves the generated inventories with the build options and commit, then checks package versions against OSV. Open **Findings** for advisories and **Inventory** for packages. **Refresh** builds the repository again if its branch has a new commit. Otherwise it checks the saved snapshot against OSV.
 
 ## Browser build coverage
 
-[Direct browser build](#direct-browser-build) resolves the selected revision or default branch to one commit. The browser verifies each file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. A truncated Git tree stops the scan. Go and JavaScript builds read up to 10,000 files and 192 MiB from the selected directory and stop at Git submodules.
+A [browser build](#browser-builds) resolves the selected revision or default branch to one commit. The browser verifies each file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. A truncated Git tree stops the scan. Go and JavaScript builds read up to 10,000 files and 192 MiB from the selected directory and stop at Git submodules.
 
-For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Automatic** can [bundle the source instead](#libraries-built-by-a-compiler). Set an entry point to skip scripts and runtime assembly.
+For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Auto** can [bundle the source instead](#libraries-built-by-a-compiler). Set an entry point to skip scripts and runtime assembly.
 
-**Automatic** and **Skip project scripts** stop after ten minutes, including downloads and scanning. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run project scripts** allows a longer build. A large Next.js production build can take over an hour.
+**Auto** and **Skip** stop after ten minutes, including downloads and scanning but not the time a question waits for your answer. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run** allows a longer build. A large Next.js production build can take over an hour.
 
 The browser can reuse immutable GitHub files and npm archives from its HTTP cache. Bomscan verifies their contents on every read. It removes the earlier duplicate download cache when you start a scan. GitLab batches use a separate cache so you can retry after a failed download. Bomscan clears it when a build finishes or you cancel. These steps leave saved inventories and Findings intact.
 
 ### Python and Rust
 
-Select **Automatic** and set **Project directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
+Select **Auto** and set **Directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
 
 | Input                 | What the SBOM covers                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -104,23 +64,23 @@ Bomscan fetches up to 16 MiB of dependency files. The browser worker reads all f
 
 For `requirements.txt`, Bomscan asks PyPI for the dependencies of the pinned releases. It tries the exact version when specified or the current release otherwise. It checks numeric constraints and the selected Python version. It does not search older releases. If a constraint conflicts, metadata is missing or the scan reaches its limits, the result covers only the direct pins. Unpinned versions can change between scans.
 
-**Rust.** A GitHub scan of `Cargo.lock` is partial. It cannot determine which features, targets or workspace members went into a particular build. For an existing Linux binary, choose **Findings → Scan a local Rust binary**. Select the file and choose **Scan binary**. Bomscan reads the ELF headers and embedded Cargo inventory (`.dep-v0`) without uploading or running the file. If the inventory is absent, the scan stops. The SBOM retains local, Git and build dependencies. Only crates.io names and versions go to OSV.
+**Rust.** A GitHub scan of `Cargo.lock` is partial. It cannot determine which features, targets or workspace members went into a particular build. For an existing Linux binary, choose **Build** in **Findings**, open **Build options** and select the file under **Or a local Rust binary**. Bomscan reads the ELF headers and embedded Cargo inventory (`.dep-v0`) without uploading or running the file. If the inventory is absent, the scan stops. The SBOM retains local, Git and build dependencies. Only crates.io names and versions go to OSV.
 
 GitHub dependency scans appear under **Inventory → Lockfiles only**. They cannot verify installed files or base image packages. The [CLI comparison](../validation/public/browser-parity.json) records the inputs, package counts and version checks for 13 Python and 13 Rust projects.
 
 ### Static sites on Alpine
 
-When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, **Automatic** skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
+When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, **Auto** skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
 
-For a supported Alpine stage that installs a web server and copies the built site to a document root such as `/www`, **Automatic** reconstructs the Alpine filesystem and applies the package changes. The `.rootfs.cdx.json` report covers the operating system and installed packages. Bomscan skips the frontend build and excludes site assets.
+For a supported Alpine stage that installs a web server and copies the built site to a document root such as `/www`, **Auto** reconstructs the Alpine filesystem and applies the package changes. The `.rootfs.cdx.json` report covers the operating system and installed packages. Bomscan skips the frontend build and excludes site assets.
 
 ### Yarn production installs
 
-When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, **Automatic** uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
+When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, **Auto** uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
 
 ### Next.js route bundles
 
-If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Automatic** prioritizes those runtime dependencies. Bomscan reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
+If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Auto** prioritizes those runtime dependencies. Bomscan reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
 
 For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
 
@@ -128,15 +88,15 @@ When the final stage copies Next.js standalone output, the guest can install a s
 
 If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
 
-For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Automatic** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Auto** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
 
-With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip project scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
+With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
 
-The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run project scripts** for the project’s own build when supported.
+The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run** for the project’s own build when supported.
 
 ### JavaScript and TypeScript packages
 
-In **Automatic**, a private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Project directory** and **Entry point** empty to keep the workspace lockfile in scope.
+In **Auto**, a private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Directory** and **Entry point** empty to keep the workspace lockfile in scope.
 
 Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan.
 
@@ -144,7 +104,7 @@ For a standalone library that exports a generated file such as `dist/module.mjs`
 
 ### Libraries built by a compiler
 
-**Automatic** bundles a library from its source entry when the `build` script only compiles and packages it. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
+**Auto** bundles a library from its source entry when the `build` script only compiles and packages it. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
 
 Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they call through `npm run` or `pnpm run`. It skips them if all of these are true:
 
@@ -157,7 +117,7 @@ Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they
 
 Any other command, such as a copy from outside `dist` or inline code that loads a project file, makes Bomscan run the script. So does a quoted compiler argument or a shell operator except `&&`. If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
 
-Choose **Run project scripts** to scan the files that the script generates.
+Choose **Run** to scan the files that the script generates.
 
 ### Project scripts
 
@@ -185,7 +145,7 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 ### Runtime filesystems
 
-For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. It skips frontend scripts for direct scans. If Go requires generated files, select **Run project scripts**.
+For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. It skips frontend scripts for direct scans. If Go requires generated files, select **Run**.
 
 For supported staged builds Bomscan reads the Go version from the builder’s Linux amd64 image history and can derive an untagged checkout version from the commit time and hash. For an Alpine runtime it can select the upstream minirootfs release from the Docker Library report. It checks the archive checksum and requires every installed package and version to match the report before it applies the runtime package instructions.
 
@@ -248,11 +208,10 @@ The built site lives in `browser/dist/`.
 
 - `index.html`, `landing.css`, and `landing.js` show the scan simulation, benchmarks, and install commands. The charts compare [Bomscan and Syft on local images](../validation/public/catalog-comparison.json) and [Bomscan and Docker plus Syft starting from source](../validation/public/source-comparison.json) on Linux. A third chart shows [cold browser builds of three public projects](../validation/public/browser-builds.json) on the deployed site.
 - `demo.html` and `assets/` serve the Vue dashboard. Older `scan.html` links redirect to Findings. Only an image archive scan loads `archive.js`, `wasm_exec.js`, and `catalog.wasm`.
-- `pilot/` contains the workers, Go driver and runtime files that **Direct browser build** loads on demand.
-- `loader.js` and `sw.js` start the optional Tailscale guest.
-- `unkernel.wasm` and `distros/<image>.erofs` contain the kernel and Debian image pinned in `engine-vm/pins.json`. The build verifies the SDK's kernel and the release's `distros.json` entry and image against their SHA-256 checksums. It caches verified downloads in `browser/.cache/`.
-- `app/linux-amd64/` and `app/linux-arm64/` hold the prebuilt dashboard archive with its matching engine and a `SHA256SUMS` file. The browser guest uses the ARM64 archive. Verify downloads with `sha256sum --check SHA256SUMS`.
-- `licenses/` contains notices for the kernel bundle and Debian image, source references and unkernel's third-party notices. See `pilot/licenses/` for the browser build tools and runtime.
+- `pilot/` contains the workers, Go driver and runtime files that browser builds load on demand.
+- `unkernel.wasm` is the kernel that runs project scripts and package installers in the offline guest.
+- `app/linux-amd64/` and `app/linux-arm64/` hold the prebuilt dashboard archive with its matching engine and a `SHA256SUMS` file. The landing page links to them. Verify downloads with `sha256sum --check SHA256SUMS`.
+- `licenses/` contains notices for the kernel bundle, source references and unkernel's third-party notices. See `pilot/licenses/` for the browser build tools and runtime.
 
 To serve the built demo with Docker on Linux, run this command from the repository root.
 
@@ -262,31 +221,8 @@ docker run --rm --network host -v ./browser:/site:ro oven/bun:1.4.5 bun /site/sc
 
 `serve` emulates GitHub Pages. It omits isolation headers and supports single byte ranges with `206` and `Content-Range`, a stable `ETag`, `If-None-Match` and `If-Range`. Pass `--port` to change the port.
 
-## How the Linux engine starts
-
-1. The dashboard checks browser support for the Tailscale guest. Selecting **Connect to Tailscale** loads the guest code and runs the SDK's `checkSupport()`.
-2. It registers `sw.js` under the site's project directory. The service worker adds cross-origin isolation headers to `demo.html`. If needed, the tab reloads once to apply those headers and resumes startup.
-3. It acquires a Web Lock for the disk. If another tab has the engine open, close it before retrying.
-4. It boots the kernel in a dedicated worker, reads the Debian image via range requests, and attaches two disks in the origin private file system (OPFS). The loader checks both disks before starting the server and warns if storage fails during a session.
-5. On first boot the guest installs Git, `uidmap`, and `e2fsprogs` in parallel with Bun and the app. The loader verifies the bundle against its build checksum. The guest verifies Bun against `browser/pins.json`, unpacks the app, and runs `bun install --frozen-lockfile --production`. An app update replaces only `~/bomscan/app`. The guest keeps Bun in `~/.local/bin` and stores the database and scanner in `~/bomscan/data`. Later starts reuse the tools and mount the build cache.
-6. It starts `bun server/index.ts --production` with `BOMSCAN_BROWSER_BUILD=1` inside the guest. The dashboard sends API requests to `http://localhost:3000/api/` inside the guest via `vm.fetch()`, keeping page cookies and authorization headers outside the guest. If the server exits, the dashboard switches back to direct scans.
-
-The guest identifies itself through `/api/status`. In **Settings → GitHub access**, a new connection defaults to a personal access token. You can also enter a GitHub App ID and private key. Only the local server offers GitHub App callback settings.
-
 ## GitHub Pages
 
-On relevant pull requests, `.github/workflows/browser-pages.yml` runs the browser tests and bundles the dashboard, loaders and workers. Changes to the Go scan path also run a small offline fixture against the bundled worker. It checks the module inventory and rejects compiler downloads and requests that Safari would block. Packaging changes and deployments build the full site and run the same fixture once. The CoreDNS demo uses a saved SBOM. CI never builds CoreDNS.
+On relevant pull requests, `.github/workflows/browser-pages.yml` runs the browser tests and bundles the dashboard and workers. Changes to the Go scan path also run a small offline fixture against the bundled worker. It checks the module inventory and rejects compiler downloads and requests that Safari would block. Packaging changes and deployments build the full site and run the same fixture once. The CoreDNS demo uses a saved SBOM. CI never builds CoreDNS.
 
-Changes to site inputs on `main` deploy `browser/dist`. Open `demo.html#findings` for **Direct** or `demo.html?build#findings` for **Direct browser build**.
-
-## Linux engine requirements and limits
-
-The Linux guest requires a secure context, WebAssembly JSPI, service workers, Web Locks, persistent browser storage, and WebSockets. On unsupported devices, **Settings → Computed SBOMs** lists what is missing while public lockfile and SBOM scans continue to work. Local image archives require WebAssembly and a worker.
-
-- **Credentials stay in the browser profile.** The guest's disk (with Bomscan's database, encrypted settings, and `settings.key`) lives in the origin private file system of the page's origin. Any code served from that origin can read it, so serve the build only from an origin hosting trusted Bomscan code. Clearing site data removes everything.
-- **The server runs only while the tab is open.** Scheduled refreshes run only while the tab stays open.
-- **One tab at a time** can use the data.
-- **GitHub access.** Device sign-in works for public repositories when configured (`BOMSCAN_GITHUB_CLIENT_ID`). For private access, use a token or a GitHub App ID and private key (the installation picker requires a callback to the local server).
-- **Execution boundary.** The browser runs the arm64 engine inside the Linux guest. Use the file picker in **Settings → Images and SBOMs** to upload JSON files from your device.
-- **Storage.** A 4 GiB data disk holds Debian changes, Bun, Bomscan, and its database. A separate sparse 32 GiB disk at `/scratch` holds the build cache and checkouts and grows as the guest writes data. Both count toward the site's storage quota; use a regular browser window for large builds because private windows have lower storage caps. Reopening the app clears temporary files from interrupted builds and keeps completed layers.
-- **Resources.** Desktop guests use up to 4 CPUs and 3.5 GiB of RAM; phones use the SDK's smaller memory budget. Large compilations can run out of memory, and an arm64 build can include different packages from a CI image built for amd64.
+Changes to site inputs on `main` deploy `browser/dist`. Open `demo.html#findings` for lockfile scans or `demo.html?build#findings` for browser builds.

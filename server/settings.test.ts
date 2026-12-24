@@ -161,6 +161,38 @@ it('connects with a token, keeps its selection across a restart, and refuses a r
   expect(JSON.stringify(settings.read())).not.toContain(token)
 })
 
+it('removes a selected repository while GitHub refuses the saved connection', async () => {
+  let settings = await open(replayGitHub(await recordings('token.json'), token))
+  await settings.save({
+    ...appConnection,
+    auth: 'token',
+    personalAccessToken: token,
+    privateKey: undefined,
+    revision: 0,
+  })
+  const repositories = ['itpropro/nuxt-oidc-auth']
+  await settings.save({
+    revision: 1,
+    section: 'selection',
+    selection: { owners: ['visorian'], repositories },
+  })
+
+  settings = await restart(async () => await Promise.resolve(new Response(null, { status: 401 })))
+  await settings.save({
+    revision: 2,
+    section: 'selection',
+    selection: { owners: ['visorian'], repositories: [] },
+  })
+  expect(settings.selection()).toStrictEqual({ owners: ['visorian'], repositories: [] })
+  await expect(
+    settings.save({
+      revision: 3,
+      section: 'selection',
+      selection: { owners: ['visorian'], repositories },
+    }),
+  ).rejects.toThrow('GitHub')
+})
+
 it('keeps a blank credential, removes one only when asked, and checks a new connection against the selection', async () => {
   const request = replayGitHub(
     [...(await recordings('app.json')), ...(await recordings('token.json'))],

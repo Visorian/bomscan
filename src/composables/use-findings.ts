@@ -4,8 +4,7 @@ import type { ShallowRef } from 'vue'
 import type { RefreshActivity, RefreshStatus } from '../../server/refresh.ts'
 import { parseFindingsFeed } from '../../shared/findings-model.ts'
 import type { FindingsFeed } from '../../shared/findings-model.ts'
-import { array, boolean, fields, number, optional, string } from '../../shared/json.ts'
-import { repositoryIssue } from '../utils/repository-status.ts'
+import { array, fields, number, optional, string } from '../../shared/json.ts'
 import { apiRequest } from './api-request.ts'
 
 /** What the page shows of the server's refresh: one running now, and the last one's outcome. */
@@ -34,6 +33,8 @@ interface FindingsController {
   readonly refresh: ShallowRef<RefreshState>
   readonly load: () => Promise<void>
   readonly startRefresh: (repository?: string) => Promise<void>
+  /** Forgets one repository's findings until its next refresh. */
+  readonly reset: (repository: string) => Promise<void>
 }
 
 // The refresh runs on the server; the page checks back this often until it finishes.
@@ -86,7 +87,7 @@ function refreshStateOf(value: unknown): RefreshState {
     return [string(computed.get('problem')) + previous]
   })
   return {
-    scanner: { version: string(scanner.get('version')), browser: boolean(scanner.get('browser')) },
+    scanner: { version: string(scanner.get('version')) },
     activity: optional(active?.get('activity'), activityOf),
     recent: array(data.get('recent')).map((event) => eventOf(event)),
     startedAt: optional((active ?? report)?.get('startedAt'), number),
@@ -106,9 +107,6 @@ function refreshStateOf(value: unknown): RefreshState {
 function message(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
-
-// Settings shares the dashboard's last check without reading the whole scan database again.
-export const repositoryIssues = shallowRef<ReadonlyMap<string, string>>(new Map())
 
 /** The findings feed, loaded while `enabled` is true, and the refresh that renews it. */
 export function useFindings(enabled: () => boolean): FindingsController {
@@ -136,14 +134,6 @@ export function useFindings(enabled: () => boolean): FindingsController {
     loading.value = true
     try {
       feed.value = parseFindingsFeed(await apiRequest('/api/findings'))
-      const issues = new Map<string, string>()
-      for (const entry of feed.value.repositories) {
-        const issue = repositoryIssue(entry)
-        if (issue !== null) {
-          issues.set(entry.repository.toLowerCase(), issue)
-        }
-      }
-      repositoryIssues.value = issues
       failure.value = null
     } catch (error) {
       failure.value = message(error, 'Could not load the findings.')
@@ -204,6 +194,15 @@ export function useFindings(enabled: () => boolean): FindingsController {
     }
   }
 
+  async function reset(repository: string): Promise<void> {
+    try {
+      await apiRequest('/api/findings', { body: { repository }, method: 'DELETE' })
+      await load()
+    } catch (error) {
+      failure.value = message(error, 'Could not reset the findings.')
+    }
+  }
+
   watch(
     enabled,
     () => {
@@ -213,11 +212,10 @@ export function useFindings(enabled: () => boolean): FindingsController {
     { immediate: true },
   )
   onScopeDispose(() => {
-    repositoryIssues.value = new Map()
     if (timer !== null) {
       clearTimeout(timer)
     }
   })
 
-  return { error: failure, feed, load, loading, refresh, startRefresh }
+  return { error: failure, feed, load, loading, refresh, reset, startRefresh }
 }

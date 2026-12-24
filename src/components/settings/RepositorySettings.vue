@@ -3,16 +3,9 @@ import { computed, useId } from 'vue'
 
 import { useRepositories } from '../../composables/use-repositories.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
-import PublicRepositories from './PublicRepositories.vue'
 import SettingsSection from './SettingsSection.vue'
 
-const {
-  connected,
-  browser,
-  login: account,
-} = defineProps<{
-  readonly browser: boolean
-  readonly login: string | undefined
+const { connected } = defineProps<{
   /** Whether the saved connection has its credentials. */
   readonly connected: boolean
 }>()
@@ -101,9 +94,7 @@ function chosen(login: string, names: readonly { readonly fullName: string }[]):
 </script>
 
 <template>
-  <PublicRepositories :login="account" />
   <SettingsSection
-    v-if="connected"
     anchor="settings-connected"
     title="Connected repositories"
     :dirty="selectionDirty"
@@ -133,7 +124,7 @@ function chosen(login: string, names: readonly { readonly fullName: string }[]):
           {{ loading ? 'Loading repositories…' : 'Refresh list' }}
         </button>
         <button
-          v-if="app && !browser"
+          v-if="app"
           type="button"
           class="button"
           :aria-disabled="!canConnect || githubDirty || selectionDirty || connecting"
@@ -254,9 +245,6 @@ function chosen(login: string, names: readonly { readonly fullName: string }[]):
 
 <style scoped>
 @import '../../styles/media.css';
-#settings-connected {
-  margin-top: var(--section-gap);
-}
 .repository-actions {
   display: flex;
   flex-wrap: wrap;

@@ -26,9 +26,8 @@ interface ComputedSources {
 async function repositoryEntry(
   database: Database,
   repository: string,
-  engine: ComputedEngine,
 ): Promise<ComputedRepository> {
-  const choice = await computedChoice(database, repository, engine)
+  const choice = await computedChoice(database, repository)
   const excluded = new Set(choice.excluded)
   const directories = new Set(choice.directories)
   const artifact = await storedArtifact(database, repository)
@@ -45,32 +44,21 @@ async function repositoryEntry(
   }
 }
 
-/** A public repository can opt into a browser build before its first tree read. */
-function publicPicks(sources: ComputedSources): readonly string[] {
-  return sources.engine.browserGuest === undefined
-    ? []
-    : (sources.settings.selection().publicRepositories ?? [])
-}
-
 async function computedSettings(sources: ComputedSources): Promise<ComputedSettings> {
   const stored = await selectedStored(sources)
-  const pending = new Set(publicPicks(sources).filter((name) => !stored.includes(name)))
-  const repositories = await [...stored, ...pending]
+  const repositories = await stored
     .toSorted()
     .filter((repository) => !isImportStorageKey(repository))
     .reduce<Promise<ComputedRepository[]>>(
       async (done, repository) => [
         ...(await done),
-        await repositoryEntry(sources.database, repository, sources.engine),
+        await repositoryEntry(sources.database, repository),
       ],
       Promise.resolve([]),
     )
   return {
-    ...(sources.engine.browserGuest === undefined ? {} : { browser: true as const }),
     engine: await runtimeChoice(sources.engine),
-    repositories: repositories.filter(
-      (entry) => pending.has(entry.repository) || entry.enabled || entry.dockerfiles.length > 0,
-    ),
+    repositories: repositories.filter((entry) => entry.enabled || entry.dockerfiles.length > 0),
   }
 }
 
@@ -115,7 +103,7 @@ async function updateComputedSettings(
     throw new SettingsError('Send the changes as {"changes": [...]}.')
   }
   const changes = list.map((value) => changeOf(value))
-  const selected = new Set([...(await selectedStored(sources)), ...publicPicks(sources)])
+  const selected = new Set(await selectedStored(sources))
   await Promise.all(
     changes.map(async (change) => {
       if (!selected.has(change.repository)) {
@@ -134,7 +122,7 @@ async function updateComputedSettings(
   )
   await changes.reduce<Promise<void>>(async (done, change) => {
     await done
-    await saveComputedChoice(sources.database, change.repository, change, sources.engine)
+    await saveComputedChoice(sources.database, change.repository, change)
   }, Promise.resolve())
   return await computedSettings(sources)
 }

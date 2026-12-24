@@ -26,7 +26,7 @@ export function lockfileIssue(coverage: LockfileCoverage): string | null {
     return 'Empty repository'
   }
   if (failure === 'unsupported' || problem.startsWith('No supported lockfiles')) {
-    return 'No supported lockfiles in Direct mode'
+    return 'No supported lockfiles'
   }
   if (failure === 'limit') {
     return 'Repository exceeds scan limits'

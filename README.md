@@ -50,9 +50,9 @@ bomscan-engine build --file Dockerfile --output out/build .
 
 ### In the browser
 
-Open [visorian.github.io/bomscan](https://visorian.github.io/bomscan/) and choose **Open in browser**. The default **Direct** mode scans public GitHub lockfiles, CycloneDX and SPDX JSON files, and local image `.tar` archives.
+Open [visorian.github.io/bomscan](https://visorian.github.io/bomscan/) and choose **Open in browser**. The default **Lockfiles** mode scans public GitHub lockfiles, CycloneDX and SPDX JSON files, and local image `.tar` archives.
 
-To scan a public Go, JavaScript, TypeScript, Python or Rust project, choose **Scan mode → Direct browser build → Use browser build**. In **Findings**, enter a GitHub URL and choose **Build and scan**. For [Python and Rust](docs/browser.md#python-and-rust), the browser reads dependency files without compiling the project. To check the crates in a specific Linux build, choose **Scan a local Rust binary**. Check [what the build covers](docs/browser.md#browser-build-coverage) for your project. For registry pulls or Dockerfile commands that need network access, choose **Tailscale** and connect to an exit node.
+To scan a public Go, JavaScript, TypeScript, Python or Rust project, choose **Build** in **Findings**, enter a GitHub URL and choose **Scan**. For [Python and Rust](docs/browser.md#python-and-rust), the browser reads dependency files without compiling the project. To check the crates in a specific Linux build, select it under **Build options**. Check [what the build covers](docs/browser.md#browser-build-coverage) for your project. For registry pulls, private repositories or Dockerfile commands, run the local server below.
 
 ### Local server (prebuilt archive)
 
@@ -94,7 +94,7 @@ The action also supports opt-in SARIF reporting to GitHub code scanning for high
 ## Documentation
 
 - [Dashboard and local server](docs/dashboard.md): Prebuilt server, local/OCI SBOM imports, GitHub access, lockfiles, refresh and OSV matching, Inventory, Package Search, Findings, and Remediation.
-- [Bomscan in the browser](docs/browser.md) covers direct scans, browser builds, Tailscale setup and running the static site locally.
+- [Bomscan in the browser](docs/browser.md) covers lockfile scans, browser builds and running the static site locally.
 - [Image SBOM action and artifact contract](docs/image-sbom-action.md): `actions/image-sbom` inputs, SARIF workflow setup, and the `bomscan.sboms/v1` contract.
 - [Findings report](docs/findings-report.md): Dependabot comparison rules, source evidence contract, publication gates, and worked example.
 - [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, image archive scans and their WASI module, caching, optional Syft fallback, and the `unkernel` runtime.

@@ -143,7 +143,7 @@ test('a malformed nested lockfile identifies its path instead of reporting a com
 
 const missingRepo = /repository not found or inaccessible/iu
 const missingBlob = /could not read go\.mod.*404/iu
-const unsupportedFile = /yarn\.lock.*Direct/u
+const unsupportedFile = /yarn\.lock cannot be read/u
 const emptyRepo = /empty repository/iu
 
 const requestFailure = async (status: number, found = false) =>
