@@ -355,22 +355,22 @@
           <div class="downloads" role="group" aria-label="Download the CLI">
             <a
               class="button primary"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.10.0/bomscan-engine_0.10.0_linux_amd64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.11.0/bomscan-engine_0.11.0_linux_amd64.tar.gz"
               aria-label="Download the CLI for Linux x64"
               download
               >Linux x64</a
             >
             <a
               class="button"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.10.0/bomscan-engine_0.10.0_linux_arm64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.11.0/bomscan-engine_0.11.0_linux_arm64.tar.gz"
               aria-label="Download the CLI for Linux ARM64"
               download
               >Linux ARM64</a
             >
             <span class="checksums">
-              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.10.0">Release v0.10.0</a>
+              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.11.0">Release v0.11.0</a>
               <a
-                href="https://github.com/Visorian/bomscan/releases/download/v0.10.0/SHA256SUMS"
+                href="https://github.com/Visorian/bomscan/releases/download/v0.11.0/SHA256SUMS"
                 download
                 >SHA-256 checksums</a
               >
@@ -541,7 +541,7 @@ bun run --cwd browser serve</code></pre>
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM
-  uses: Visorian/bomscan/actions/image-sbom@4a6502a3b59c86808612cac08c475e1a483ff76a
+  uses: Visorian/bomscan/actions/image-sbom@cd0f2afbf6dc1f5b8f041eb8d167a161d3f2f614
   with:
     images: &gt;-
       [{"service": "api",
@@ -587,7 +587,7 @@ concurrency:
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@4a6502a3b59c86808612cac08c475e1a483ff76a
+  uses: Visorian/bomscan/actions/image-sbom@cd0f2afbf6dc1f5b8f041eb8d167a161d3f2f614
   with:
     images: &gt;-
       [{"service": "api",
