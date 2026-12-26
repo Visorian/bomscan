@@ -21,6 +21,7 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 
+	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 	"github.com/Visorian/bomscan/engine/internal/rootfs"
@@ -88,6 +89,53 @@ func newCopySources(command instructions.Command) (*copySources, error) {
 	return c, nil
 }
 
+func boundedUnsupported(format string, args ...any) error {
+	return &errcode.Error{Code: errcode.BoundedUnsupported, Err: fmt.Errorf(format, args...)}
+}
+
+var errBoundedDownload = boundedUnsupported("--bounded cannot download an ADD source, so copy it from the build context")
+
+// checkBoundedMounts is called before the build and again once variables are expanded.
+func checkBoundedMounts(command *instructions.RunCommand) error {
+	for _, m := range instructions.GetMounts(command) {
+		switch {
+		case m.Type == instructions.MountTypeSecret || m.Type == instructions.MountTypeSSH:
+			return boundedUnsupported("--bounded has no %s mounts", m.Type)
+		case m.SizeLimit > 0:
+			return boundedUnsupported("--bounded cannot limit the tmpfs at %s to its own size", m.Target)
+		}
+	}
+	return nil
+}
+
+// checkBounded fails if a stage of plan needs an image, a download or a mount that a bounded build
+// lacks. ADD sources and mounts that use variables are checked at their instruction.
+func checkBounded(r *recipe.Recipe, plan *recipe.StagePlan) error {
+	for _, index := range plan.Order {
+		stage := r.Stages[index]
+		if _, found := r.BaseStage(index); !found && stage.BaseName != "scratch" {
+			return boundedUnsupported("--bounded cannot use the image %q, only scratch and stages based on it", stage.BaseName)
+		}
+		for _, command := range stage.Commands {
+			var err error
+			switch command := command.(type) {
+			case *instructions.AddCommand:
+				for _, source := range command.SourcePaths {
+					if remote, _ := recipe.RemoteSource(source); remote {
+						err = errBoundedDownload
+					}
+				}
+			case *instructions.RunCommand:
+				err = checkBoundedMounts(command)
+			}
+			if err != nil {
+				return fmt.Errorf("stage %s line %d %s: %w", stageName(stage, index), command.Location()[0].Start.Line, command.Name(), err)
+			}
+		}
+	}
+	return nil
+}
+
 // copyFiles prepares a COPY or ADD. It returns the inputs for the snapshot key and
 // how to write the files to a mounted root or, with direct, to an unmounted layer.
 // In single mode, writing counts the archive entries it gives to root in remapped.
@@ -95,6 +143,9 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 	c, err := newCopySources(command)
 	if err != nil {
 		return "", nil, nil, err
+	}
+	if e.options.Bounded && len(c.remote) > 0 {
+		return "", nil, nil, errBoundedDownload
 	}
 	mode, err := recipe.CopyMode(c.Chmod)
 	if err != nil {

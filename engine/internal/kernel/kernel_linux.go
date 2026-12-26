@@ -217,7 +217,7 @@ type Mount struct {
 	Source   string // Empty for a tmpfs.
 	Target   string
 	ReadOnly bool
-	Size     int64 // Limits a tmpfs. Zero keeps the kernel's default.
+	Size     int64 // Limits a tmpfs, but not in a bounded RUN. Zero keeps the kernel's default.
 }
 
 type RunSpec struct {
@@ -233,6 +233,11 @@ type RunSpec struct {
 	Network  Network
 	// Layers says which mount calls the worker is known to have.
 	Layers Layers
+	// Bounded keeps everything a RUN can write on the filesystem that holds Root.
+	Bounded bool
+	// Scratch is the directory next to Root that holds what a bounded RUN gets instead of
+	// filesystems of its own. Run sets it.
+	Scratch string
 }
 
 // A RUN child reads its spec from specFD and reports a failed setup on setupFD.
@@ -241,10 +246,17 @@ const (
 	setupFD = 4
 )
 
-func Run(ctx context.Context, spec RunSpec, stderr io.Writer) error {
+func Run(ctx context.Context, spec RunSpec, stderr io.Writer) (err error) {
 	executable, err := os.Executable()
 	if err != nil {
 		return err
+	}
+	if spec.Bounded {
+		spec.Scratch, err = os.MkdirTemp(filepath.Dir(spec.Root), "run-")
+		if err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, os.RemoveAll(spec.Scratch)) }()
 	}
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -363,14 +375,25 @@ func setUpRun(spec *RunSpec) error {
 	if err != nil {
 		return err
 	}
-	if err := unix.Mount("proc", proc, "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+	if spec.Bounded {
+		// The kernel refuses a new procfs where the worker's own has masked paths.
+		err = mountScratch(spec, "proc", 0555, proc, unix.MS_RDONLY|unix.MS_NOEXEC)
+	} else {
+		err = unix.Mount("proc", proc, "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+	}
+	if err != nil {
 		return fmt.Errorf("mount /proc: %w", err)
 	}
 	dev, err := target("/dev", true)
 	if err != nil {
 		return err
 	}
-	if err := unix.Mount("tmpfs", dev, "tmpfs", unix.MS_NOSUID, "mode=755,size=16m"); err != nil {
+	if spec.Bounded {
+		err = mountScratch(spec, "dev", 0755, dev, 0)
+	} else {
+		err = unix.Mount("tmpfs", dev, "tmpfs", unix.MS_NOSUID, "mode=755,size=16m")
+	}
+	if err != nil {
 		return fmt.Errorf("mount /dev: %w", err)
 	}
 	for _, name := range []string{"null", "zero", "random", "urandom"} {
@@ -391,22 +414,24 @@ func setUpRun(spec *RunSpec) error {
 			return err
 		}
 	}
-	pts := filepath.Join(dev, "pts")
-	if err := os.Mkdir(pts, 0755); err != nil {
-		return err
-	}
-	if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620"); err != nil {
-		return fmt.Errorf("mount /dev/pts: %w", err)
-	}
-	if err := os.Symlink("pts/ptmx", filepath.Join(dev, "ptmx")); err != nil {
-		return err
+	if !spec.Bounded {
+		pts := filepath.Join(dev, "pts")
+		if err := os.Mkdir(pts, 0755); err != nil {
+			return err
+		}
+		if err := unix.Mount("devpts", pts, "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620"); err != nil {
+			return fmt.Errorf("mount /dev/pts: %w", err)
+		}
+		if err := os.Symlink("pts/ptmx", filepath.Join(dev, "ptmx")); err != nil {
+			return err
+		}
 	}
 	if err := os.Mkdir(filepath.Join(dev, "shm"), 0777|os.ModeSticky); err != nil {
 		return err
 	}
 	// Mount parents first, so a mount at /app does not hide one at /app/cache.
 	slices.SortStableFunc(spec.Mounts, func(a, b Mount) int { return strings.Compare(a.Target, b.Target) })
-	for _, m := range spec.Mounts {
+	for index, m := range spec.Mounts {
 		if m.Source == "" {
 			dest, err := target(m.Target, true)
 			if err != nil {
@@ -415,6 +440,12 @@ func setUpRun(spec *RunSpec) error {
 			flags, options := uintptr(unix.MS_NOSUID|unix.MS_NODEV), ""
 			if m.ReadOnly {
 				flags |= unix.MS_RDONLY
+			}
+			if spec.Bounded {
+				if err := mountScratch(spec, fmt.Sprintf("tmpfs-%d", index), 0777|os.ModeSticky, dest, flags); err != nil {
+					return fmt.Errorf("mount tmpfs at %s: %w", m.Target, err)
+				}
+				continue
 			}
 			if m.Size > 0 { // size=0 leaves no space at all.
 				options = fmt.Sprintf("size=%d", m.Size)
@@ -427,6 +458,11 @@ func setUpRun(spec *RunSpec) error {
 		info, err := os.Stat(m.Source)
 		if err != nil {
 			return err
+		}
+		if spec.Bounded && !m.ReadOnly {
+			if err := sameFilesystem(m.Source, spec.Root); err != nil {
+				return fmt.Errorf("bind %s: %w", m.Target, err)
+			}
 		}
 		dest, err := target(m.Target, info.IsDir())
 		if err != nil {
@@ -460,7 +496,15 @@ func setUpRun(spec *RunSpec) error {
 	if err != nil {
 		return err
 	}
-	if err := unix.Mount("/etc/resolv.conf", resolv, "", unix.MS_BIND, ""); err != nil {
+	resolvSource := "/etc/resolv.conf"
+	if spec.Bounded {
+		// Nothing can be resolved, so do not require or reveal the worker's file.
+		resolvSource = filepath.Join(spec.Scratch, "resolv.conf")
+		if err := os.WriteFile(resolvSource, nil, 0444); err != nil {
+			return err
+		}
+	}
+	if err := unix.Mount(resolvSource, resolv, "", unix.MS_BIND, ""); err != nil {
 		return fmt.Errorf("bind /etc/resolv.conf: %w", err)
 	}
 	// Locked flags (nosuid/nodev/noexec) on systemd-resolved's /run mount must stay
@@ -544,6 +588,11 @@ func setUpRun(spec *RunSpec) error {
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return err
 	}
+	if spec.Bounded {
+		if err := installStorageFilter(); err != nil {
+			return fmt.Errorf("install storage filter: %w", err)
+		}
+	}
 	if !spec.StrictSync {
 		if err := installNoopSyncFilter(); err != nil {
 			return fmt.Errorf("install sync filter: %w", err)
@@ -556,6 +605,31 @@ func setUpRun(spec *RunSpec) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// mountScratch mounts a new directory of a bounded RUN's scratch at dest, on the filesystem of
+// its image.
+func mountScratch(spec *RunSpec, name string, mode os.FileMode, dest string, flags uintptr) error {
+	directory := filepath.Join(spec.Scratch, name)
+	// Unlike Mkdir, Chmod ignores the umask.
+	if err := errors.Join(os.Mkdir(directory, 0700), os.Chmod(directory, mode), sameFilesystem(directory, spec.Root)); err != nil {
+		return err
+	}
+	if err := unix.Mount(directory, dest, "", unix.MS_BIND, ""); err != nil {
+		return err
+	}
+	return RestrictMount(dest, flags|unix.MS_NOSUID|unix.MS_NODEV)
+}
+
+func sameFilesystem(name, root string) error {
+	var a, b unix.Stat_t
+	if err := errors.Join(unix.Stat(name, &a), unix.Stat(root, &b)); err != nil {
+		return err
+	}
+	if a.Dev != b.Dev {
+		return fmt.Errorf("%s is not on the filesystem of the build", name)
 	}
 	return nil
 }

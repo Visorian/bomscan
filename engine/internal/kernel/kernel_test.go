@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -115,9 +116,65 @@ func TestMain(m *testing.M) {
 				os.Exit(7)
 			}
 			os.Exit(0)
+		case "__storage_filter_check":
+			if err := checkStorageFilter(); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			os.Exit(0)
 		}
 	}
 	os.Exit(m.Run())
+}
+
+func checkStorageFilter() error {
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return err
+	}
+	if err := installStorageFilter(); err != nil {
+		return err
+	}
+	// Each call has invalid arguments, so it fails with another error if the filter lets it through.
+	const invalid = ^uintptr(0)
+	var failed []error
+	for name, call := range map[string]struct {
+		number uintptr
+		want   unix.Errno
+	}{
+		"clone3": {unix.SYS_CLONE3, unix.ENOSYS}, "io_setup": {unix.SYS_IO_SETUP, unix.ENOSYS}, "io_submit": {unix.SYS_IO_SUBMIT, unix.ENOSYS},
+		"io_uring_setup": {unix.SYS_IO_URING_SETUP, unix.ENOSYS}, "io_uring_enter": {unix.SYS_IO_URING_ENTER, unix.ENOSYS},
+		"io_uring_register": {unix.SYS_IO_URING_REGISTER, unix.ENOSYS}, "memfd_create": {unix.SYS_MEMFD_CREATE, unix.ENOSYS},
+		"memfd_secret": {unix.SYS_MEMFD_SECRET, unix.ENOSYS}, "shmget": {unix.SYS_SHMGET, unix.ENOSYS}, "msgget": {unix.SYS_MSGGET, unix.ENOSYS},
+		"mq_open": {unix.SYS_MQ_OPEN, unix.ENOSYS}, "x32 call": {0x40000000 + unix.SYS_CLOSE, unix.ENOSYS},
+		"unshare": {unix.SYS_UNSHARE, unix.EPERM}, "setns": {unix.SYS_SETNS, unix.EPERM}, "pivot_root": {unix.SYS_PIVOT_ROOT, unix.EPERM},
+		"mount": {unix.SYS_MOUNT, unix.EPERM}, "umount2": {unix.SYS_UMOUNT2, unix.EPERM}, "fsopen": {unix.SYS_FSOPEN, unix.EPERM},
+		"fsconfig": {unix.SYS_FSCONFIG, unix.EPERM}, "fsmount": {unix.SYS_FSMOUNT, unix.EPERM}, "fspick": {unix.SYS_FSPICK, unix.EPERM},
+		"open_tree": {unix.SYS_OPEN_TREE, unix.EPERM}, "move_mount": {unix.SYS_MOVE_MOUNT, unix.EPERM},
+		"mount_setattr": {unix.SYS_MOUNT_SETATTR, unix.EPERM}, "bpf": {unix.SYS_BPF, unix.EPERM}, "add_key": {unix.SYS_ADD_KEY, unix.EPERM},
+		"request_key": {unix.SYS_REQUEST_KEY, unix.EPERM}, "keyctl": {unix.SYS_KEYCTL, unix.EPERM}, "close": {unix.SYS_CLOSE, unix.EBADF},
+	} {
+		if _, _, errno := unix.Syscall6(call.number, invalid, invalid, invalid, invalid, invalid, invalid); errno != call.want {
+			failed = append(failed, fmt.Errorf("%s = %v, want %v", name, errno, call.want))
+		}
+	}
+	for _, flags := range []uintptr{0, unix.CLONE_UNTRACED, unix.CLONE_NEWUSER, unix.CLONE_NEWUSER | unix.CLONE_NEWNS} {
+		child := exec.Command(os.Args[0], "-test.run=^$")
+		child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: flags}
+		if err := child.Run(); flags == 0 && err != nil || flags != 0 && !errors.Is(err, unix.EPERM) {
+			failed = append(failed, fmt.Errorf("child with clone flags %#x: %v", flags, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+func TestStorageFilter(t *testing.T) {
+	if _, ok := nativeAuditArch(); !ok {
+		t.Skip("unsupported architecture")
+	}
+	if out, err := exec.Command(os.Args[0], "__storage_filter_check").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
 }
 
 func TestNoopSyncSeccompFilter(t *testing.T) {

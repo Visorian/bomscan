@@ -10,6 +10,8 @@ const (
 	WorkerUnavailable = "worker-unavailable"
 	// UnmappedID means a Dockerfile instruction needs a user or group that --id-map single lacks.
 	UnmappedID = "unmapped-id"
+	// BoundedUnsupported means the Dockerfile asks for something that --bounded refuses.
+	BoundedUnsupported = "bounded-unsupported"
 	// RunFailed means a RUN command started and failed.
 	RunFailed = "run-failed"
 )

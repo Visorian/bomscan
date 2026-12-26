@@ -106,6 +106,7 @@ type Options struct {
 	IDMap            kernel.IDMap
 	RunNetwork       kernel.Network
 	Layers           kernel.Layers
+	Bounded          bool
 	GoProxyCache     depcache.GoProxyConfig
 	TryWarmReuse     func(ctx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, ok bool, err error)
 }
@@ -119,6 +120,7 @@ type Result struct {
 	IDMap            kernel.IDMap       `json:"idMap"`
 	RunNetwork       kernel.Network     `json:"runNetwork"`
 	Layers           kernel.Layers      `json:"layers"`
+	Bounded          bool               `json:"bounded,omitempty"`
 	// RemappedOwners counts, for each base, the image entries that single mode
 	// gave to root instead of their own user or group. "ADD" counts those in archives.
 	RemappedOwners map[string]int64 `json:"remappedOwners,omitempty"`
@@ -454,6 +456,11 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if err != nil {
 		return nil, err
 	}
+	if options.Bounded {
+		if err := checkBounded(r, plan); err != nil {
+			return nil, err
+		}
+	}
 	e.states = make([]state, len(r.Stages))
 	e.roots = make([]string, len(r.Stages))
 	e.slice = analyzeSlice(r, plan, options.Strict, options.NoShims)
@@ -507,7 +514,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if ownedContext {
 		closeContext = e.context.Close
 	}
-	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64), IDMap: options.IDMap, RunNetwork: options.RunNetwork, Layers: options.Layers}
+	e.result = Result{DockerfileSHA256: sum(data), Bases: make(map[string]string), PhaseSeconds: make(map[string]float64), IDMap: options.IDMap, RunNetwork: options.RunNetwork, Layers: options.Layers, Bounded: options.Bounded}
 	recordPhase := func(phase string, elapsed float64) {
 		e.phaseMu.Lock()
 		e.result.PhaseSeconds[phase] += elapsed
@@ -944,7 +951,7 @@ func (e *engine) resolveExternalBaseUncached(ctx context.Context, reference stri
 		}
 		s.Config = *config.Config.DeepCopy()
 	}
-	s.Key = sum([]byte(baseKeyVersion + "\n" + digest + "\n" + e.options.Platform.String() + idMapKey(e.options.IDMap)))
+	s.Key = sum([]byte(baseKeyVersion + "\n" + digest + "\n" + e.options.Platform.String() + idMapKey(e.options.IDMap) + boundedKey(e.options.Bounded)))
 	directory := filepath.Join(e.options.Cache, "bases", s.Key)
 	missed := false
 	if e.warmCheckOnly {
@@ -1293,6 +1300,11 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if err := recipe.ValidateMounts(c); err != nil {
 			return s, false, err
 		}
+		if e.options.Bounded {
+			if err := checkBoundedMounts(c); err != nil {
+				return s, false, err
+			}
+		}
 		if e.goProxyCfg.Enabled() && !hasEffectiveEnv(s, "GOPROXY") {
 			keyData += "\n" + e.goProxyCfg.SnapshotKey()
 		}
@@ -1537,9 +1549,18 @@ func networkKey(network kernel.Network) string {
 	return ""
 }
 
+// boundedKey separates what a bounded build caches. It is in the key of every base, which
+// each later snapshot key contains.
+func boundedKey(bounded bool) string {
+	if bounded {
+		return "\nbounded-v1"
+	}
+	return ""
+}
+
 // cacheMountID names the directory of a RUN cache mount.
 func (e *engine) cacheMountID(m *instructions.Mount) string {
-	return sum([]byte(m.CacheID + idMapKey(e.options.IDMap) + networkKey(e.options.RunNetwork)))
+	return sum([]byte(m.CacheID + idMapKey(e.options.IDMap) + networkKey(e.options.RunNetwork) + boundedKey(e.options.Bounded)))
 }
 
 // layersKey separates snapshots that hold a full filesystem from ones that hold changes.
@@ -1726,6 +1747,7 @@ func (e *engine) run(ctx context.Context, root string, s state, command *instruc
 		SingleID:   e.options.IDMap == kernel.MapSingle,
 		Network:    e.options.RunNetwork,
 		Layers:     e.options.Layers,
+		Bounded:    e.options.Bounded,
 	}
 	for key, value := range s.Args {
 		spec.Env = setEnv(spec.Env, key, value, false)
