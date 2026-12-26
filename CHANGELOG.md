@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/Visorian/bomscan/compare/v0.10.0...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* **engine:** support offline builds on a bounded workspace ([#91](https://github.com/Visorian/bomscan/issues/91)) ([ffa62f3](https://github.com/Visorian/bomscan/commit/ffa62f38b6e70ceb6f1200a47830a7284ad8b4fa))
+
+
+### Bug Fixes
+
+* **client:** build projects that commit node_modules fixtures ([#89](https://github.com/Visorian/bomscan/issues/89)) ([a7f7b13](https://github.com/Visorian/bomscan/commit/a7f7b13eb4d16f983d2f622e1fb5b7318077909a))
+
 ## [0.10.0](https://github.com/Visorian/bomscan/compare/v0.9.0...v0.10.0) (2026-12-24)
 
 
