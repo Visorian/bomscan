@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 			main()
 		case "__restrict":
 			err = restrict(os.Args[2], os.Args[3:])
+		case "__step":
+			err = boundedStep(os.Args[2], os.Args[3:])
 		case "__publish":
 			err = publish(os.Args[2], os.Args[3])
 		case "__remove":
@@ -110,6 +112,12 @@ func restrict(limits string, command []string) error {
 			filter = []unix.SockFilter{
 				load(0), unless(unix.SYS_MOUNT, 3), load(40), unless(unix.MS_NOSUID|unix.MS_NOEXEC, 1), verdict(deny), verdict(allow),
 			}
+		case "procfs":
+			// As the kernel does where the worker's own /proc has masked paths. Only procfs is
+			// mounted with exactly these flags.
+			filter = []unix.SockFilter{
+				load(0), unless(unix.SYS_MOUNT, 3), load(40), unless(unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, 1), verdict(deny), verdict(allow),
+			}
 		case "network":
 			// The first argument of clone(2) holds the namespaces.
 			filter = []unix.SockFilter{
@@ -138,10 +146,22 @@ func TestIsolationOptions(t *testing.T) {
 		{"--run-network", "bridge"},
 		{"--layers", "auto"},
 		{"--run-network", "none", "--dep-cache-goproxy-scope", "test"},
+		{"--bounded"},
+		{"--bounded", "--layers", "copy", "--run-network", "none"},
+		{"--bounded", "--id-map", "single", "--run-network", "none"},
+		{"--bounded", "--id-map", "single", "--layers", "copy"},
+		{"--bounded", "--id-map", "single", "--layers", "copy", "--run-network", "none", "--syft", "syft"},
+		{"--bounded", "--id-map", "single", "--layers", "copy", "--run-network", "none", "--cataloger", "syft"},
 	} {
 		command := append([]string{"build", "--output", filepath.Join(t.TempDir(), "out")}, append(args, t.TempDir())...)
 		err := run(t.Context(), command, nil, &bytes.Buffer{}, &bytes.Buffer{})
 		if _, ok := err.(*usageError); !ok {
+			t.Errorf("%v: %v, want a usage error", args, err)
+		}
+	}
+	for _, args := range [][]string{{"build-batch", "--bounded"}, {"fetch", "--bounded"}, {"check-namespaces", "--bounded"}} {
+		err := run(t.Context(), args, nil, &bytes.Buffer{}, &bytes.Buffer{})
+		if _, ok := err.(*usageError); !ok || !strings.Contains(err.Error(), "bounded") {
 			t.Errorf("%v: %v, want a usage error", args, err)
 		}
 	}
@@ -226,6 +246,11 @@ func (w *restrictedWorkers) build(t *testing.T, worker []string, dockerfile stri
 			t.Fatal(err)
 		}
 	}
+	return w.buildContext(t, worker, dir, options...)
+}
+
+func (w *restrictedWorkers) buildContext(t *testing.T, worker []string, dir string, options ...string) isolatedBuild {
+	t.Helper()
 	b := isolatedBuild{output: filepath.Join(dir, "out")}
 	args := append([]string{"build", "--syft=", "--cache", w.cache, "--output", b.output}, options...)
 	var stdout string

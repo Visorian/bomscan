@@ -12,8 +12,25 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
 )
+
+func TestBoundedBuildsShareNoCache(t *testing.T) {
+	keys := func(bounded bool) (base, mount string) {
+		e := &engine{options: Options{Cache: t.TempDir(), IDMap: kernel.MapSingle, RunNetwork: kernel.NetworkNone, Bounded: bounded}, warmCheckOnly: true}
+		s, _, _, err := e.resolveExternalBaseUncached(t.Context(), "scratch")
+		if !errors.Is(err, errWarmMiss) {
+			t.Fatalf("resolve scratch base in an empty cache: %v", err)
+		}
+		return s.Key, e.cacheMountID(&instructions.Mount{CacheID: "/cache"})
+	}
+	base, mount := keys(false)
+	boundedBase, boundedMount := keys(true)
+	if base == boundedBase || mount == boundedMount {
+		t.Fatalf("bounded builds reuse base %t, cache mount %t", base == boundedBase, mount == boundedMount)
+	}
+}
 
 // TestCacheKeysStayStable pins the base key and the snapshot keys of fixed
 // inputs to the values the engine computed before its cache-key markers moved

@@ -18,7 +18,7 @@ import (
 // depend on the mount, which reports them.
 func checkLayers(ctx context.Context, options Options) error {
 	if options.Layers == kernel.LayersCopy {
-		return CheckWorker(ctx, options.Cache, options.IDMap, options.RunNetwork, options.Layers)
+		return CheckWorker(ctx, options.Cache, options.IDMap, options.RunNetwork, options.Layers, options.Bounded)
 	}
 	fd, err := openOverlay()
 	if errors.Is(err, unix.ENOSYS) {
@@ -34,7 +34,7 @@ func checkLayers(ctx context.Context, options Options) error {
 // mounts and network of a RUN. The layers are on cache, since the filesystem
 // there decides whether the kernel accepts them. The command is the engine
 // itself, so the check needs no image.
-func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network kernel.Network, layers kernel.Layers) (err error) {
+func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network kernel.Network, layers kernel.Layers, bounded bool) (err error) {
 	work := filepath.Join(cache, "work")
 	if err := os.MkdirAll(work, 0700); err != nil {
 		return err
@@ -74,6 +74,7 @@ func CheckWorker(ctx context.Context, cache string, idMap kernel.IDMap, network 
 		SingleID:   idMap == kernel.MapSingle,
 		Network:    network,
 		Layers:     layers,
+		Bounded:    bounded,
 	}, &output)
 	var failed *errcode.Error
 	if errors.As(err, &failed) {

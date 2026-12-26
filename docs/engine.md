@@ -106,6 +106,7 @@ runs the same engine inside an emulated aarch64 guest.
 `build`, `build-batch` and `check-namespaces` take three options for workers that
 cannot run setuid programs, should not give `RUN` a network or lack the newer Linux
 mount API. In a batch they apply to every target. The unkernel runner does not accept them.
+`build` and `check-namespaces` also take [`--bounded`](#bounded-builds).
 
 `--id-map` selects how the build gets its user and group IDs. The engine never
 switches modes. If one is unavailable, it fails and names what is missing.
@@ -165,8 +166,8 @@ Every mode has these requirements:
   `kernel.apparmor_restrict_unprivileged_userns=1` needs a profile that grants
   `userns` to the engine.
 - **Container.** `/proc` must have no masked paths, or the kernel refuses a new
-  `/proc` for `RUN`. With `overlay`, the cache must not be on the container's overlay
-  filesystem. Mount a volume or a tmpfs there.
+  `/proc` for `RUN`. With `--bounded` they may stay masked. With `overlay`, the cache
+  must not be on the container's overlay filesystem. Mount a volume or a tmpfs there.
 
 This Podman command runs a check without capabilities. It needs an engine built with
 `bun run build:engine`:
@@ -187,13 +188,56 @@ production.
 no network. It cannot tell whether a Dockerfile needs an ID that the mode lacks.
 
 The build receipt records the options as `build.idMap`, `build.runNetwork` and
-`build.layers`. With `single`, `build.remappedOwners` counts for each base image the layer entries that
-had another user or group. Its `ADD` entry counts those from archives.
+`build.layers`. With `--bounded` it also records `build.bounded` as `true`. With `single`,
+`build.remappedOwners` counts the layer entries that had another user or group for each
+base image. Its `ADD` entry counts those from archives.
 
 The `--id-map` modes do not share unpacked bases, snapshots or `RUN` cache mounts. Builds
 with `none` do not reuse a `RUN`, anything after it or a cache mount from builds with
 `host`. Use one cache for each range of IDs with `direct`, because the engine cannot
 see which host IDs its range stands for.
+
+### Bounded builds
+
+Use `--bounded` to build offline from `scratch` and files in the build context.
+The engine keeps the writable files of each `RUN` on the cache filesystem. Set a limit
+on that volume and put the cache, output, `HOME` and `TMPDIR` there. The engine requires
+all three isolation options shown below.
+
+```nu
+let options = [--bounded --cache /scratch/cache --id-map single --layers copy --run-network none]
+$env.HOME = '/scratch'
+$env.TMPDIR = '/scratch'
+bomscan-engine check-namespaces ...$options
+bomscan-engine build ...$options --output /scratch/out ../source
+```
+
+The following restrictions apply to each `RUN`.
+
+- `/dev`, `/dev/shm` and tmpfs mounts are directories on the cache filesystem, removed after
+  the `RUN`.
+- `/proc` is empty and read-only, and there is no `/dev/pts`. Programs that need
+  `/proc/self` fail.
+- A seccomp filter refuses calls that keep data outside files, such as `memfd_create`,
+  System V shared memory and message queues, and calls that create namespaces or mounts. It
+  also refuses `io_uring`, `io_submit` and 32-bit programs.
+
+For the selected target and its dependencies, the engine rejects the following inputs
+with [`bounded-unsupported`](#error-codes). It checks them before the build and
+checks variables again when it expands them.
+
+- an image other than `scratch`, also in `COPY --from` and `RUN --mount`
+- an `ADD` with a URL
+- an optional secret or SSH mount
+- a tmpfs mount with a `size`
+
+Required secrets and `ADD` from Git still fail during parsing. Syft never runs.
+The native cataloger's usual [coverage rules](#error-codes) apply. Bounded builds
+keep their snapshots and cache mounts separate from ordinary builds.
+
+The caller also sets memory and CPU limits. A step can handle a failed write, delete
+files and exit successfully. If your policy rejects such builds, the worker must record
+allocation failures as they happen. Checking free space afterwards can miss them.
 
 ### Build under gVisor
 
@@ -254,6 +298,7 @@ change. That also holds for the [gap codes](#coverage).
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `worker-unavailable`    | The worker lacks something the chosen options need. `check-namespaces` uses it for every failed check.                                                                    |
 | `unmapped-id`           | With `single`, an instruction needs a user or group other than root.                                                                                                      |
+| `bounded-unsupported`   | The Dockerfile needs something that [`--bounded`](#bounded-builds) refuses.                                                                                               |
 | `run-failed`            | A `RUN` command failed. The message has its exit status or signal.                                                                                                        |
 | `platform-mismatch`     | The image is not for the requested platform. `details.requested` has that platform. `details.platform` has the image's own, except for an index without a matching image. |
 | `unsupported-ecosystem` | The native cataloger cannot cover the image and Syft is not available. `details.gaps` lists the [gaps](#coverage).                                                        |
@@ -266,7 +311,7 @@ change. That also holds for the [gap codes](#coverage).
 | `access-denied`         | The registry rejected the credentials, or needs some.                                                                                                                     |
 | `failed`                | Any other failure, including wrong options.                                                                                                                               |
 
-Without `--json-errors`, a failure prints its message. Only the first three codes also appear
+Without `--json-errors`, a failure prints its message. Only the first four codes also appear
 there, in brackets at the end, such as `exit status 7 [run-failed]`. The `error` event of a batch
 has any code but `failed` as `code`.
 

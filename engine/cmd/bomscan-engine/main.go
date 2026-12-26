@@ -120,12 +120,17 @@ type isolation struct {
 	idMap   kernel.IDMap
 	network kernel.Network
 	layers  kernel.Layers
+	bounded bool
 }
 
 func (i *isolation) register(flags *flag.FlagSet) {
 	flags.StringVar((*string)(&i.idMap), "id-map", string(kernel.MapHelpers), "user and group IDs in the build: helpers (newuidmap and newgidmap), direct (the caller's own range) or single (only root)")
 	flags.StringVar((*string)(&i.network), "run-network", string(kernel.NetworkHost), "network for RUN: host or none")
 	flags.StringVar((*string)(&i.layers), "layers", string(kernel.LayersOverlay), "filesystem of each instruction: overlay (kernel overlayfs) or copy (a full copy, for workers without the newer mount API)")
+}
+
+func (i *isolation) registerBounded(flags *flag.FlagSet) {
+	flags.BoolVar(&i.bounded, "bounded", false, "keep all files of RUN on the cache filesystem and download nothing; needs --id-map single, --layers copy and --run-network none")
 }
 
 func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
@@ -145,6 +150,9 @@ func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
 		}
 	default:
 		return &usageError{fmt.Sprintf("--run-network must be host or none, not %q", i.network)}
+	}
+	if i.bounded && (i.idMap != kernel.MapSingle || i.layers != kernel.LayersCopy || i.network != kernel.NetworkNone) {
+		return &usageError{"--bounded needs --id-map single, --layers copy and --run-network none"}
 	}
 	return nil
 }
@@ -169,9 +177,9 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		fmt.Fprintln(stdout, "bomscan-engine sbom (--image [SERVICE=]REF | --sbom-ref [SERVICE=]REF | --manifest FILE) --output DIRECTORY [--public-key PEM] [--sbom-repo REPO] [--scan-missing]")
 		fmt.Fprintln(stdout, "bomscan-engine merge --output FILE BUNDLE...")
 		fmt.Fprintln(stdout, scanarchive.Usage)
-		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] [--layers overlay|copy] CONTEXT")
+		fmt.Fprintln(stdout, "bomscan-engine build --file Dockerfile --target production --output DIRECTORY [--build-arg KEY=VALUE] [--id-map helpers|direct|single] [--run-network host|none] [--layers overlay|copy] [--bounded] CONTEXT")
 		fmt.Fprintln(stdout, "bomscan-engine build-batch --manifest FILE [--cache DIRECTORY] [--target-concurrency N] [--id-map MODE] [--run-network MODE] [--layers MODE]")
-		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE] [--layers MODE]")
+		fmt.Fprintln(stdout, "bomscan-engine check-namespaces [--cache DIRECTORY] [--id-map MODE] [--run-network MODE] [--layers MODE] [--bounded]")
 		fmt.Fprintln(stdout, "Build catalogs with the native layer-incremental cataloger by default (--cataloger auto fails closed to Syft on unsupported ecosystems; --cataloger syft forces external Syft). Fetch also retains image/ (OCI) unless --no-export-image is set.")
 		fmt.Fprintln(stdout, "With --allow-partial, an image that no cataloger covers gives the native inventory and its gaps instead of an error.")
 		fmt.Fprintln(stdout, "Put --json-errors before the command to get a failure as one JSON object on the last line of stderr.")
@@ -235,6 +243,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		flags.StringVar(&depCacheGoProxyScope, "dep-cache-goproxy-scope", "", "opt-in trust scope for local read-through Go module proxy caching")
 		flags.StringVar(&depCacheGoProxyUpstream, "dep-cache-goproxy-upstream", "", "upstream Go module proxy URL when --dep-cache-goproxy-scope is set")
 		isolated.register(flags)
+		isolated.registerBounded(flags)
 		flags.Var(values, "build-arg", "build argument KEY=VALUE; repeatable")
 	}
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
@@ -288,6 +297,21 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			return err
 		}
 	}
+	if isolated.bounded {
+		// Only the native cataloger runs. Reject a request for Syft rather than ignore it.
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "syft" && syft != "" {
+				err = &usageError{"--bounded does not run Syft, so --syft must be empty"}
+			}
+		})
+		if mode == catalogModeSyft {
+			err = &usageError{"--bounded does not run Syft, so --cataloger must be auto or native"}
+		}
+		if err != nil {
+			return err
+		}
+		syft = ""
+	}
 	if _, err := os.Lstat(output); err == nil {
 		return fmt.Errorf("output already exists: %s", output)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -331,6 +355,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			IDMap:            isolated.idMap,
 			RunNetwork:       isolated.network,
 			Layers:           isolated.layers,
+			Bounded:          isolated.bounded,
 			GoProxyCache:     goProxyCfg,
 			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
 				digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
@@ -449,6 +474,7 @@ func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelec
 	var isolated isolation
 	flags.StringVar(&cache, "cache", filepath.Join(baseCache, "bomscan"), "build cache whose filesystem to check")
 	isolated.register(flags)
+	isolated.registerBounded(flags)
 	if err := flags.Parse(args[1:]); errors.Is(err, flag.ErrHelp) {
 		return nil
 	} else if err != nil {
@@ -467,7 +493,7 @@ func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelec
 	if err != nil {
 		return err
 	}
-	if err := build.CheckWorker(ctx, cache, isolated.idMap, isolated.network, isolated.layers); err != nil {
+	if err := build.CheckWorker(ctx, cache, isolated.idMap, isolated.network, isolated.layers, isolated.bounded); err != nil {
 		return &errcode.Error{Code: errcode.WorkerUnavailable, Err: err}
 	}
 	return nil
