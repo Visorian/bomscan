@@ -51,7 +51,7 @@ To verify a download on Linux amd64, put the archive and `SHA256SUMS` in the sam
 
 ```nu
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf bomscan-engine_0.10.0_linux_amd64.tar.gz
+tar -xzf bomscan-engine_0.11.0_linux_amd64.tar.gz
 ./bomscan-engine version
 ```
 
