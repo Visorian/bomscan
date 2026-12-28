@@ -5,9 +5,12 @@ import type { BuildState } from '../../composables/use-build.ts'
 import { plural } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 
-const { build } = defineProps<{ readonly build: BuildState }>()
+const { build, expanded } = defineProps<{
+  readonly build: BuildState
+  readonly expanded: boolean
+}>()
 const output = useTemplateRef<HTMLPreElement>('output')
-const question = useTemplateRef<HTMLHeadingElement>('question')
+const question = useTemplateRef<HTMLDialogElement>('question')
 const id = useId()
 
 /** A package named like its repository comes first, since it is the likely choice. */
@@ -17,11 +20,14 @@ const packages = computed(() => {
   return options.toSorted((a, b) => Number(b.name === main) - Number(a.name === main))
 })
 
-// The build stops here until the user answers, so bring the question into view.
 watch(
-  () => build.workspace.value,
-  () => {
-    question.value?.focus()
+  () => build.waiting.value,
+  (waiting) => {
+    if (waiting) {
+      question.value?.showModal()
+    } else {
+      question.value?.close()
+    }
   },
   { flush: 'post' },
 )
@@ -41,13 +47,14 @@ watch(
 </script>
 
 <template>
-  <div class="build-progress">
-    <section
-      v-if="build.workspace.value"
-      class="build-question"
-      :aria-labelledby="`${id}-packages`"
-    >
-      <h2 :id="`${id}-packages`" ref="question" tabindex="-1">
+  <dialog
+    ref="question"
+    class="build-question"
+    :aria-labelledby="id"
+    @cancel.prevent="build.cancel()"
+  >
+    <template v-if="build.workspace.value">
+      <h2 :id="id">
         <AppIcon name="image" />Which {{ build.name.value }} package do you want to scan?
       </h2>
       <ul>
@@ -58,9 +65,12 @@ watch(
           </button>
         </li>
       </ul>
-    </section>
-    <section v-if="build.approval.value" class="build-question" role="alert">
-      <h2><AppIcon name="import" />Allow {{ build.name.value }} to download this file?</h2>
+      <div class="build-answers">
+        <button type="button" class="button" @click="build.cancel()">Cancel build</button>
+      </div>
+    </template>
+    <template v-else-if="build.approval.value">
+      <h2 :id="id"><AppIcon name="import" />Allow {{ build.name.value }} to download this file?</h2>
       <code>{{ build.approval.value.url }}</code>
       <div class="build-answers">
         <button type="button" class="button" @click="build.approval.value?.answer(false)">
@@ -70,7 +80,9 @@ watch(
           Allow
         </button>
       </div>
-    </section>
+    </template>
+  </dialog>
+  <div v-if="expanded || build.errors.value.length" class="build-progress">
     <template v-if="!build.waiting.value">
       <progress
         v-if="build.running.value"
@@ -115,8 +127,7 @@ watch(
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  margin-top: 12px;
-  padding-top: 12px;
+  padding: 12px 16px;
   border-top: 1px solid var(--line);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -129,13 +140,20 @@ pre {
   border-radius: var(--radius-md);
   background: var(--sunken);
 }
-.build-question {
+.build-question[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(680px, calc(100% - 28px));
   gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--accent) 6%, var(--surface));
+  padding: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.build-question::backdrop {
+  background: #080b13a6;
 }
 .build-question h2 {
   display: flex;
@@ -185,6 +203,7 @@ pre {
 }
 .build-answers {
   display: flex;
+  justify-content: flex-end;
   gap: 8px;
 }
 progress {

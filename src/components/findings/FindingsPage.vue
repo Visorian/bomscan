@@ -327,8 +327,8 @@ async function buildSource(source: BuildRequest | File): Promise<void> {
     return
   }
   await load()
-  clear()
-  pick('repository', key)
+  picks.value = { ...noPicks, category: 'Resolved', repository: key }
+  search.value = ''
   emit('scanned')
 }
 
@@ -358,7 +358,7 @@ function refreshed(value: number): string {
       <div>
         <h1 id="findings-heading">Findings</h1>
         <details v-if="targets.length" class="refresh-targets">
-          <summary>Refresh all checks {{ targetSummary }}</summary>
+          <summary :title="targetSummary">Refresh all checks {{ targetSummary }}</summary>
           <ul v-if="targets.length > visibleTargets">
             <li v-for="name in targets" :key="name">{{ name }}</li>
           </ul>
@@ -376,20 +376,23 @@ function refreshed(value: number): string {
         </details>
         <p v-else>Known vulnerabilities in the dependencies your repositories declare and ship.</p>
       </div>
-      <div v-if="targets.length" class="page-actions">
+      <div class="page-actions">
         <span role="status" class="page-actions-state">
           <template v-if="refresh.running && refreshTarget"
-            >Refreshing {{ refreshTarget }}…</template
+            >Refreshing<span class="refresh-name"> {{ refreshTarget }}</span>…</template
           >
-          <template v-else-if="!refresh.running && refresh.finishedAt !== null">
-            {{
-              limits.length || failedRefresh
-                ? 'Last attempt'
-                : refreshTarget
-                  ? `Refreshed ${refreshTarget}`
-                  : 'Refreshed all'
-            }}
-            at
+          <template v-else-if="refresh.running">Refreshing all…</template>
+          <template v-else-if="refresh.finishedAt !== null">
+            <span class="refresh-description">
+              {{
+                limits.length || failedRefresh
+                  ? 'Last attempt'
+                  : refreshTarget
+                    ? `Refreshed ${refreshTarget}`
+                    : 'Refreshed all'
+              }}
+              at
+            </span>
             <time
               :datetime="new Date(refresh.finishedAt).toISOString()"
               :title="time(refresh.finishedAt)"
@@ -397,9 +400,15 @@ function refreshed(value: number): string {
             >
           </template>
         </span>
-        <button type="button" class="button" :aria-disabled="busy" @click="refreshOne()">
+        <button
+          type="button"
+          class="button"
+          :disabled="!targets.length"
+          :aria-disabled="busy || !targets.length"
+          @click="refreshOne()"
+        >
           <AppIcon name="refresh" :class="{ spinning: refresh.running && !refreshTarget }" />
-          {{ refresh.running && !refreshTarget ? 'Refreshing all…' : 'Refresh all' }}
+          Refresh all
         </button>
       </div>
     </div>
@@ -412,6 +421,7 @@ function refreshed(value: number): string {
     />
     <ScanStatus
       v-if="refresh.scanner"
+      :build="builds"
       :refresh="refresh"
       :repositories="repositories"
       :previous-limits="rateLimits.previous"
@@ -470,7 +480,7 @@ function refreshed(value: number): string {
       Loading findings…
     </p>
     <PendingScans
-      v-if="pending.length && (inMenu || !repositories.length)"
+      v-if="pending.length && !repositories.length"
       :names="pending"
       :refresh="refresh"
       @scan="refreshOne($event)"
@@ -595,16 +605,6 @@ function refreshed(value: number): string {
                 ><AppIcon name="add"
               /></a>
             </div>
-            <PendingScans
-              v-if="pending.length"
-              :names="pending"
-              :refresh="refresh"
-              @scan="
-                refreshOne($event);
-                leaveMenu()
-              "
-              @remove="remove"
-            />
             <RepositoryList
               :counts="counts"
               :picked="facets.picks.repository"
@@ -622,6 +622,16 @@ function refreshed(value: number): string {
                 pick('repository', $event);
                 leaveMenu()
               "
+            />
+            <PendingScans
+              v-if="pending.length"
+              :names="pending"
+              :refresh="refresh"
+              @scan="
+                refreshOne($event);
+                leaveMenu()
+              "
+              @remove="remove"
             />
           </aside>
         </Teleport>
@@ -696,7 +706,7 @@ function refreshed(value: number): string {
               ><template v-if="rows.length !== scopeTotal"> of {{ scopeTotal }}</template>
             </p>
             <CopyPrompt
-              v-if="rows.length"
+              :class="{ 'copy-label-hidden': !rows.length }"
               label="Copy prompt for these"
               :description="`Copy the investigation prompt for the ${plural(rows.length, 'finding')} shown`"
               :text="prompt"

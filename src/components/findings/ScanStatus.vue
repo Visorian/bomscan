@@ -4,17 +4,19 @@ import { computed, ref, useId, watch } from 'vue'
 import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
 import { importTargetName } from '../../../shared/import-keys.ts'
-import { apiRequest } from '../../composables/api-request.ts'
 import { pages } from '../../composables/engine.ts'
+import type { BuildState } from '../../composables/use-build.ts'
 import type { RefreshState } from '../../composables/use-findings.ts'
 import { downloadSbom } from '../../composables/use-imports.ts'
 import { plural } from '../../utils/findings-order.ts'
 import { isRateLimit, localProblem } from '../../utils/github-limit.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
+import BuildProgress from './BuildProgress.vue'
 import { repositoryLabel, SHORT_SHA } from './finding-row.ts'
 
-const { refresh, repositories, publicRepositories } = defineProps<{
+const { build, refresh, repositories, publicRepositories } = defineProps<{
+  readonly build: BuildState
   readonly refresh: RefreshState
   readonly repositories: readonly FeedRepository[]
   readonly publicRepositories: readonly string[]
@@ -30,11 +32,16 @@ async function download(repository: string): Promise<void> {
     downloadError.value = error instanceof Error ? error.message : 'Could not download the SBOM.'
   }
 }
-async function cancel(): Promise<void> {
-  await apiRequest('/api/direct/cancel', { method: 'POST' })
-}
 const expanded = ref(false)
 const detailsId = useId()
+const progress = computed(() => {
+  if (build.running.value) {
+    return build.status.value
+  }
+  const { activity, building } = refresh
+  const name = activity?.repository ? repositoryLabel(activity.repository) : ''
+  return [activity?.step, building, name].filter(Boolean).join(' · ') || 'Updating findings…'
+})
 const now = ref(Date.now())
 const second = 1000
 const minute = 60
@@ -142,42 +149,38 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
         <strong>{{ pages ? 'Browser' : 'Server' }}</strong>
         <span v-if="!pages">OSV-Scanner {{ refresh.scanner?.version }}</span>
       </span>
-      <span class="scan-inputs">
+      <span v-if="refresh.running || build.running.value" class="scan-inputs scan-live">
+        <AppIcon name="refresh" class="spinning" />
+        <span role="status" :title="progress">{{ progress }}</span>
+        <span v-if="build.running.value" class="scan-duration"
+          >{{ Math.round(build.progress.value) }}%</span
+        >
+        <span v-else class="scan-duration">
+          <span v-if="refresh.activity?.total && refresh.activity.total > 1">
+            {{ refresh.activity.current }} of {{ refresh.activity.total }}
+          </span>
+          {{ elapsed }}
+        </span>
+      </span>
+      <span v-else class="scan-inputs">
         <AppIcon :name="inputs.images ? 'image' : 'lockfile'" />
-        <span>
-          <template v-if="inputs.label"
-            >{{ refresh.running ? 'Previous results from ' : '' }}{{ inputs.label }}</template
-          >
-          <template v-else>{{
-            refresh.running ? 'Checking scan inputs…' : 'No scan inputs yet'
-          }}</template>
+        <span :title="inputs.label ?? undefined">
+          {{ inputs.label ?? 'No scan inputs yet' }}
           <span v-if="previousLimits.size" class="scan-warning">{{
             ` · ${plural(previousLimits.size, 'earlier failure')}`
           }}</span>
         </span>
       </span>
-      <span class="scan-toggle">Scan details <AppIcon name="chevron" /></span>
+      <span class="scan-toggle"
+        >{{ build.results.value.length ? 'Build results' : 'Scan details' }}
+        <AppIcon name="chevron"
+      /></span>
     </button>
-    <div v-if="refresh.running" class="scan-live">
-      <AppIcon name="refresh" class="spinning" />
-      <div role="status">
-        <div v-if="refresh.activity">
-          <strong v-if="refresh.activity.repository">{{
-            repositoryLabel(refresh.activity.repository)
-          }}</strong>
-          {{ refresh.activity.step }}
-        </div>
-        <div v-if="refresh.building">{{ refresh.building }}</div>
-        <div v-if="!refresh.activity && !refresh.building">Updating findings…</div>
-      </div>
-      <button v-if="pages" type="button" class="text-button" @click="cancel">Cancel</button>
-      <span class="scan-duration">
-        <span v-if="refresh.activity?.total && refresh.activity.total > 1"
-          >{{ refresh.activity.current }} of {{ refresh.activity.total }}</span
-        >
-        {{ elapsed }}
-      </span>
-    </div>
+    <BuildProgress
+      v-if="build.running.value || build.status.value || build.errors.value.length"
+      :expanded="expanded"
+      :build="build"
+    />
     <div v-if="expanded" :id="detailsId" class="scan-details">
       <details v-if="refresh.recent.length" class="scan-activity" :open="refresh.running">
         <summary>Recent activity</summary>

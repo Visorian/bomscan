@@ -43,12 +43,12 @@ function toggle(level: Severity): void {
         <span class="summary-total">{{ counts.total }}</span>
         <span class="summary-words"
           >open {{ counts.total === 1 ? 'finding' : 'findings' }}
-          <span class="summary-scope"
+          <span class="summary-scope" :title="scope"
             >in {{ plural(versions, 'package version') }} {{ scope }}</span
           ></span
         >
       </h2>
-      <dl v-if="counts.total" class="summary-fixes">
+      <dl class="summary-fixes" :aria-hidden="!counts.total">
         <div>
           <dt>Have a released fix</dt>
           <dd><b>{{ fixes.advisories }}</b> of {{ counts.total }}</dd>

@@ -3,12 +3,12 @@ import { computed, reactive, ref, useId } from 'vue'
 
 import type { BuildRequest } from '../../../shared/findings-model.ts'
 import { publicRepositoryNames } from '../../../shared/settings-model.ts'
+import { apiRequest } from '../../composables/api-request.ts'
 import { buildMode, canBuild, chooseMode, jspi, pages } from '../../composables/engine.ts'
 import type { BuildState } from '../../composables/use-build.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import AppIcon from '../app/AppIcon.vue'
-import BuildProgress from './BuildProgress.vue'
 
 const { build, busy, connected } = defineProps<{
   readonly build: BuildState
@@ -33,9 +33,6 @@ const defaults: Required<Omit<BuildRequest, 'repository'>> = {
 const options = reactive({ ...defaults })
 const changed = computed(() => JSON.stringify(options) !== JSON.stringify(defaults))
 const problem = computed(() => invalid.value || localProblem(errors.public))
-const shown = computed(
-  () => build.running.value || build.status.value !== '' || build.errors.value.length > 0,
-)
 const waiting = computed(() => busy || saving.value !== null || settings.value === null)
 const whitespace = /\s+/u
 
@@ -101,6 +98,14 @@ async function submit(): Promise<void> {
   draft.value = ''
   if (names.length === 1) {
     emit('scan', name)
+  }
+}
+
+async function cancel(): Promise<void> {
+  if (build.running.value) {
+    build.cancel()
+  } else {
+    await apiRequest('/api/direct/cancel', { method: 'POST' })
   }
 }
 
@@ -195,16 +200,15 @@ function scanBinary(event: Event): void {
           title="Dockerfile scans"
           ><AppIcon name="image"
         /></a>
-        <button v-if="build.running.value" type="button" class="button" @click="build.cancel()">
-          Cancel
-        </button>
+        <button v-if="pages && busy" type="button" class="button" @click="cancel">Cancel</button>
         <button
           v-else
           type="submit"
           class="button button-primary"
           :disabled="waiting || !draft.trim()"
         >
-          <AppIcon v-if="saving === 'public'" name="refresh" class="spinning" />Scan
+          <AppIcon v-if="saving === 'public'" name="refresh" class="spinning" />
+          <span :class="{ 'visually-hidden': saving === 'public' }">Scan</span>
         </button>
       </div>
     </form>
@@ -264,7 +268,6 @@ function scanBinary(event: Event): void {
       <AppIcon name="warning" />This browser can build Python, Rust and Go projects, but not bundle
       JavaScript.
     </p>
-    <BuildProgress v-if="shown" :build="build" />
   </section>
 </template>
 
@@ -294,6 +297,9 @@ function scanBinary(event: Event): void {
 }
 .segmented button:disabled {
   color: var(--faint);
+}
+.repository-input-actions > button:last-child {
+  min-width: 76px;
 }
 .repository-input-field {
   position: relative;
