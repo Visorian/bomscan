@@ -112,7 +112,7 @@ test('a build keeps its options for refreshes and replaces only a build with the
   await serving(oldCommit, async () => {
     const key = await save({}, built(oldCommit))
     assert.equal(key, 'build:org/app')
-    assert.equal(await save({}, built(newCommit)), key)
+    assert.equal(await save({}, built(newCommit, '.')), key)
     const branch = await save({ ref: 'next' }, built(oldCommit))
     const workspace = await save({}, built(oldCommit, 'packages/web'))
     assert.ok(workspace.endsWith('/packages/web'))
@@ -124,6 +124,7 @@ test('a build keeps its options for refreshes and replaces only a build with the
     assert.deepEqual(entries.find((entry) => entry.repository === key)?.build, {
       request,
       sha: newCommit,
+      workspace: '.',
     })
     assert.equal(entries.find((entry) => entry.repository === branch)?.build?.request.ref, 'next')
     assert.equal(
@@ -136,7 +137,7 @@ test('a build keeps its options for refreshes and replaces only a build with the
     await refreshed()
     await directApi('/api/findings', { body: { repository: key }, method: 'DELETE' })
     const entry = (await stored()).find(({ repository }) => repository === key)
-    assert.deepEqual(entry?.build, { request, sha: newCommit })
+    assert.deepEqual(entry?.build, { request, sha: newCommit, workspace: '.' })
     assert.equal(entry.matchedAt, null)
 
     await Promise.all(

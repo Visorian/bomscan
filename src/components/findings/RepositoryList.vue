@@ -39,7 +39,7 @@ function images(entry: FeedRepository | undefined): { text: string; gap: boolean
     const parts = [
       sha.slice(0, SHORT_SHA),
       request.ref,
-      workspace ?? request.directory,
+      workspace === '.' ? 'Repository root' : (workspace ?? request.directory),
       request.entry,
     ]
     return { gap: entry.imageError !== null, text: parts.filter(Boolean).join(' · ') }

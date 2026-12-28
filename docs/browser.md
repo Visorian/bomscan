@@ -29,7 +29,7 @@ Browser builds require a secure context, WebAssembly and web workers. Bundling J
 
 1. In **Findings**, choose **Build** and enter a public GitHub URL or `owner/repository`.
 2. To change the defaults, open **Build options**. You can specify a branch, tag or commit, a directory and an entry point. Leave **Project scripts** on **Auto** for a runtime inventory when supported. For a nested Go module, set the directory to the module root.
-3. Choose **Scan** and keep the tab open. If the repository is a workspace, Bomscan asks which package to scan. Select one to continue. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
+3. Choose **Scan** and keep the tab open. If Bomscan offers a list of workspace packages, select one to continue. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
 4. Check the coverage shown with each result. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
 
 The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
@@ -98,7 +98,9 @@ The archive's CycloneDX document lists what Bomscan detected in the files. A bun
 
 In **Auto**, a private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Directory** and **Entry point** empty to keep the workspace lockfile in scope.
 
-Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan.
+If that layout doesn’t match and there’s no root build script, start script or direct entry, **Auto** checks the workspace paths recorded in the pnpm v9 lockfile. It offers named packages with runtime dependencies, including the repository root, when at least two qualify. If the root exports a missing generated file such as `dist/module.mjs`, choosing it bundles the matching source such as `src/module.ts` when available.
+
+For other selections, Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan.
 
 For a standalone library that exports a generated file such as `dist/module.mjs`, Bomscan looks for a matching source such as `src/module.ts` before trying generic entry names. This scan covers the selected bundle. Set **Entry point** to choose a different source. If the package's own CommonJS entry loads `dist` files that are missing from Git, Bomscan skips it and looks for the source.
 

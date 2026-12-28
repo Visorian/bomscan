@@ -256,6 +256,57 @@ importers:
   assert.equal(app.files.has('scripts/build.js'), true)
 })
 
+test('Automatic offers a public pnpm root and runtime importers outside apps and packages', async () => {
+  const sources = {
+    'package.json':
+      '{"name":"module","private":false,"main":"./dist/module.mjs","dependencies":{"lib":"1.0.0"}}',
+    'src/module.ts': 'export default {}',
+    'pnpm-workspace.yaml': 'packages: [client, docs, examples/*]',
+    'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lib: 1.0.0
+  client: {}
+  docs:
+    dependencies:
+      docs-lib: 2.0.0
+  examples/playground:
+    dependencies:
+      demo: 3.0.0
+`,
+    'client/package.json': '{"name":"client"}',
+    'docs/package.json': '{"name":"docs"}',
+    'examples/playground/package.json': '{"name":"playground"}',
+    'test/fixture/package.json': '{"name":"fixture"}',
+  }
+  const project = await readLinks({}, '', sources)
+  assert.deepEqual(project.workspace?.options, [
+    { name: 'docs', path: 'docs' },
+    { name: 'module', path: '.' },
+    { name: 'playground', path: 'examples/playground' },
+  ])
+  assert.ok(project.files.has('src/module.ts'))
+  assert.equal((await readLinks({}, 'src/module.ts', sources)).workspace, undefined)
+  assert.equal(
+    (await readLinks({}, '', { ...sources, Dockerfile: 'FROM scratch' })).workspace,
+    undefined,
+  )
+  assert.equal(
+    (await readLinks({}, '', { ...sources, 'dist/module.mjs': 'export default {}' })).workspace,
+    undefined,
+  )
+  assert.equal(
+    (
+      await readLinks({}, '', {
+        ...sources,
+        'package.json': '{"name":"module","scripts":{"build":"tsc"}}',
+      })
+    ).workspace,
+    undefined,
+  )
+})
+
 async function readLinks(
   links: Record<string, string>,
   // Image recipe checkouts have no entry.

@@ -5,6 +5,7 @@ import { dependencyInput, needsInput } from './dependency-input.ts'
 import type { DependencyInput } from './dependency-input.ts'
 import { download } from './inputs.ts'
 import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
+import { declaredRootEntry, nextRoutes } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
 import { workspacePlan } from './pnpm-workspace.ts'
 import type { WorkspacePlan } from './pnpm-workspace.ts'
@@ -75,7 +76,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   const input = 'entry' in request ? dependencyInput(project, request) : undefined
   // Read only manifests first for an ambiguous workspace root. Applications
   // with their own entry or build recipe still get their complete checkout.
-  const probe =
+  const automaticWorkspace =
     'entry' in request &&
     !request.entry &&
     (request.scripts ?? 'auto') === 'auto' &&
@@ -84,8 +85,9 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
     project.has('pnpm-workspace.yaml') &&
     !['Dockerfile', 'go.mod', 'package-lock.json', ...defaultEntries].some((file) =>
       project.has(file),
-    ) &&
-    [...project.keys()].filter((path) => WORKSPACE.test(path)).length > 1
+    )
+  const probe =
+    automaticWorkspace && [...project.keys()].filter((path) => WORKSPACE.test(path)).length > 1
   let limit = input || probe ? METADATA_MIB : 192
   const list: BlobEntry[] = []
   let total = 0
@@ -137,7 +139,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   if (!probe && !list.some((item) => item.mode === '120000')) {
     project.clear()
   }
-  return { list, input, include, probe, remaining }
+  return { list, input, include, probe, remaining, automaticWorkspace }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -270,7 +272,7 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const { list, input, include, probe, remaining } = entries(
+  const { list, input, include, probe, remaining, automaticWorkspace } = entries(
     await github(`${api}/git/trees/${tree}?recursive=1`, true),
     prefix,
     request,
@@ -345,6 +347,12 @@ export async function checkout(
     }
     if (size > METADATA_MIB * MIB) {
       throw new Error('Resolved dependency files exceed the 16 MiB limit.')
+    }
+  }
+  if (automaticWorkspace && !declaredRootEntry(files) && nextRoutes(files).length === 0) {
+    const workspace = workspacePlan(files, 'fallback')
+    if (workspace) {
+      return { files, executables, name, sha, time, input, workspace }
     }
   }
   return { files, executables, name, sha, time, input }

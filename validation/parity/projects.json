@@ -127,6 +127,7 @@
     "entry": "src/module.ts",
     "surface": "Automatic source selection when the published export is missing",
     "buildTools": true,
+    "workspace": ".",
     "automatic": true
   },
   {

@@ -124,13 +124,25 @@ function missingOutput(files: Files, file: string) {
 
 const DIST_ENTRY = /^dist\/(.+)\.[cm]?js$/u
 
-function guess(files: Files, dir: string, manifest: Manifest, conventional = true) {
+function entryHints(manifest: Manifest, root: boolean) {
   // The root entry is bundled for Node. Workspace targets also resolve imports from
   // an explicit entry, so their selection stays independent of both root rules.
-  const root = dir === ''
-  const hints = ['source', 'exports', 'module', 'main', 'browser', 'bin']
+  return ['source', 'exports', 'module', 'main', 'browser', 'bin']
     .flatMap((field) => declared(manifest.get(field), root ? NODE_CONDITIONS : CONDITIONS))
     .map((path) => clean(path))
+}
+
+export function declaredRootEntry(files: Files): boolean {
+  return entryHints(packageAt(files, 'package.json'), true).some((path) => files.has(path))
+}
+
+export function rootSource(files: Files): string | undefined {
+  return guess(files, '', packageAt(files, 'package.json'), false)
+}
+
+function guess(files: Files, dir: string, manifest: Manifest, conventional = true) {
+  const root = dir === ''
+  const hints = entryHints(manifest, root)
   // A published dist/plugin.mjs may only exist as src/plugin.ts in Git.
   // Prefer a real exported file, then the matching source before generic names.
   const sources = hints.flatMap((file) => {

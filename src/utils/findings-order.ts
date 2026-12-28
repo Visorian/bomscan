@@ -124,7 +124,7 @@ function exposure(finding: FeedFinding, repository: FeedRepository | undefined):
   if (tier === 'resolved') {
     const workspace = repository?.build?.workspace
     const source =
-      workspace === undefined
+      workspace === undefined || workspace === '.'
         ? 'The scan found this version in a build artifact or standalone SBOM.'
         : `Bomscan resolved this dependency for ${workspace} from pnpm-lock.yaml.`
     return {

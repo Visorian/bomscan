@@ -7,7 +7,7 @@ import { makeGoBuild } from './go-make.ts'
 import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
 import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
-import { buildJS, nextRoutes } from './javascript.ts'
+import { buildJS, nextRoutes, rootSource } from './javascript.ts'
 import { librarySource, sourceFirst } from './library-source.ts'
 import type { BuildMessage, Inventory } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
@@ -249,14 +249,15 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   let target = targetFor(files, request.entry, recipe)
-  if (workspace && selected) {
+  const rootEntry = selected?.path === '.' ? rootSource(files) : undefined
+  if (workspace && selected && rootEntry === undefined) {
     log(`Following production dependencies of ${selected.name} in pnpm-lock.yaml`, 32)
     const pins = workspacePins(workspace, selected.path)
     const bytes = await productionFiles(pins, 'pnpm', log)
     const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified package manifests and native Node addons. Excludes workspace source, build output and lifecycle scripts.`
     const scan = await inventory(
       bytes,
-      `${name}-${selected.path.replaceAll('/', '-')}.tar`,
+      selected.path === '.' ? `${name}.tar` : `${name}-${selected.path.replaceAll('/', '-')}.tar`,
       scope,
       'tar',
     )
@@ -499,7 +500,7 @@ async function run(request: BuildRequest): Promise<void> {
       request.scripts !== 'skip' &&
       !files.has('package-lock.json') &&
       pnpmVersion(files) !== undefined
-    data = await buildJS(files, target.entry, log, locked)
+    data = await buildJS(files, rootEntry ?? target.entry, log, locked)
     scope = 'Scanned the selected bundles only. No project build script ran.'
     if (routes) {
       const imports = locked
@@ -601,7 +602,7 @@ async function run(request: BuildRequest): Promise<void> {
       warnings.push(warning)
     }
   }
-  postMessage({ outputs, sha, warnings })
+  postMessage({ outputs, sha, warnings, ...(selected ? { workspace: selected.path } : {}) })
 }
 
 async function start(request: BuildRequest | File): Promise<void> {

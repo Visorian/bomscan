@@ -106,7 +106,7 @@ with open('poetry.lock','rb') as lock, open(sys.argv[1],'w') as pins:
       ...inputs,
     ])
     return 'Installed wheels on CPython 3.14.10'
-  } else if (project.workspace !== undefined || !entry) {
+  } else if (!entry) {
     await run(
       source,
       'pnpm',

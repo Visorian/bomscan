@@ -3,7 +3,7 @@ import { fields, optional } from '../../shared/json.ts'
 import { WORKSPACE } from './javascript-entries.ts'
 import { lockedPackages, PACKAGE, packageAt, registryPin } from './javascript-npm.ts'
 import type { Registry } from './javascript-npm.ts'
-import { compatible, workspaceLink } from './pnpm-lock.ts'
+import { compatible, pnpmPath, workspaceLink } from './pnpm-lock.ts'
 import type { ProductionPackage } from './production-files.ts'
 
 export interface WorkspaceOption {
@@ -23,9 +23,17 @@ const NO_ROOT_PEERS = /^resolvePeersFromWorkspaceRoot:[ \t]*false[ \t]*(?:#.*)?$
 const order = new Intl.Collator('en')
 const runtime = ['dependencies', 'optionalDependencies']
 
-export function workspacePlan(files: ReadonlyMap<string, Uint8Array>): WorkspacePlan | undefined {
+export function workspacePlan(
+  files: ReadonlyMap<string, Uint8Array>,
+  mode: 'standard' | 'fallback' = 'standard',
+): WorkspacePlan | undefined {
   const root = packageAt(files, 'package.json')
-  if (
+  if (mode === 'fallback') {
+    const scripts = optional(root.get('scripts'), fields)
+    if (scripts?.has('build') === true || scripts?.has('start') === true) {
+      return undefined
+    }
+  } else if (
     root.get('private') !== true ||
     ['main', 'module', 'exports', 'bin', 'source'].some((key) => root.has(key)) ||
     runtime.some((section) => (optional(root.get(section), fields)?.size ?? 0) > 0)
@@ -40,9 +48,10 @@ export function workspacePlan(files: ReadonlyMap<string, Uint8Array>): Workspace
   const options: WorkspaceOption[] = []
   const externalPeers = new Map<string, Set<string>>()
   for (const [path, importer] of mapping(pnpm.document.get('importers'))) {
-    const file = `${path}/package.json`
+    // Importers are pnpm's resolved workspace members, including nonstandard directories.
+    const file = path === '.' ? 'package.json' : `${path}/package.json`
     if (
-      WORKSPACE.test(file) &&
+      (mode === 'fallback' ? path === '.' || pnpmPath(path) : WORKSPACE.test(file)) &&
       files.has(file) &&
       runtime.some((section) => mapping(mapping(importer).get(section)).size > 0)
     ) {

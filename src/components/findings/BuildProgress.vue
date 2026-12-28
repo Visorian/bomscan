@@ -60,7 +60,9 @@ watch(
       <ul>
         <li v-for="item in packages" :key="item.path">
           <button type="button" @click="build.workspace.value?.choose(item.path)">
-            <span><strong>{{ item.name }}</strong><span>{{ item.path }}</span></span
+            <span
+              ><strong>{{ item.name }}</strong
+              ><span>{{ item.path === '.' ? 'Repository root' : item.path }}</span></span
             ><AppIcon name="chevron" />
           </button>
         </li>
