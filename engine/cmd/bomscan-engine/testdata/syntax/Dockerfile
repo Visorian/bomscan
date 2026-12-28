@@ -1,6 +1,6 @@
 # Each RUN checks what BuildKit does with the instructions above it, so this file
 # builds only where the engine agrees. The test adds archive.tar.gz and serves it.
-ARG BASE=alpine:3.22
+ARG BASE=alpine:3.25
 ARG FLAVOR=triggered
 FROM ${BASE} AS base
 ARG NONCE
@@ -101,9 +101,9 @@ COPY missing* /nowhere/
 COPY docs/ /tmp/
 COPY --chown=1234 docs/guide.md /new/parent/
 RUN mkdir /target; ln -s /target /link
-COPY --from=alpine:3.22 /etc/apk /link
+COPY --from=alpine:3.25 /etc/apk /link
 COPY --exclude=web --exclude=!web/src --chown=1234 apps /reincluded
-COPY --from=alpine:3.22 /etc/alpine-release /
+COPY --from=alpine:3.25 /etc/alpine-release /
 RUN test -f all/apps/web/src/page.txt; \
     test ! -e all/apps/web/src/page.txt.map; \
     test ! -e all/docs; \
