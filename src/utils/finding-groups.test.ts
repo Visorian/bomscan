@@ -170,17 +170,32 @@ it('sorts package versions by a key in both directions and returns to exposure f
   const exposureFirst = groupFindings(findings, []).map((group) => group.name)
   let sort = nextSort(null, 'advisories')
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual([
-    'golang.org/x/crypto',
     'lodash',
+    'golang.org/x/crypto',
   ])
   sort = nextSort(sort, 'advisories')
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual([
-    'lodash',
     'golang.org/x/crypto',
+    'lodash',
   ])
   sort = nextSort(sort, 'advisories')
   expect(sort).toBeNull()
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual(
     exposureFirst,
   )
+})
+
+it('sorts repositories by the names on screen regardless of scan mode', () => {
+  const groups = groupFindings(
+    [
+      { ...advisory('A', '1.0.0'), repository: 'build:nuxt/nuxt/packages/nuxt' },
+      { ...advisory('B', '1.0.0'), repository: 'example/storefront' },
+    ],
+    [],
+  )
+  const sort = nextSort({ key: 'package', desc: true }, 'repository')
+  expect(sortGroups(groups, sort).map((group) => group.repository)).toStrictEqual([
+    'example/storefront',
+    'build:nuxt/nuxt/packages/nuxt',
+  ])
 })

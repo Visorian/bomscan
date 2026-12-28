@@ -842,14 +842,14 @@
   .group-head {
     display: grid;
     grid-template-columns:
-      minmax(0, 2.3fr) minmax(0, 1.5fr) minmax(0, 1.35fr) minmax(0, 1.1fr)
-      16px;
+      minmax(72px, 1.2fr) minmax(76px, 1.3fr) 68px minmax(82px, 1fr)
+      minmax(58px, 1.1fr) minmax(82px, 1.1fr) 16px;
     align-items: start;
-    gap: 16px;
+    gap: 12px;
     padding: 12px 16px 12px 19px;
   }
   .groups-head {
-    padding-block: 9px;
+    padding-block: 0;
     border-bottom: 1px solid var(--line);
     background: var(--sunken);
     color: var(--muted);
@@ -905,6 +905,10 @@
     color: var(--muted);
   }
   .group-where {
+    min-width: 0;
+  }
+  .group-where > span,
+  .group-ecosystem {
     display: block;
     margin-top: 2px;
     color: var(--muted);
@@ -912,10 +916,10 @@
     overflow-wrap: anywhere;
   }
   .group-advisories {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    min-width: 0;
+    display: contents;
+  }
+  .group-advisories .severity-tag {
+    justify-self: start;
   }
   .group-breakdown {
     display: grid;
@@ -1043,43 +1047,6 @@
     font-size: var(--text-xs);
   }
 
-  /* The sort both views share: in the selection row, or in the filters panel on phones. */
-  .findings-sort {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-  }
-  .findings-sort-key {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    color: var(--muted);
-    font-size: var(--text-sm);
-  }
-  .findings-sort-key .input {
-    width: auto;
-    height: 36px;
-    padding-block: 0;
-  }
-  .findings-sort-direction {
-    gap: 6px;
-    height: 36px;
-    white-space: nowrap;
-  }
-  .findings-sort-direction svg {
-    width: 15px;
-    height: 15px;
-  }
-  .selection-sort {
-    margin-left: auto;
-  }
-  .filters-sort,
-  .findings-selection-sort {
-    display: none;
-  }
-
   /* The flat table: one row per advisory. */
   .findings-table-wrap {
     overflow-x: auto;
@@ -1099,6 +1066,7 @@
     vertical-align: top;
   }
   .findings-table th {
+    padding-block: 0;
     border-bottom: 1px solid var(--line);
     background: var(--sunken);
     color: var(--muted);
@@ -1113,14 +1081,31 @@
     background: var(--sunken);
   }
   .sort-button {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    width: 100%;
+    min-height: 38px;
     padding: 0;
     border: 0;
     background: none;
     color: inherit;
     font: inherit;
   }
-  .sort-button:hover {
-    color: var(--text);
+  .sort-button svg {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+  }
+  .sort-button[data-direction='none'] svg {
+    color: var(--faint);
+  }
+  .sort-button:hover,
+  .sort-button:not([data-direction='none']) {
+    color: var(--accent);
+  }
+  .sort-button:focus-visible {
+    outline-offset: -2px;
   }
   .finding-open {
     max-width: 100%;
@@ -1399,23 +1384,6 @@
     .filters-view button {
       flex: 1;
     }
-    .selection-sort {
-      display: none;
-    }
-    .filters-sort {
-      display: flex;
-    }
-    .filters-sort .findings-sort-key {
-      flex: 1;
-    }
-    .filters-sort .findings-sort-key .input {
-      flex: 1;
-      width: 100%;
-      min-width: 0;
-    }
-    .findings-selection-sort {
-      display: inline;
-    }
     .filters-fields {
       grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
     }
@@ -1435,8 +1403,20 @@
       border: 0;
       background: none;
     }
-    .groups-head {
-      display: none;
+    .groups-head,
+    .findings-table thead tr {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0 4px;
+      padding: 0;
+      margin-bottom: 8px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--sunken);
+    }
+    .sort-button {
+      justify-content: center;
+      min-height: 40px;
     }
     .groups-list {
       display: grid;
@@ -1462,9 +1442,6 @@
     }
     .group-package {
       grid-area: package;
-    }
-    .group-advisories {
-      display: contents;
     }
     .group-advisories .severity-tag {
       grid-area: tag;
@@ -1497,6 +1474,7 @@
       display: inline;
     }
     .group-where,
+    .group-ecosystem,
     .findings-selection-long {
       display: none;
     }
@@ -1535,14 +1513,17 @@
       border: 0;
       background: none;
     }
-    .findings-table thead {
-      display: none;
+    .findings-table th {
+      padding: 0;
+      border: 0;
+      background: transparent;
     }
     .findings-table,
+    .findings-table thead,
     .findings-table tbody {
       display: block;
     }
-    .findings-table tr {
+    .findings-table tbody tr {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
       gap: 4px 12px;
@@ -1562,21 +1543,21 @@
     .finding-id {
       overflow-wrap: break-word;
     }
-    .findings-table .col-package {
+    .findings-table td.col-package {
       grid-row: 1;
       grid-column: 1;
     }
-    .findings-table .col-severity {
+    .findings-table td.col-severity {
       grid-row: 1;
       grid-column: 2;
     }
-    .findings-table .col-advisory,
-    .findings-table .col-where,
-    .findings-table .col-fix,
-    .findings-table .col-repository {
+    .findings-table td.col-advisory,
+    .findings-table td.col-where,
+    .findings-table td.col-fix,
+    .findings-table td.col-repository {
       grid-column: 1 / -1;
     }
-    .findings-table .col-repository {
+    .findings-table td.col-repository {
       color: var(--muted);
       font-size: var(--text-xs);
     }

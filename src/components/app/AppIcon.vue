@@ -20,6 +20,8 @@ type IconName =
   | 'repository'
   | 'search'
   | 'sort'
+  | 'sort-up'
+  | 'sort-down'
   | 'warning'
 
 const { name } = defineProps<{ readonly name: IconName }>()
@@ -43,6 +45,8 @@ const paths: Readonly<Record<IconName, string>> = {
   repository: 'M5 18V5a2 2 0 0 1 2-2h12v18H7a2 2 0 0 1 0-4h12M9 3v14M13 8h2',
   search: 'M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM20 20l-4.8-4.8',
   sort: 'M8 20V4M4 8l4-4 4 4M16 4v16M12 16l4 4 4-4',
+  'sort-up': 'M12 20V4m-6 6 6-6 6 6',
+  'sort-down': 'M12 4v16m-6-6 6 6 6-6',
   warning: 'M12 4 2.8 20h18.4L12 4ZM12 10v4.5M12 17.2v.3',
 }
 </script>

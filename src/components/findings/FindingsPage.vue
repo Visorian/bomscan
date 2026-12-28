@@ -23,8 +23,8 @@ import {
 } from '../../utils/findings-filters.ts'
 import type { Facet, Picks } from '../../utils/findings-filters.ts'
 import { orderFindings, plural } from '../../utils/findings-order.ts'
-import { sortIn, sortPhrase } from '../../utils/findings-sort.ts'
-import type { FindingsSort as Sort, FindingsView } from '../../utils/findings-sort.ts'
+import { sortIn } from '../../utils/findings-sort.ts'
+import type { FindingsSort, FindingsView } from '../../utils/findings-sort.ts'
 import {
   isRateLimit,
   localProblem,
@@ -41,7 +41,6 @@ import type { FindingRow } from './finding-row.ts'
 import FindingDetail from './FindingDetail.vue'
 import FindingGroups from './FindingGroups.vue'
 import FindingsFilters from './FindingsFilters.vue'
-import FindingsSort from './FindingsSort.vue'
 import FindingsSummary from './FindingsSummary.vue'
 import FindingsTable from './FindingsTable.vue'
 import NoFindings from './NoFindings.vue'
@@ -85,7 +84,7 @@ const filtersOpen = shallowRef(false)
 /** Grouped by package version or one row per advisory. */
 const view = shallowRef<FindingsView>('groups')
 /** One sort for both views; a key the view lacks leaves it in the page's order. */
-const sort = shallowRef<Sort | null>(null)
+const sort = shallowRef<FindingsSort | null>(null)
 const applied = computed(() => sortIn(view.value, sort.value))
 const ids = useId()
 
@@ -677,7 +676,6 @@ function refreshed(value: number): string {
                   By advisory
                 </button>
               </div>
-              <FindingsSort class="filters-sort" :sort="sort" :view="view" @sort="sort = $event" />
             </template>
             <template #trail>
               <div class="filters-repositories">
@@ -720,18 +718,8 @@ function refreshed(value: number): string {
                 {{ versions === 1 ? 'version' : 'versions' }},
                 {{ plural(rows.length, 'advisory', 'advisories') }}</template
               ><template v-else>{{ plural(rows.length, 'advisory', 'advisories') }}</template
-              ><template v-if="rows.length !== ordered.length"> of {{ ordered.length }}</template
-              ><span v-if="applied" class="findings-selection-sort"
-                >, {{ sortPhrase(applied) }}</span
-              >
+              ><template v-if="rows.length !== ordered.length"> of {{ ordered.length }}</template>
             </p>
-            <FindingsSort
-              v-if="rows.length"
-              class="selection-sort"
-              :sort="sort"
-              :view="view"
-              @sort="sort = $event"
-            />
             <CopyPrompt
               v-if="rows.length"
               label="Copy prompt for these"
@@ -746,6 +734,7 @@ function refreshed(value: number): string {
               :repositories="repositories"
               :sort="applied"
               @open="opened = $event"
+              @sort="sort = $event"
             />
             <FindingsTable
               v-else

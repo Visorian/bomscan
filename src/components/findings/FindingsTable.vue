@@ -16,7 +16,7 @@ import {
   severityRank,
   tierRank,
 } from '../../utils/findings-order.ts'
-import { nextSort, sortKeys } from '../../utils/findings-sort.ts'
+import { sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import {
   branchLabel,
@@ -28,6 +28,7 @@ import {
   wrapSegments,
 } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
+import FindingsSortButton from './FindingsSort.vue'
 
 const { rows, sort } = defineProps<{
   readonly rows: readonly FindingRow[]
@@ -50,45 +51,38 @@ const byNumber =
 const columns = [
   {
     accessorFn: (row: FindingRow) => row.finding.severity,
-    header: 'Severity',
     id: 'severity',
     // Ascending is least severe first, as in findings-sort.ts.
     sortFn: byNumber((row) => -severityRank[row.finding.severity]),
   },
   {
     accessorFn: (row: FindingRow) => row.finding.name,
-    header: 'Package',
     id: 'package',
     sortFn: byText((row) => row.finding.name),
   },
   {
     accessorFn: (row: FindingRow) => row.finding.advisory,
-    enableSorting: false,
-    header: 'Advisory',
+    sortFn: byText((row) => row.finding.advisory),
     id: 'advisory',
   },
   {
     accessorFn: (row: FindingRow) => row.exposure.tier,
-    header: 'Where',
     id: 'where',
-    sortFn: byNumber((row) => tierRank[row.exposure.tier]),
+    sortFn: byNumber((row) => -tierRank[row.exposure.tier]),
   },
   {
     accessorFn: (row: FindingRow) => row.finding.remediation.state,
-    header: 'Remediation',
     id: 'fix',
     sortFn: byNumber((row) => remediationRank[row.finding.remediation.state]),
   },
   {
     accessorFn: (row: FindingRow) => repositoryLabel(row.finding.repository),
-    header: 'Repository',
     id: 'repository',
     sortFn: byText((row) => repositoryLabel(row.finding.repository)),
   },
 ]
 const data = computed(() => [...rows])
 const table = useTable({ columns, data, features, getRowId: (row: FindingRow) => row.key })
-const sortable = new Set<string>(sortKeys.advisories)
 
 watch(
   () => sort,
@@ -101,26 +95,6 @@ watch(
   },
   { immediate: true },
 )
-
-function sortBy(id: string): void {
-  const key = sortKeys.advisories.find((candidate) => candidate === id)
-  if (key !== undefined) {
-    emit('sort', nextSort(sort, key))
-  }
-}
-
-const sortLabels = { asc: 'ascending', desc: 'descending' } as const
-
-function ariaSort(sorted: false | 'asc' | 'desc'): 'ascending' | 'descending' | undefined {
-  return sorted === false ? undefined : sortLabels[sorted]
-}
-
-function mark(sorted: false | 'asc' | 'desc'): string {
-  if (sorted === false) {
-    return ''
-  }
-  return sorted === 'asc' ? ' ↑' : ' ↓'
-}
 
 function where(row: FindingRow): string {
   const { locations } = row.finding
@@ -149,26 +123,15 @@ const observationLabels = {
         severity. Column headers sort.
       </caption>
       <thead>
-        <tr v-for="group in table.getHeaderGroups()" :key="group.id">
+        <tr>
           <th
-            v-for="header in group.headers"
-            :key="header.id"
+            v-for="column in sortKeys.advisories"
+            :key="column"
             scope="col"
-            :class="`col-${header.id}`"
-            :aria-sort="ariaSort(header.column.getIsSorted())"
+            :class="`col-${column}`"
+            :aria-sort="sort?.key === column ? (sort.desc ? 'descending' : 'ascending') : undefined"
           >
-            <button
-              v-if="sortable.has(header.id)"
-              type="button"
-              class="sort-button"
-              @click="sortBy(header.id)"
-            >
-              {{ header.column.columnDef.header
-              }}<span class="sort-mark" aria-hidden="true">{{
-                mark(header.column.getIsSorted())
-              }}</span>
-            </button>
-            <template v-else>{{ header.column.columnDef.header }}</template>
+            <FindingsSortButton :column="column" :sort="sort" @sort="emit('sort', $event)" />
           </th>
         </tr>
       </thead>

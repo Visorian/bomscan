@@ -7,7 +7,7 @@ import type { FindingGroup } from '../../utils/finding-groups.ts'
 import { fillPrompt, findingsPrompt, promptFindings } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
 import { evidenceLabels, evidenceOf, plural, severities } from '../../utils/findings-order.ts'
-import { sortGroups } from '../../utils/findings-sort.ts'
+import { sortGroups, sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import { shortVersion, unreleasedName } from '../../utils/releases.ts'
 import AppIcon from '../app/AppIcon.vue'
@@ -20,13 +20,14 @@ import {
   wrapSegments,
 } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
+import FindingsSortButton from './FindingsSort.vue'
 
 const { rows, repositories, sort } = defineProps<{
   readonly rows: readonly FindingRow[]
   readonly repositories: readonly FeedRepository[]
   readonly sort: FindingsSort | null
 }>()
-const emit = defineEmits<{ open: [row: FindingRow] }>()
+const emit = defineEmits<{ open: [row: FindingRow]; sort: [sort: FindingsSort | null] }>()
 const ids = useId()
 
 const groups = computed(() =>
@@ -147,11 +148,15 @@ function prompt(group: FindingGroup): string {
 
 <template>
   <div class="groups">
-    <div class="groups-head" aria-hidden="true">
-      <span>Package version</span>
-      <span>Advisories</span>
-      <span>Fix</span>
-      <span>Repository</span>
+    <div class="groups-head" role="group" aria-label="Sort package versions">
+      <FindingsSortButton
+        v-for="column in sortKeys.groups"
+        :key="column"
+        :column="column"
+        :label="column === 'fix' ? 'Fix' : null"
+        :sort="sort"
+        @sort="emit('sort', $event)"
+      />
     </div>
     <ul class="groups-list" aria-label="Findings by package version">
       <li
@@ -177,10 +182,11 @@ function prompt(group: FindingGroup): string {
             <span class="group-version" :title="group.version">{{
               shortVersion(group.version)
             }}</span>
-            <span class="group-where"
-              ><b>{{ evidenceLabels[evidenceOf(group.tier)] }}</b> ·
-              {{ group.ecosystem || 'Unknown ecosystem' }} · {{ where(group) }}</span
-            >
+            <span class="group-ecosystem">{{ group.ecosystem || 'Unknown ecosystem' }}</span>
+          </span>
+          <span class="group-where">
+            <b>{{ evidenceLabels[evidenceOf(group.tier)] }}</b>
+            <span>{{ where(group) }}</span>
           </span>
           <span class="group-advisories">
             <span class="severity-tag" :data-severity="group.severity">{{
