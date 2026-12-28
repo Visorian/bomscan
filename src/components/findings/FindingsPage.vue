@@ -77,10 +77,10 @@ const { errors, imports, removeRepository } = useSettingsSession()
 const builds = useBuild()
 const busy = computed(() => refresh.value.running || builds.running.value)
 const removeError = shallowRef('')
-const picks = shallowRef<Picks>(noPicks)
+const picks = shallowRef<Picks>({ ...noPicks, category: 'Resolved' })
 const opened = shallowRef<FindingRow | null>(null)
 const search = shallowRef('')
-const filtersOpen = shallowRef(false)
+const filtersOpen = shallowRef(true)
 /** Grouped by package version or one row per advisory. */
 const view = shallowRef<FindingsView>('groups')
 /** One sort for both views; a key the view lacks leaves it in the page's order. */
@@ -678,7 +678,7 @@ function refreshed(value: number): string {
               </div>
             </template>
             <template #trail>
-              <div class="filters-repositories">
+              <div v-if="!inMenu" class="filters-repositories">
                 <div class="findings-rail-top">
                   <h3>Repositories</h3>
                   <a
