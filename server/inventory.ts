@@ -19,6 +19,7 @@ import {
 } from '../packages/matching/src/package-identity.ts'
 import type { PackageIdentity } from '../packages/matching/src/package-identity.ts'
 import type { Coverage } from '../shared/coverage.ts'
+import type { ArtifactKind } from '../shared/findings-model.ts'
 import { array, fields, string } from '../shared/json.ts'
 import type { Component, ComputedProvenance, Contract } from './image-artifacts.ts'
 import { imageInventory, storedComponents } from './image-inventory.ts'
@@ -102,6 +103,8 @@ interface ComparedLockfile {
 
 interface ServiceComparison {
   readonly service: string
+  /** What the SBOM of a browser build covers. */
+  readonly artifact?: ArtifactKind
   readonly reference: string
   readonly digest: string | null
   /** How bomscan computed the image's SBOM; null for one CI published. */

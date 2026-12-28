@@ -1,6 +1,7 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { fields, optional, parse } from '../../shared/json.ts'
 import { buildFiles, preload } from './build-files.ts'
 import { download, sha256 } from './inputs.ts'
@@ -31,12 +32,18 @@ const project = '/tmp/project'
 const MiB = 1024 ** 2
 const archiveMiB = 512
 
+/** Whether the manifest declares the script, even if the guest cannot run it. */
+export function declaresBuild(files: Files, name = 'build', path = 'package.json'): boolean {
+  const script = optional(packageAt(files, path).get('scripts'), fields)?.get(name)
+  return typeof script === 'string' && script.trim() !== ''
+}
+
+/** Whether the guest can install the project and run the script. */
 export function hasProjectBuild(files: Files, name = 'build'): boolean {
-  const pkg = packageAt(files, 'package.json')
-  const script = optional(pkg.get('scripts'), fields)?.get(name)
-  if (typeof script !== 'string' || !script.trim()) {
+  if (!declaresBuild(files, name)) {
     return false
   }
+  const pkg = packageAt(files, 'package.json')
   const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
   return (
     files.has('package-lock.json') ||
@@ -44,6 +51,15 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
     (!pkg.has('workspaces') &&
       sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
   )
+}
+
+/** A full build falls back to the automatic choice if there is no script that the guest can run. */
+export function scriptMode(
+  { entry, scripts = 'auto' }: BuildRequest,
+  files: Files,
+  name?: string,
+): NonNullable<BuildRequest['scripts']> {
+  return scripts === 'run' && (entry !== '' || !hasProjectBuild(files, name)) ? 'auto' : scripts
 }
 
 /** Bun and its libraries for a guest. The guest runs the executable from this mount. */

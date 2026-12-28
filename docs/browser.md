@@ -28,9 +28,21 @@ For a higher GitHub API limit on lockfile scans, enter a personal access token i
 Browser builds require a secure context, WebAssembly and web workers. Bundling JavaScript or TypeScript, running project scripts and reconstructing runtime images also require WebAssembly JSPI. The first Go scan downloads about 42 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
 1. In **Findings**, choose **Build** and enter a public GitHub URL or `owner/repository`.
-2. To change the defaults, open **Build options**. You can specify a branch, tag or commit, a directory and an entry point. Leave **Project scripts** on **Auto** for a runtime inventory when supported. For a nested Go module, set the directory to the module root.
-3. Choose **Scan** and keep the tab open. If Bomscan offers a list of workspace packages, select one to continue. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
-4. Check the coverage shown with each result. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
+2. To change the defaults, open **Build options**. You can specify a branch, tag or commit, a directory and an entry point. For a nested Go module, set the directory to the module root.
+3. Choose **Scan** and keep the tab open. If Bomscan offers a list of workspace packages, select one, or select **Full build** to run the root build script. If a script or Dockerfile requests a file, [check the URL](#files-requested-by-scripts-and-dockerfiles) before approving the download. Choose **Cancel** to stop the build.
+4. Select the repository in **Findings** to see the coverage of each result and a warning if the build script did not run. **Scan details** shows the same coverage. Download the artifact and its CycloneDX JSON. Some projects produce a partial runtime inventory or a separate lockfile report. See [browser build coverage](#browser-build-coverage) for the differences.
+
+The list beside **Build** selects whether Bomscan runs the project's build script. The scan is saved with this choice, and **Refresh** repeats it.
+
+| Build type              | Build script                                                                  | What the scan can miss                                            |
+| ----------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| **Full build**, default | Runs whenever the guest [supports it](#project-scripts), without a time limit | Files that need an unsupported script                             |
+| **Fast scan**           | Skipped if Bomscan can read the source or the final image stage instead       | Dependencies bundled into generated files, if it skips the script |
+| **No scripts**          | Never runs                                                                    | Dependencies bundled into generated files                         |
+
+If the guest cannot run the script, **Full build** scans the project like **Fast scan**. If the script starts and fails, the scan stops. An entry point always replaces the script. In a browser without WebAssembly JSPI, the list starts on **Fast scan**.
+
+Each result names what it covers. **Build output** contains the files that the script generated. **External dependencies** lists runtime packages that the output can import without containing them. **Source bundle** is Bomscan's own bundle of the source and can differ from the published files. Scans saved by earlier versions show only their file names and have no script warning until they are built again.
 
 The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
 
@@ -40,15 +52,15 @@ Bomscan saves the generated inventories with the build options and commit, then 
 
 A [browser build](#browser-builds) resolves the selected revision or default branch to one commit. The browser verifies each file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. A truncated Git tree stops the scan. Go and JavaScript builds read up to 10,000 files and 192 MiB from the selected directory and stop at Git submodules.
 
-For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Auto** can [bundle the source instead](#libraries-built-by-a-compiler) or [combine it with the locked dependencies](#pnpm-libraries-with-other-build-scripts). Set an entry point to skip scripts and runtime assembly.
+For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Fast scan** can [bundle the source instead](#libraries-built-by-a-compiler) or [combine it with the locked dependencies](#pnpm-libraries-with-other-build-scripts). Set an entry point to skip scripts and runtime assembly.
 
-**Auto** and **Skip** stop after ten minutes, including downloads and scanning but not the time a question waits for your answer. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run** allows a longer build. A large Next.js production build can take over an hour.
+**Fast scan** and **No scripts** stop after ten minutes, including downloads and scanning but not the time a question waits for your answer. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Full build** has no limit. A large Next.js production build can take over an hour.
 
 The browser can reuse immutable GitHub files and npm archives from its HTTP cache. Bomscan verifies their contents on every read. It removes the earlier duplicate download cache when you start a scan. GitLab batches use a separate cache so you can retry after a failed download. Bomscan clears it when a build finishes or you cancel. These steps leave saved inventories and Findings intact.
 
 ### Python and Rust
 
-Select **Auto** and set **Directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
+Set **Directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
 
 | Input                 | What the SBOM covers                                                                                                                                                                                         |
 | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -70,17 +82,23 @@ GitHub dependency scans appear under **Inventory → Lockfiles only**. They cann
 
 ### Static sites on Alpine
 
-When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, **Auto** skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
+This section applies to **Fast scan**. **Full build** uses it only if the guest cannot run the site's build script. Otherwise it scans the generated site and leaves out the Alpine packages.
 
-For a supported Alpine stage that installs a web server and copies the built site to a document root such as `/www`, **Auto** reconstructs the Alpine filesystem and applies the package changes. The `.rootfs.cdx.json` report covers the operating system and installed packages. Bomscan skips the frontend build and excludes site assets.
+When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, Bomscan skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
+
+For a supported Alpine stage that installs a web server and copies the built site to a document root such as `/www`, Bomscan reconstructs the Alpine filesystem and applies the package changes. The `.rootfs.cdx.json` report covers the operating system and installed packages. Bomscan skips the frontend build and excludes site assets.
 
 ### Yarn production installs
 
-When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, **Auto** uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
+**Full build** also uses this scan, because the guest cannot install a Yarn lockfile for a build script.
+
+When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, Bomscan uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
 
 ### Next.js route bundles
 
-If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, **Auto** prioritizes those runtime dependencies. Bomscan reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
+This section applies to **Fast scan**. **Full build** uses it only if the guest cannot run the project's build script.
+
+If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, Bomscan prioritizes those runtime dependencies. Bomscan reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
 
 For supported official Node Alpine releases, the tab resolves the upstream Docker Library recipe. For retired tags it searches up to 100 catalog changes and requires an exact match. It checks the Node musl archive against the official release SHA-256, installs Alpine packages in the guest and respects a supported final-stage npm removal. The runner archive contains selected runtime files and installed manifests. It omits application output and lifecycle-generated files. Treat this inventory as partial.
 
@@ -88,25 +106,25 @@ When the final stage copies Next.js standalone output, the guest can install a s
 
 If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
 
-For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, **Auto** uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, Bomscan uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
 
-With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **Skip**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
+With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **No scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
 
-The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Run** for the project’s own build when supported.
+The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Full build** for the project’s own build when supported.
 
 ### JavaScript and TypeScript packages
 
-In **Auto**, a private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Directory** and **Entry point** empty to keep the workspace lockfile in scope.
+A private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Directory** and **Entry point** empty to keep the workspace lockfile in scope.
 
-If that layout doesn’t match and there’s no root build script, start script or direct entry, **Auto** checks the workspace paths recorded in the pnpm v9 lockfile. It offers named packages with runtime dependencies, including the repository root, when at least two qualify. If the root exports a missing generated file such as `dist/module.mjs`, choosing it bundles the matching source such as `src/module.ts` when available.
+If that layout doesn’t match and there’s no root build script, start script or direct entry, Bomscan checks the workspace paths recorded in the pnpm v9 lockfile. It offers named packages with runtime dependencies, including the repository root, when at least two qualify. If the root exports a missing generated file such as `dist/module.mjs`, choosing it bundles the matching source such as `src/module.ts` when available.
 
-For other selections, Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan.
+For other selections, Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests and native Node addons inside them. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan. **Full build** also offers the root build script if the guest supports it. **No scripts** offers no packages.
 
 For a standalone library that exports a generated file such as `dist/module.mjs`, Bomscan looks for a matching source such as `src/module.ts` before trying generic entry names. This scan covers the selected bundle. Set **Entry point** to choose a different source. If the package's own CommonJS entry loads `dist` files that are missing from Git, Bomscan skips it and looks for the source.
 
 ### Libraries built by a compiler
 
-**Auto** bundles a library from its source entry when the `build` script only compiles and packages it. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
+**Fast scan** bundles a library from its source entry when the `build` script only compiles and packages it. Compilers take minutes in the emulated guest, and esbuild can read the source without them. The SBOM lists the dependencies that the source entry imports. The project's own `dist` files usually leave those dependencies external.
 
 Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they call through `npm run` or `pnpm run`. It skips them if all of these are true:
 
@@ -119,16 +137,16 @@ Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they
 
 Any other command, such as a copy from outside `dist` or inline code that loads a project file, needs the script. So does a quoted compiler argument or a shell operator except `&&`. Bomscan then runs it unless the library qualifies for the [pnpm scan](#pnpm-libraries-with-other-build-scripts). If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
 
-Choose **Run** to scan the files that the script generates.
+Choose **Full build** to scan the files that the script generates.
 
 ### pnpm libraries with other build scripts
 
-A build script that runs project code can take many minutes in the emulated guest. For a public pnpm library, **Auto** skips it and saves two results.
+A build script that runs project code can take many minutes in the emulated guest. For a public pnpm library, **Fast scan** skips it and saves two results.
 
 - The `.dependencies.tar` archive and its SBOM cover the locked runtime dependencies of the root package for Linux arm64 with musl. Bomscan verifies each npm archive against its SHA-512 digest and keeps the package manifests and native Node addons. It follows linked workspaces, but skips development dependencies, optional peers that only development dependencies provide and workspaces that are linked only as peers.
 - The `.tar` archive and its SBOM cover the bundled source entry.
 
-Neither result includes files that the script would generate. A published library can also contain code that its build copies from development dependencies. Choose **Run** to scan the generated files.
+Neither result includes files that the script would generate. A published library can also contain code that its build copies from development dependencies. Choose **Full build** to scan the generated files.
 
 Bomscan uses this scan if all of these are true:
 
@@ -168,7 +186,7 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 ### Bundled JavaScript dependencies
 
-Choose **Run** to scan the files a project generates. When **Auto** skips the project script, Bomscan scans its own source bundle. The two builds can include different packages. A library can ship code in its build tools that an application using the library leaves out.
+Choose **Full build** to scan the files a project generates. When **Fast scan** skips the project script, Bomscan scans its own source bundle. The two builds can include different packages. A library can ship code in its build tools that an application using the library leaves out.
 
 The browser keeps generated `.vite/license.md` and `.vite/license.json` reports alongside the JavaScript output. A report can help identify a version when the bundle also contains evidence for that package. A license entry alone does not add a component to the SBOM.
 
@@ -176,7 +194,7 @@ For npm and pnpm script builds, Bomscan reads the installed package versions bef
 
 ### Runtime filesystems
 
-For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. It skips frontend scripts for direct scans. If Go requires generated files, select **Run**.
+For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. **Fast scan** skips frontend scripts for direct scans. **Full build** runs a supported `package.json` build script first, which can provide generated files that Go requires. The inventory still covers only Go modules and the runtime files.
 
 For supported staged builds Bomscan reads the Go version from the builder’s Linux amd64 image history and can derive an untagged checkout version from the commit time and hash. For an Alpine runtime it can select the upstream minirootfs release from the Docker Library report. It checks the archive checksum and requires every installed package and version to match the report before it applies the runtime package instructions.
 

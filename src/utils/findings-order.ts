@@ -119,13 +119,27 @@ function computedServices(repository: FeedRepository | undefined): Set<string> {
   )
 }
 
+/** Which part of a browser build has the version. */
+function artifactNote(finding: FeedFinding, repository: FeedRepository | undefined): string {
+  const paths = new Set(finding.locations.map((place) => place.path))
+  const kinds = new Set(
+    repository?.images.filter((image) => paths.has(image.service)).map((image) => image.artifact),
+  )
+  if (kinds.has('generated')) {
+    return 'The scan found this version in files that the build script generated.'
+  }
+  return kinds.has('dependencies')
+    ? 'The scan found this version among the external dependencies.'
+    : 'The scan found this version in a build artifact or standalone SBOM.'
+}
+
 function exposure(finding: FeedFinding, repository: FeedRepository | undefined): Exposure {
   const tier = tierOf(finding, repository)
   if (tier === 'resolved') {
     const workspace = repository?.build?.workspace
     const source =
       workspace === undefined || workspace === '.'
-        ? 'The scan found this version in a build artifact or standalone SBOM.'
+        ? artifactNote(finding, repository)
         : `Bomscan resolved this dependency for ${workspace} from pnpm-lock.yaml.`
     return {
       tier,

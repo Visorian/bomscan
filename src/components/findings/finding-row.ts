@@ -1,7 +1,8 @@
 import type { Severity } from '../../../packages/matching/src/osv-findings.ts'
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
-import { importTargetName, storageKeyLabel } from '../../../shared/import-keys.ts'
+import { importTargetName } from '../../../shared/import-keys.ts'
 import type { RemediationState } from '../../../shared/remediation-model.ts'
+import { buildName, savedBuild, scanLabel } from '../../utils/build-scans.ts'
 import { exposure, releasedFix } from '../../utils/findings-order.ts'
 import type { Exposure, ReleasedFix } from '../../utils/findings-order.ts'
 
@@ -39,14 +40,15 @@ function findingRows(
   })
 }
 
-/** Human-readable name for a GitHub repository or imported target storage key. */
+/** The name behind a storage key, without its origin or options. */
 function repositoryDisplayName(repository: string): string {
-  return importTargetName(repository)
+  const build = savedBuild(repository)
+  return build ? buildName(build.request, build.workspace) : importTargetName(repository)
 }
 
 /** Label distinguishing an import or a browser build from a GitHub repository of the same name. */
 function repositoryLabel(repository: string): string {
-  return storageKeyLabel(repository)
+  return scanLabel(repository)
 }
 
 /** The branch the repository's build is compared with, by name when known. */

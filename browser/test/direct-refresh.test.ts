@@ -108,6 +108,32 @@ async function refreshed(): Promise<void> {
   }
 }
 
+test('a full build is saved beside an earlier fast scan with its coverage', async () => {
+  await serving(oldCommit, async () => {
+    const fast = await save({}, built(oldCommit))
+    const result = built(oldCommit)
+    const [output] = result.outputs
+    assert.ok(output)
+    output.kind = 'generated'
+    const full = await save({ scripts: 'run' }, { ...result, script: 'ran' })
+    assert.notEqual(full, fast)
+    const entries = await stored()
+    const saved = entries.find((entry) => entry.repository === full)
+    assert.equal(saved?.build?.script, 'ran')
+    assert.equal(saved.images[0]?.artifact, 'generated')
+    // Scans saved by earlier versions lack both.
+    const earlier = entries.find((entry) => entry.repository === fast)
+    assert.deepEqual(earlier?.build, { request, sha: oldCommit })
+    assert.equal(earlier.images[0]?.artifact, undefined)
+    assert.equal(await save(saved.build.request, built(newCommit)), full)
+    await Promise.all(
+      [fast, full].map(
+        async (name) => await directApi('/api/imports', { body: { name }, method: 'DELETE' }),
+      ),
+    )
+  })
+})
+
 test('a build keeps its options for refreshes and replaces only a build with the same ones', async () => {
   await serving(oldCommit, async () => {
     const key = await save({}, built(oldCommit))

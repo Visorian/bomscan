@@ -7,6 +7,7 @@ import { apiRequest } from '../../composables/api-request.ts'
 import { buildMode, canBuild, chooseMode, jspi, pages } from '../../composables/engine.ts'
 import type { BuildState } from '../../composables/use-build.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
+import { buildModes } from '../../utils/build-scans.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import AppIcon from '../app/AppIcon.vue'
 
@@ -23,14 +24,20 @@ const id = useId()
 const draft = ref('')
 const invalid = ref('')
 const optionsOpen = ref(false)
-const defaults: Required<Omit<BuildRequest, 'repository'>> = {
+const defaults: Required<Omit<BuildRequest, 'repository' | 'scripts'>> = {
   directory: '',
   entry: '',
   pythonVersion: '',
   ref: '',
-  scripts: 'auto',
 }
 const options = reactive({ ...defaults })
+// The guest that runs build scripts needs JSPI.
+const scripts = ref<NonNullable<BuildRequest['scripts']>>(jspi ? 'run' : 'auto')
+const hints = {
+  run: "Runs the project's build script when supported and scans the files it generates. This can take several minutes.",
+  auto: 'May skip the build script to save time and miss bundled dependencies.',
+  skip: 'Skips the build script. Bundled dependencies may be missing.',
+}
 const changed = computed(() => JSON.stringify(options) !== JSON.stringify(defaults))
 const problem = computed(() => invalid.value || localProblem(errors.public))
 const waiting = computed(() => busy || saving.value !== null || settings.value === null)
@@ -58,7 +65,7 @@ function buildRequest(repository: string): BuildRequest {
     pythonVersion: options.pythonVersion.trim() || '3.14',
     ref: options.ref.trim(),
     repository,
-    scripts: options.scripts,
+    scripts: scripts.value,
   }
 }
 
@@ -145,6 +152,18 @@ function scanBinary(event: Event): void {
           <AppIcon name="engine" />Build
         </button>
       </div>
+      <select
+        v-if="buildMode"
+        v-model="scripts"
+        class="input repository-input-scripts"
+        aria-label="Build type"
+        :aria-describedby="jspi ? `${id}-scripts` : undefined"
+        :disabled="build.running.value"
+      >
+        <option v-for="(label, value) in buildModes" :key="value" :value="value">
+          {{ label }}
+        </option>
+      </select>
       <label class="repository-input-field">
         <AppIcon name="github" />
         <span class="visually-hidden">Public GitHub repository</span>
@@ -249,13 +268,6 @@ function scanBinary(event: Event): void {
           placeholder="3.14"
       /></label>
       <label
-        >Project scripts<select v-model="options.scripts" class="input">
-          <option value="auto">Auto · 10 min</option>
-          <option value="run">Run · no time limit</option>
-          <option value="skip">Skip · 10 min</option>
-        </select></label
-      >
-      <label
         >Or a local Rust binary<input
           type="file"
           class="input"
@@ -267,6 +279,13 @@ function scanBinary(event: Event): void {
     <p v-else-if="buildMode && !jspi" class="repository-input-hint">
       <AppIcon name="warning" />This browser can build Python, Rust and Go projects, but not bundle
       JavaScript.
+    </p>
+    <p v-else-if="buildMode" :id="`${id}-scripts`" class="repository-input-hint">
+      {{
+        options.entry.trim()
+          ? 'The entry point replaces the project build script. Bundled dependencies may be missing.'
+          : hints[scripts]
+      }}
     </p>
   </section>
 </template>
@@ -300,6 +319,10 @@ function scanBinary(event: Event): void {
 }
 .repository-input-actions > button:last-child {
   min-width: 76px;
+}
+.repository-input-scripts {
+  width: auto;
+  flex-shrink: 0;
 }
 .repository-input-field {
   position: relative;
@@ -373,6 +396,7 @@ function scanBinary(event: Event): void {
   .segmented button {
     flex: 1;
   }
+  .repository-input-scripts,
   .repository-input-field {
     flex-basis: 100%;
   }

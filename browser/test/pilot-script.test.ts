@@ -5,8 +5,10 @@ import { MemoryFs } from 'unkernel/web'
 
 import {
   copiedScripts,
+  declaresBuild,
   generatedFiles,
   hasProjectBuild,
+  scriptMode,
   stageFiles,
 } from '../pilot/project-script.ts'
 import { targetFor } from '../pilot/target.ts'
@@ -25,6 +27,23 @@ test('selects a project script only for an installable build', () => {
   assert.ok(hasProjectBuild(project))
   project.set('package.json', encoder.encode('{"scripts":{"test":"node test.js"}}'))
   assert.equal(hasProjectBuild(project), false)
+})
+
+test('a full build runs every supported script and otherwise falls back to the automatic scan', () => {
+  const build = { directory: '', entry: '', ref: '', repository: 'org/app' }
+  const project = new Map([
+    ['package.json', encoder.encode('{"dependencies":{"a":"1"},"scripts":{"build":"tsc"}}')],
+    ['package-lock.json', encoder.encode('{}')],
+  ])
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, project), 'run')
+  assert.equal(scriptMode({ ...build, scripts: 'run', entry: 'a.js' }, project), 'auto')
+  assert.equal(scriptMode({ ...build, scripts: 'skip' }, project), 'skip')
+  assert.equal(scriptMode(build, project), 'auto')
+  project.delete('package-lock.json')
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, project), 'auto')
+  // The result still has to say that this script did not run.
+  assert.ok(declaresBuild(project))
+  assert.equal(declaresBuild(new Map()), false)
 })
 
 const empty = /did not create/u

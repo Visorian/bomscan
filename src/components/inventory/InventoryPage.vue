@@ -6,6 +6,7 @@ import type { LockfileCoverage as LockfileCoverageData } from '../../../server/l
 import { isBuildStorageKey } from '../../../shared/import-keys.ts'
 import { pages } from '../../composables/engine.ts'
 import { useInventory, useInventorySearch } from '../../composables/use-inventory.ts'
+import { savedBuild, skippedScript } from '../../utils/build-scans.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import { lockfileIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
@@ -28,6 +29,12 @@ const withImages = computed(() => listed.value.filter((entry) => entry.images.st
 const withoutImages = computed(() =>
   listed.value.filter((entry) => entry.images.state === 'missing'),
 )
+
+/** Why a browser build can miss packages. */
+function scriptWarning(repository: string): string | null {
+  const build = savedBuild(repository)
+  return build ? skippedScript(build) : null
+}
 
 function submit(): void {
   if (query.value.trim() !== '') {
@@ -197,6 +204,9 @@ onMounted(() => {
         v-if="entry.images.contract !== 'imported' && !entry.lockfiles.complete"
         :coverage="entry.lockfiles"
       />
+      <p v-if="scriptWarning(entry.repository)" class="notice">
+        <AppIcon name="warning" /><span>{{ scriptWarning(entry.repository) }}</span>
+      </p>
       <p v-if="entry.images.error" class="notice error">
         <AppIcon name="warning" /><span>{{ entry.images.error }}</span>
       </p>
@@ -218,7 +228,10 @@ onMounted(() => {
           v-for="service in entry.services"
           :key="service.service"
           :service="service"
-          :imported="entry.images.contract === 'imported'"
+          :imported="
+            entry.images.contract === 'imported' &&
+            (isBuildStorageKey(entry.repository) ? 'Browser build' : 'Imported SBOM')
+          "
         />
         <p v-if="!entry.services.length" class="inventory-note">
           The image inventory lists no service.

@@ -93,6 +93,7 @@ function importedServices(record: BrowserRecord): ServiceComparison[] {
     status: 'unknown',
   } as const
   return record.repository.images.map((image, index) => ({
+    ...(image.artifact ? { artifact: image.artifact } : {}),
     service: image.service,
     reference: image.reference,
     digest: null,

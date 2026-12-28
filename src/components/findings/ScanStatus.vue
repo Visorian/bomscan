@@ -8,6 +8,7 @@ import { pages } from '../../composables/engine.ts'
 import type { BuildState } from '../../composables/use-build.ts'
 import type { RefreshState } from '../../composables/use-findings.ts'
 import { downloadSbom } from '../../composables/use-imports.ts'
+import { artifactLabels, buildMode, skippedScript } from '../../utils/build-scans.ts'
 import { plural } from '../../utils/findings-order.ts'
 import { isRateLimit, localProblem } from '../../utils/github-limit.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
@@ -87,7 +88,7 @@ function imageSource(entry: FeedRepository): string {
     }
     case 'imported': {
       if (entry.build) {
-        return `Built from ${entry.build.sha.slice(0, SHORT_SHA)}`
+        return `${buildMode(entry.build.request)} of ${entry.build.sha.slice(0, SHORT_SHA)}`
       }
       return entry.importKind === null ? 'Imported SBOM' : imports[entry.importKind]
     }
@@ -277,7 +278,16 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
             "
             >Public access skips GitHub Actions</span
           >
-          <span v-if="entry.images.length"
+          <template v-if="entry.build">
+            <span v-for="image in entry.images" :key="image.service"
+              >{{ image.artifact ? artifactLabels[image.artifact] : image.service }} ·
+              {{ plural(image.components, 'component') }}</span
+            >
+            <span v-if="skippedScript(entry.build)" class="scan-warning">{{
+              skippedScript(entry.build)
+            }}</span>
+          </template>
+          <span v-else-if="entry.images.length"
             >{{ plural(entry.images.length, 'image') }} · {{ producers(entry) }}</span
           >
           <span v-if="incompleteImages(entry.images).length" class="scan-warning"

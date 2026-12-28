@@ -4,7 +4,7 @@ import type { FindingLocation, Severity } from '../../packages/matching/src/osv-
  * order and stay visible even when their count drops to zero.
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
-import { storageKeyLabel } from '../../shared/import-keys.ts'
+import { scanLabel } from './build-scans.ts'
 import type { Category } from './findings-order.ts'
 import { categories, sourceLabels, tierOf, releasedFix, severities } from './findings-order.ts'
 
@@ -156,7 +156,7 @@ function serviceOptions(
   )
   return all.map((entry) => ({
     label: shared.has(entry.service)
-      ? `${entry.service} (${storageKeyLabel(entry.repository)})`
+      ? `${entry.service} (${scanLabel(entry.repository)})`
       : entry.service,
     value: serviceKey(entry.repository, entry.service),
   }))
@@ -238,7 +238,7 @@ function findingFacets(
       named(scope.fix, (state) => fixLabels[state]),
     ),
     picks,
-    repositories: optionsOf('repository', named(scope.repository, storageKeyLabel)).map(
+    repositories: optionsOf('repository', named(scope.repository, scanLabel)).map(
       ({ value, label, picked, count }, index) => ({
         value,
         label,

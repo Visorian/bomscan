@@ -278,6 +278,7 @@ export async function saveBuild(
       build: {
         request: source,
         sha: build.sha,
+        ...(build.script === undefined ? {} : { script: build.script }),
         ...(build.workspace === undefined ? {} : { workspace: build.workspace }),
       },
     }

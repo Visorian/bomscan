@@ -12,6 +12,7 @@ import { canBuild, chooseMode, pages } from '../../composables/engine.ts'
 import { useBuild } from '../../composables/use-build.ts'
 import { useFindings } from '../../composables/use-findings.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
+import { skippedScript } from '../../utils/build-scans.ts'
 import { groupFindings, groupKey } from '../../utils/finding-groups.ts'
 import { investigationPrompt } from '../../utils/finding-prompt.ts'
 import {
@@ -35,6 +36,7 @@ import {
 import { lockfileIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
 import LockfileCoverage from '../app/LockfileCoverage.vue'
+import BuildCoverage from './BuildCoverage.vue'
 import CopyPrompt from './CopyPrompt.vue'
 import { findingRows, repositoryLabel } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
@@ -243,6 +245,12 @@ const incompleteImports = computed(() =>
 )
 const shownRepositories = computed(() =>
   selectedRepository.value ? [selectedRepository.value] : repositories.value,
+)
+// A selected build states this in its own coverage.
+const skippedBuilds = computed(() =>
+  selectedRepository.value
+    ? []
+    : repositories.value.filter((entry) => entry.build && skippedScript(entry.build) !== null),
 )
 const incompleteInventories = computed(() =>
   shownRepositories.value
@@ -501,7 +509,8 @@ function refreshed(value: number): string {
           incomplete.length ||
           failedReads.length ||
           incompleteImports.length ||
-          incompleteInventories.length
+          incompleteInventories.length ||
+          skippedBuilds.length
         "
         class="findings-notices"
       >
@@ -532,6 +541,14 @@ function refreshed(value: number): string {
             </button>
           </div>
         </div>
+        <p v-if="skippedBuilds.length" class="notice" role="status">
+          <AppIcon name="warning" />
+          <span
+            >The build script did not run for
+            {{ targetList(skippedBuilds.map((entry) => repositoryLabel(entry.repository))) }}. Some
+            findings may be missing.</span
+          >
+        </p>
         <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
           <AppIcon name="warning" />
           <span>{{ repositoryLabel(entry.repository) }}: {{ entry.imageError }}</span>
@@ -582,6 +599,11 @@ function refreshed(value: number): string {
           />
         </details>
       </div>
+      <BuildCoverage
+        v-if="selectedRepository?.build"
+        :build="selectedRepository.build"
+        :images="selectedRepository.images"
+      />
       <FindingsSummary
         v-if="hasResults"
         :counts="scoped.counts"
@@ -772,7 +794,8 @@ function refreshed(value: number): string {
               matchErrors.length > 0 ||
               incomplete.length > 0 ||
               limits.length > 0 ||
-              failedReads.length > 0
+              failedReads.length > 0 ||
+              shownRepositories.some((entry) => entry.build?.script === 'skipped')
             "
             :repositories="shownRepositories"
           />

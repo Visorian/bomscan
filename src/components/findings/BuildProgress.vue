@@ -1,7 +1,10 @@
 <script setup lang="ts" vapor>
 import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
 
+import { ROOT_BUILD } from '../../../browser/pilot/messages.ts'
+import type { WorkspaceOption } from '../../../browser/pilot/pnpm-workspace.ts'
 import type { BuildState } from '../../composables/use-build.ts'
+import { artifactLabels } from '../../utils/build-scans.ts'
 import { plural } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 
@@ -13,11 +16,18 @@ const output = useTemplateRef<HTMLPreElement>('output')
 const question = useTemplateRef<HTMLDialogElement>('question')
 const id = useId()
 
-/** A package named like its repository comes first, since it is the likely choice. */
+const places = new Map([
+  [ROOT_BUILD, 'Runs the root build script'],
+  ['.', 'Repository root'],
+])
+
+/** The full build comes first, then a package named like its repository. */
 const packages = computed(() => {
   const main = build.name.value.split('/').at(-1)
   const options = build.workspace.value?.options ?? []
-  return options.toSorted((a, b) => Number(b.name === main) - Number(a.name === main))
+  const rank = ({ name, path }: WorkspaceOption) =>
+    path === ROOT_BUILD ? 2 : Number(name === main)
+  return options.toSorted((a, b) => rank(b) - rank(a))
 })
 
 watch(
@@ -54,15 +64,13 @@ watch(
     @cancel.prevent="build.cancel()"
   >
     <template v-if="build.workspace.value">
-      <h2 :id="id">
-        <AppIcon name="image" />Which {{ build.name.value }} package do you want to scan?
-      </h2>
+      <h2 :id="id"><AppIcon name="image" />What do you want to scan in {{ build.name.value }}?</h2>
       <ul>
         <li v-for="item in packages" :key="item.path">
           <button type="button" @click="build.workspace.value?.choose(item.path)">
             <span
               ><strong>{{ item.name }}</strong
-              ><span>{{ item.path === '.' ? 'Repository root' : item.path }}</span></span
+              ><span>{{ places.get(item.path) ?? item.path }}</span></span
             ><AppIcon name="chevron" />
           </button>
         </li>
@@ -104,20 +112,17 @@ watch(
     <p v-for="problem in build.errors.value" :key="problem" class="error" role="alert">
       {{ problem }}
     </p>
-    <div
-      v-for="result in build.results.value"
-      :key="result.name"
-      class="build-result"
-      :title="result.scope"
-    >
-      <strong>{{
+    <div v-for="result in build.results.value" :key="result.name" class="build-result">
+      <strong v-if="result.kind">{{ artifactLabels[result.kind] }}</strong>
+      <span>{{
         result.components === undefined ? 'Unscanned' : plural(result.components, 'component')
-      }}</strong>
+      }}</span>
       <a v-if="result.artifact" :download="result.name" :href="result.artifact">{{
         result.name
       }}</a>
       <span v-else>{{ result.name }}</span>
       <a v-if="result.sbom" :download="result.filename" :href="result.sbom">SBOM</a>
+      <span class="build-scope">{{ result.scope }}</span>
     </div>
     <details v-if="build.log.value.length">
       <summary>Log</summary>
@@ -235,6 +240,10 @@ pre {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 12px;
+}
+.build-scope {
+  flex-basis: 100%;
+  color: var(--muted);
 }
 a,
 summary {

@@ -2,6 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { dependencyInput } from '../pilot/dependency-input.ts'
 import { download } from '../pilot/inputs.ts'
 import type { BuildLog } from '../pilot/messages.ts'
@@ -78,7 +79,6 @@ const missingLock = /need Cargo.lock/u
 const missingPins = /pinned requirements/u
 const mixedRoots = /both Rust and Python/u
 const missingEntry = /Missing uv.lock/u
-const noScripts = /Choose Automatic/u
 
 test('Python tooling metadata keeps existing JavaScript defaults and workspace builds', () => {
   for (const script of ['index.js', 'src/main.ts', 'packages/web/package.json']) {
@@ -95,7 +95,7 @@ test('a project can select an explicit dependency input alongside existing build
   assert.equal(dependencyInput(paths, { ...request, entry: 'uv.lock' }), 'uv.lock')
   paths.delete('uv.lock')
   assert.throws(() => dependencyInput(paths, { ...request, entry: 'uv.lock' }), missingEntry)
-  assert.throws(() => dependencyInput(paths, { ...request, scripts: 'run' }), noScripts)
+  assert.equal(dependencyInput(paths, { ...request, scripts: 'run' }), 'Cargo.lock')
   assert.throws(() => dependencyInput(new Set(['Cargo.toml']), request), missingLock)
   assert.throws(() => dependencyInput(new Set(['pyproject.toml']), request), missingPins)
 })
@@ -243,6 +243,11 @@ importers:
     project.workspace?.options.map(({ name }) => name),
     ['@app/a', 'b'],
   )
+  const full = await readLinks({}, '', sources, undefined, 'run')
+  assert.deepEqual(full.workspace?.options, project.workspace.options)
+  const complete = await readLinks({}, '', sources, undefined, 'skip')
+  assert.equal(complete.workspace, undefined)
+  assert.equal(complete.files.has('scripts/build.js'), true)
   assert.equal(project.files.has('scripts/build.js'), false)
   assert.equal(project.files.has('packages/a/test/node_modules/fake/package.json'), false)
   const explicit = await readLinks({}, 'scripts/build.js', sources)
@@ -313,6 +318,7 @@ async function readLinks(
   entry: string | null = '',
   sources?: Record<string, string>,
   log: BuildLog = () => {},
+  scripts: BuildRequest['scripts'] = 'auto',
 ) {
   const original = globalThis.fetch
   const files = new Map([
@@ -344,7 +350,7 @@ async function readLinks(
   try {
     const { repository, ref } = request
     const recipe = { repository, ref, directory: '' }
-    return await checkout(entry === null ? recipe : { ...recipe, entry }, log)
+    return await checkout(entry === null ? recipe : { ...recipe, entry, scripts }, log)
   } finally {
     globalThis.fetch = original
   }

@@ -25,6 +25,10 @@ import type { RepositorySelection } from './settings-model.ts'
 
 const severities = ['critical', 'high', 'medium', 'low', 'unknown'] as const satisfies Severity[]
 
+/** What an SBOM of a browser build covers. */
+const artifactKinds = ['generated', 'source', 'dependencies', 'go', 'runtime'] as const
+type ArtifactKind = (typeof artifactKinds)[number]
+
 /** One image of a repository's newest scanned build, with what its inventory couldn't identify. */
 interface FeedImage {
   readonly service: string
@@ -38,6 +42,8 @@ interface FeedImage {
   readonly computed: boolean
   /** Whether its SBOM is complete; null for unknown. */
   readonly coverage: Coverage | null
+  /** Set for browser builds, except ones saved by earlier versions. */
+  readonly artifact?: ArtifactKind
 }
 
 /** What bomscan read of one repository, and how far that reaches. */
@@ -59,6 +65,8 @@ interface RepositoryBuild {
   readonly sha: string
   /** The package chosen in a workspace. */
   readonly workspace?: string
+  /** Whether the project's build script ran. Unset if it has none or an earlier version saved it. */
+  readonly script?: 'ran' | 'skipped'
 }
 
 interface FeedRepository {
@@ -269,7 +277,22 @@ function buildOf(value: unknown): RepositoryBuild {
         : {}),
     },
     sha: string(data.get('sha')),
+    ...(data.has('script') ? { script: oneOf(data.get('script'), ['ran', 'skipped']) } : {}),
     ...(data.has('workspace') ? { workspace: string(data.get('workspace')) } : {}),
+  }
+}
+
+function imageOf(value: unknown): FeedImage {
+  const image = fields(value)
+  return {
+    ...(image.has('artifact') ? { artifact: oneOf(image.get('artifact'), artifactKinds) } : {}),
+    components: number(image.get('components')),
+    computed: boolean(image.get('computed')),
+    coverage: coverageOf(image.get('coverage')),
+    reference: string(image.get('reference')),
+    service: string(image.get('service')),
+    source: string(image.get('source')),
+    unmatched: number(image.get('unmatched')),
   }
 }
 
@@ -290,18 +313,7 @@ function repository(value: unknown): FeedRepository {
     }),
     imageError: optional(data.get('imageError'), string),
     imageState: imageStateOf(data.get('imageState')),
-    images: array(data.get('images')).map((entry) => {
-      const image = fields(entry)
-      return {
-        components: number(image.get('components')),
-        computed: boolean(image.get('computed')),
-        coverage: coverageOf(image.get('coverage')),
-        reference: string(image.get('reference')),
-        service: string(image.get('service')),
-        source: string(image.get('source')),
-        unmatched: number(image.get('unmatched')),
-      }
-    }),
+    images: array(data.get('images')).map((entry) => imageOf(entry)),
     lockfiles: lockfileCoverageOf(data.get('lockfiles')),
     matchError: optional(data.get('matchError'), string),
     matchedAt: optional(data.get('matchedAt'), number),
@@ -322,4 +334,12 @@ function parseFindingsFeed(value: unknown): FindingsFeed {
 }
 
 export { parseFindingsFeed, severities }
-export type { BuildRequest, FeedFinding, FeedImage, FeedRepository, FindingsFeed, RepositoryBuild }
+export type {
+  ArtifactKind,
+  BuildRequest,
+  FeedFinding,
+  FeedImage,
+  FeedRepository,
+  FindingsFeed,
+  RepositoryBuild,
+}

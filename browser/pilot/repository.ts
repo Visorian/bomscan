@@ -79,7 +79,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   const automaticWorkspace =
     'entry' in request &&
     !request.entry &&
-    (request.scripts ?? 'auto') === 'auto' &&
+    request.scripts !== 'skip' &&
     project.has('package.json') &&
     project.has('pnpm-lock.yaml') &&
     project.has('pnpm-workspace.yaml') &&
