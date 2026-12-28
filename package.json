@@ -20,6 +20,7 @@
     "inventory": "bun scripts/inventory.ts",
     "typecheck": "vue-tsc --noEmit && tsc --noEmit -p packages/matching/tsconfig.build.json",
     "test": "vitest run",
+    "test:parity": "bun validation/parity/run.ts",
     "check:unused": "knip --treat-config-hints-as-errors --treat-tag-hints-as-errors",
     "check": "bun run fmt:check && bun run lint && bun run typecheck && bun run test && bun run check:unused",
     "check:engine": "CGO_ENABLED=0 GOOS=linux go -C engine vet ./... && if [ $(uname -s) = Linux ]; then CGO_ENABLED=0 go -C engine test ./... -count=1; else echo 'The engine tests need Linux, so check:engine ran only go vet.'; fi",
