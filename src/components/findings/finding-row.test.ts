@@ -133,9 +133,20 @@ it('keeps a workspace dependency out of shipped results even when its archive ha
   )
   const selected = findingFacets(findings, repositories, {
     ...noPicks,
-    repository: workspace.repository,
+    category: 'Resolved',
   })
   expect(selected.findings).toStrictEqual([resolved])
+  expect(selected.categories.map(({ label, count }) => [label, count])).toStrictEqual([
+    ['Declared', 1],
+    ['Resolved', 1],
+    ['Shipped', 1],
+  ])
+  expect(
+    findingFacets(findings, repositories, { ...noPicks, category: 'Declared' }).findings,
+  ).toStrictEqual([declared])
+  expect(
+    findingFacets(findings, repositories, { ...noPicks, category: 'Shipped' }).findings,
+  ).toStrictEqual([finding])
   expect(
     findingFacets(findings, repositories, { ...noPicks, scope: 'image' }).findings,
   ).toStrictEqual([finding])

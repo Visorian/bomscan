@@ -5,7 +5,8 @@ import type { FindingLocation, Severity } from '../../packages/matching/src/osv-
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
 import { storageKeyLabel } from '../../shared/import-keys.ts'
-import { tierOf, releasedFix, severities } from './findings-order.ts'
+import type { Category } from './findings-order.ts'
+import { categories, sourceLabels, tierOf, releasedFix, severities } from './findings-order.ts'
 
 /**
  * The types overlap. A package can be a dev dependency, satisfy a peer and ship in an image.
@@ -33,6 +34,7 @@ interface Picks {
   readonly repository: string | null
   readonly service: string | null
   readonly severity: Severity | null
+  readonly category: Category | null
   readonly ecosystem: string | null
   readonly scope: ScopeState | null
   readonly fix: FixState | null
@@ -42,6 +44,7 @@ type Facet = keyof Picks
 const text = new Intl.Collator('en')
 
 const noPicks: Picks = {
+  category: null,
   ecosystem: null,
   fix: null,
   repository: null,
@@ -61,6 +64,7 @@ interface Facets {
   readonly repositories: readonly Option<string, number | null>[]
   readonly services: readonly Option<string>[]
   readonly severities: readonly Option<Severity>[]
+  readonly categories: readonly Option<Category>[]
   readonly ecosystems: readonly Option<string>[]
   readonly scopes: readonly Option<ScopeState>[]
   readonly fixes: readonly Option<FixState>[]
@@ -121,6 +125,7 @@ const facetNames: readonly Facet[] = [
   'repository',
   'service',
   'severity',
+  'category',
   'ecosystem',
   'scope',
   'fix',
@@ -177,6 +182,7 @@ function findingFacets(
   const services = serviceOptions(repositories)
   const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
   const values: Readonly<Record<Facet, (finding: FeedFinding) => readonly string[]>> = {
+    category: (finding) => [sourceLabels[tierOf(finding, byName.get(finding.repository))]],
     ecosystem: (finding) => [ecosystemOf(finding)],
     fix: (finding) => [fixState(finding)],
     repository: (finding) => [finding.repository],
@@ -196,6 +202,7 @@ function findingFacets(
     severity: severities.filter((level) => findings.some((finding) => finding.severity === level)),
   }
   const picks: Picks = {
+    category: hold(categories, requested.category),
     ecosystem: hold(scope.ecosystem, requested.ecosystem),
     fix: hold(scope.fix, requested.fix),
     repository: hold(scope.repository, requested.repository),
@@ -223,6 +230,7 @@ function findingFacets(
     }))
   }
   return {
+    categories: optionsOf('category', named(categories)),
     ecosystems: optionsOf('ecosystem', named(scope.ecosystem)),
     findings: findings.filter((finding) => allows(finding, null)),
     fixes: optionsOf(

@@ -48,6 +48,7 @@ function promptScope(
   }
   return [
     `${filtered ? 'the' : 'all'} ${plural(count, `${rated}advisory`, `${rated}advisories`)}`,
+    picks.category === null ? '' : ` (${picks.category.toLowerCase()})`,
     picks.ecosystem === null ? '' : ` in ${picks.ecosystem} packages`,
     picks.scope === null ? '' : ` (${scopeLabels[picks.scope].toLowerCase()})`,
     picks.fix === null ? '' : ` (${fixLabels[picks.fix].toLowerCase()})`,

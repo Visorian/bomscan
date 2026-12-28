@@ -6,7 +6,9 @@ import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts
 import { isRelease } from './releases.ts'
 
 type Tier = 'image' | 'resolved' | 'runtime' | 'dev'
-const sourceLabels: Readonly<Record<Tier, string>> = {
+const categories = ['Declared', 'Resolved', 'Shipped'] as const
+type Category = (typeof categories)[number]
+const sourceLabels: Readonly<Record<Tier, Category>> = {
   runtime: 'Declared',
   dev: 'Declared',
   resolved: 'Resolved',
@@ -160,6 +162,7 @@ function orderFindings(findings: readonly FeedFinding[]): FeedFinding[] {
 }
 
 export {
+  categories,
   sourceLabels,
   imageEvidence,
   tierOf,
@@ -171,4 +174,4 @@ export {
   severityRank,
 }
 export { severities } from '../../shared/findings-model.ts'
-export type { Exposure, ReleasedFix, Tier }
+export type { Category, Exposure, ReleasedFix, Tier }
