@@ -26,8 +26,6 @@ const emit = defineEmits<{
 defineSlots<{
   /** Shown at the top of the panel, such as the view on a narrow screen. */
   readonly lead?: () => unknown
-  /** Shown below the filters, such as the repositories on a narrow screen. */
-  readonly trail?: () => unknown
 }>()
 
 interface Filter {
@@ -55,10 +53,7 @@ const filters = computed((): Filter[] => [
 ])
 /** The picks that narrow the list, each with what it reads as. */
 const active = computed(() =>
-  [
-    { facet: 'repository' as const, label: 'Repository', options: facets.repositories },
-    ...filters.value,
-  ].flatMap((filter) => {
+  filters.value.flatMap((filter) => {
     const value = facets.picks[filter.facet]
     const option = filter.options.find((entry) => entry.value === value)
     return value === null
@@ -103,7 +98,6 @@ function choose(facet: Facet, event: Event): void {
         </select></label
       >
     </fieldset>
-    <slot name="trail" />
   </div>
   <div
     v-if="active.length || search"

@@ -419,8 +419,7 @@
     max-height: calc(100dvh - var(--topbar) - 32px);
     overflow-y: auto;
   }
-  .findings-rail-heading,
-  .filters-repositories h3 {
+  .findings-rail-heading {
     margin: 0 0 8px;
     color: var(--muted);
     font-size: var(--text-sm);
@@ -473,11 +472,6 @@
     border-color: transparent;
     background: none;
     color: var(--muted);
-  }
-  @media (--wide) {
-    .pending-inline {
-      display: none;
-    }
   }
   .repositories ul {
     display: grid;
@@ -686,7 +680,6 @@
   .filters-field .input {
     font-weight: 400;
   }
-  .filters-repositories,
   .filters-view {
     display: none;
   }
@@ -1219,13 +1212,14 @@
 
   @media (--narrow) {
     .findings-layout {
+      grid-template-columns: 220px minmax(0, 1fr);
+      gap: 16px;
+    }
+  }
+
+  @media (--tablet) {
+    .findings-layout {
       grid-template-columns: minmax(0, 1fr);
-    }
-    .findings-rail {
-      display: none;
-    }
-    .filters-repositories {
-      display: block;
     }
   }
 

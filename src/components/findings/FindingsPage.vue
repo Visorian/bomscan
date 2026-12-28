@@ -165,8 +165,17 @@ const scopeLabel = computed(() =>
     ? `across ${plural(checkedCount.value, 'repository', 'repositories')}`
     : `in ${repositoryLabel(facets.value.picks.repository)}`,
 )
+const scopeTotal = computed(() => {
+  const repository = facets.value.picks.repository
+  return repository === null
+    ? ordered.value.length
+    : ordered.value.filter((finding) => finding.repository === repository).length
+})
 const picked = computed(
-  () => Object.values(facets.value.picks).filter((value) => value !== null).length,
+  () =>
+    Object.entries(facets.value.picks).filter(
+      ([facet, value]) => facet !== 'repository' && value !== null,
+    ).length,
 )
 const prompt = computed(() =>
   investigationPrompt(
@@ -324,7 +333,7 @@ async function buildSource(source: BuildRequest | File): Promise<void> {
 }
 
 function clear(): void {
-  picks.value = noPicks
+  picks.value = { ...noPicks, repository: facets.value.picks.repository }
   search.value = ''
 }
 
@@ -461,8 +470,7 @@ function refreshed(value: number): string {
       Loading findings…
     </p>
     <PendingScans
-      v-if="pending.length"
-      :class="{ 'pending-inline': repositories.length }"
+      v-if="pending.length && (inMenu || !repositories.length)"
       :names="pending"
       :refresh="refresh"
       @scan="refreshOne($event)"
@@ -677,39 +685,6 @@ function refreshed(value: number): string {
                 </button>
               </div>
             </template>
-            <template #trail>
-              <div v-if="!inMenu" class="filters-repositories">
-                <div class="findings-rail-top">
-                  <h3>Repositories</h3>
-                  <a
-                    class="button button-icon"
-                    href="#findings-add"
-                    aria-label="Add repository"
-                    title="Add repository"
-                    ><AppIcon name="add"
-                  /></a>
-                </div>
-                <PendingScans
-                  v-if="pending.length"
-                  :names="pending"
-                  :refresh="refresh"
-                  @scan="refreshOne($event)"
-                  @remove="remove"
-                />
-                <RepositoryList
-                  :counts="counts"
-                  :picked="facets.picks.repository"
-                  :owners="feed.selection.owners"
-                  :repositories="repositories"
-                  :refreshing="busy"
-                  :refresh-target="refresh.repository ?? refresh.activity?.repository ?? null"
-                  @refresh="refreshOne($event)"
-                  @reset="resetRepository"
-                  @remove="remove"
-                  @repository="pick('repository', $event)"
-                />
-              </div>
-            </template>
           </FindingsFilters>
           <div v-if="hasResults" class="findings-selection">
             <p role="status">
@@ -718,7 +693,7 @@ function refreshed(value: number): string {
                 {{ versions === 1 ? 'version' : 'versions' }},
                 {{ plural(rows.length, 'advisory', 'advisories') }}</template
               ><template v-else>{{ plural(rows.length, 'advisory', 'advisories') }}</template
-              ><template v-if="rows.length !== ordered.length"> of {{ ordered.length }}</template>
+              ><template v-if="rows.length !== scopeTotal"> of {{ scopeTotal }}</template>
             </p>
             <CopyPrompt
               v-if="rows.length"
@@ -775,11 +750,9 @@ function refreshed(value: number): string {
               All repositories
             </button>
           </div>
-          <div v-else-if="ordered.length" class="empty-state findings-empty">
+          <div v-else-if="scopeTotal" class="empty-state findings-empty">
             <h2>No finding matches</h2>
-            <p>
-              Nothing in {{ plural(ordered.length, 'finding') }} matches the search and filters.
-            </p>
+            <p>Nothing in {{ plural(scopeTotal, 'finding') }} matches the search and filters.</p>
             <button type="button" class="button" @click="clear">Clear search and filters</button>
           </div>
           <NoFindings
