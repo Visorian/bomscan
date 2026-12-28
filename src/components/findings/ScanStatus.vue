@@ -8,7 +8,7 @@ import { pages } from '../../composables/engine.ts'
 import type { BuildState } from '../../composables/use-build.ts'
 import type { RefreshState } from '../../composables/use-findings.ts'
 import { downloadSbom } from '../../composables/use-imports.ts'
-import { artifactLabels, buildMode, skippedScript } from '../../utils/build-scans.ts'
+import { artifactLabels, buildOutcome, skippedScript } from '../../utils/build-scans.ts'
 import { plural } from '../../utils/findings-order.ts'
 import { isRateLimit, localProblem } from '../../utils/github-limit.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
@@ -88,7 +88,7 @@ function imageSource(entry: FeedRepository): string {
     }
     case 'imported': {
       if (entry.build) {
-        return `${buildMode(entry.build.request)} of ${entry.build.sha.slice(0, SHORT_SHA)}`
+        return `${buildOutcome(entry.build)} of ${entry.build.sha.slice(0, SHORT_SHA)}`
       }
       return entry.importKind === null ? 'Imported SBOM' : imports[entry.importKind]
     }
@@ -282,6 +282,9 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
             <span v-for="image in entry.images" :key="image.service"
               >{{ image.artifact ? artifactLabels[image.artifact] : image.service }} ·
               {{ plural(image.components, 'component') }}</span
+            >
+            <span v-for="path in readLocks(entry)" :key="path"
+              >{{ artifactLabels.lockfile }} · {{ path }}</span
             >
             <span v-if="skippedScript(entry.build)" class="scan-warning">{{
               skippedScript(entry.build)

@@ -26,7 +26,7 @@ import type { RepositorySelection } from './settings-model.ts'
 const severities = ['critical', 'high', 'medium', 'low', 'unknown'] as const satisfies Severity[]
 
 /** What an SBOM of a browser build covers. */
-const artifactKinds = ['generated', 'source', 'dependencies', 'go', 'runtime'] as const
+const artifactKinds = ['generated', 'source', 'dependencies', 'go', 'runtime', 'lockfile'] as const
 type ArtifactKind = (typeof artifactKinds)[number]
 
 /** One image of a repository's newest scanned build, with what its inventory couldn't identify. */
@@ -58,6 +58,10 @@ interface BuildRequest {
   readonly scripts?: 'auto' | 'run' | 'skip'
 }
 
+/** `unsupported` scripts cannot run in the guest. `none` also covers Go, whose inventory a
+ * frontend script does not change. */
+const scriptStates = ['ran', 'skipped', 'unsupported', 'none'] as const
+
 /** A browser build's saved options, which its next refresh repeats. */
 interface RepositoryBuild {
   readonly request: BuildRequest
@@ -65,8 +69,8 @@ interface RepositoryBuild {
   readonly sha: string
   /** The package chosen in a workspace. */
   readonly workspace?: string
-  /** Whether the project's build script ran. Unset if it has none or an earlier version saved it. */
-  readonly script?: 'ran' | 'skipped'
+  /** What happened to the build script. Unset if an earlier version saved the build. */
+  readonly script?: (typeof scriptStates)[number]
 }
 
 interface FeedRepository {
@@ -277,7 +281,7 @@ function buildOf(value: unknown): RepositoryBuild {
         : {}),
     },
     sha: string(data.get('sha')),
-    ...(data.has('script') ? { script: oneOf(data.get('script'), ['ran', 'skipped']) } : {}),
+    ...(data.has('script') ? { script: oneOf(data.get('script'), scriptStates) } : {}),
     ...(data.has('workspace') ? { workspace: string(data.get('workspace')) } : {}),
   }
 }

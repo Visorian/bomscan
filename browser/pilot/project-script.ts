@@ -1,17 +1,18 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
-import type { BuildRequest } from '../../shared/findings-model.ts'
+import { readLayout } from '../../server/pnpm-lock.ts'
+import type { BuildRequest, RepositoryBuild } from '../../shared/findings-model.ts'
 import { fields, optional, parse } from '../../shared/json.ts'
 import { buildFiles, preload } from './build-files.ts'
 import { download, sha256 } from './inputs.ts'
-import { packageAt, publicLibrary } from './javascript-npm.ts'
+import { libraryEntry, packageAt } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { stageFonts } from './next-fonts.ts'
 import { gunzip, unpackPackage } from './npm-archive.ts'
-import { npmInstall } from './npm-install.ts'
+import { npmInstall, npmLockProblem, npmProduction } from './npm-install.ts'
 import { pnpmCommand } from './pnpm-command.ts'
-import { unwrapPnpmLock } from './pnpm-lock.ts'
+import { pnpmLockMainText, unwrapPnpmLock } from './pnpm-lock.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
 
@@ -44,22 +45,41 @@ export function hasProjectBuild(files: Files, name = 'build'): boolean {
     return false
   }
   const pkg = packageAt(files, 'package.json')
+  if (files.has('package-lock.json')) {
+    return (
+      !pkg.has('workspaces') && npmLockProblem(packageAt(files, 'package-lock.json')) === undefined
+    )
+  }
+  if (pnpmVersion(files) !== undefined) {
+    const yaml = new TextDecoder().decode(files.get('pnpm-lock.yaml'))
+    const lock = readLayout(pnpmLockMainText(yaml))?.document
+    return lock?.get('lockfileVersion') === '9.0' && !lock.has('patchedDependencies')
+  }
   const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
   return (
-    files.has('package-lock.json') ||
-    pnpmVersion(files) !== undefined ||
-    (!pkg.has('workspaces') &&
-      sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
+    !pkg.has('workspaces') &&
+    sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0)
   )
 }
 
 /** A full build falls back to the automatic choice if there is no script that the guest can run. */
 export function scriptMode(
   { entry, scripts = 'auto' }: BuildRequest,
+  supported: boolean,
+): NonNullable<BuildRequest['scripts']> {
+  return scripts === 'run' && (entry !== '' || !supported) ? 'auto' : scripts
+}
+
+/** What to report for a script that did not run. */
+export function unrunScript(
   files: Files,
   name?: string,
-): NonNullable<BuildRequest['scripts']> {
-  return scripts === 'run' && (entry !== '' || !hasProjectBuild(files, name)) ? 'auto' : scripts
+  guest = 'Suspending' in WebAssembly,
+): NonNullable<RepositoryBuild['script']> {
+  if (!declaresBuild(files, name)) {
+    return 'none'
+  }
+  return guest && hasProjectBuild(files, name) ? 'skipped' : 'unsupported'
 }
 
 /** Bun and its libraries for a guest. The guest runs the executable from this mount. */
@@ -120,7 +140,10 @@ async function installPackages(files: Files, modules: MemoryFs, log: BuildLog) {
     modules.setattr(file, { mode: 0o755 })
   }
   const { installedVersions } = await import('./pnpm-install.js')
-  return installedVersions(modules, '')
+  const manifests = npmProduction(files, (path) =>
+    modules.exists(`${path.slice(root.length)}/package.json`),
+  ).map((path) => `${path}/package.json`)
+  return { manifests, versions: installedVersions(modules, '') }
 }
 
 // No project content is interpolated into this script. Only the isolated guest
@@ -477,7 +500,7 @@ export async function projectBuild(
     },
   })
   try {
-    let [, versions] = await ready
+    let [, installation] = await ready
     log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`, 46)
     const link = pnpm === undefined ? '' : 'ln -s /archives/pnpm-command.mjs /bin/pnpm'
     const installed = await vm.exec('sh', ['-ec', setup + link])
@@ -491,18 +514,17 @@ export async function projectBuild(
         readPnpmLock(vm, project),
         import('./pnpm-install.js'),
       ])
-      const installation = await pnpmInstall(lock, source, log)
-      const { manifests } = installation
-      versions = installation.versions
-      if (
-        manifests.length > 0 &&
-        !go &&
-        !files.has('Dockerfile') &&
-        publicLibrary(packageAt(files, 'package.json'))
-      ) {
-        // Capture the verified manifests before the project can change them.
-        dependencies = await pack(vm, manifests)
-      }
+      installation = await pnpmInstall(lock, source, log)
+    }
+    const { manifests = [], versions } = installation ?? {}
+    if (
+      manifests.length > 0 &&
+      !go &&
+      !files.has('Dockerfile') &&
+      libraryEntry(packageAt(files, 'package.json'))
+    ) {
+      // Capture the verified manifests before the project can change them.
+      dependencies = await pack(vm, manifests)
     }
     log(`Running package.json ${script} in the offline guest`, 60)
     const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'

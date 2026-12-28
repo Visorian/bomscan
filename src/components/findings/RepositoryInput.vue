@@ -157,7 +157,7 @@ function scanBinary(event: Event): void {
         v-model="scripts"
         class="input repository-input-scripts"
         aria-label="Build type"
-        :aria-describedby="jspi ? `${id}-scripts` : undefined"
+        :aria-describedby="`${id}-scripts`"
         :disabled="build.running.value"
       >
         <option v-for="(label, value) in buildModes" :key="value" :value="value">
@@ -276,11 +276,11 @@ function scanBinary(event: Event): void {
       /></label>
     </fieldset>
     <p v-if="problem" :id="`${id}-problem`" class="error" role="alert">{{ problem }}</p>
-    <p v-else-if="buildMode && !jspi" class="repository-input-hint">
+    <p v-if="buildMode && !jspi" class="repository-input-hint">
       <AppIcon name="warning" />This browser can build Python, Rust and Go projects, but not bundle
       JavaScript.
     </p>
-    <p v-else-if="buildMode" :id="`${id}-scripts`" class="repository-input-hint">
+    <p v-if="buildMode" :id="`${id}-scripts`" class="repository-input-hint">
       {{
         options.entry.trim()
           ? 'The entry point replaces the project build script. Bundled dependencies may be missing.'

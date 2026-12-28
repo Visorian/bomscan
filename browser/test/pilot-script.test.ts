@@ -5,11 +5,11 @@ import { MemoryFs } from 'unkernel/web'
 
 import {
   copiedScripts,
-  declaresBuild,
   generatedFiles,
   hasProjectBuild,
   scriptMode,
   stageFiles,
+  unrunScript,
 } from '../pilot/project-script.ts'
 import { targetFor } from '../pilot/target.ts'
 
@@ -23,7 +23,7 @@ test('selects a project script only for an installable build', () => {
     encoder.encode(JSON.stringify({ ...manifest, devDependencies: { compiler: '^1' } })),
   )
   assert.equal(hasProjectBuild(project), false)
-  project.set('package-lock.json', encoder.encode('{}'))
+  project.set('package-lock.json', encoder.encode('{"lockfileVersion":3,"packages":{}}'))
   assert.ok(hasProjectBuild(project))
   project.set('package.json', encoder.encode('{"scripts":{"test":"node test.js"}}'))
   assert.equal(hasProjectBuild(project), false)
@@ -33,17 +33,45 @@ test('a full build runs every supported script and otherwise falls back to the a
   const build = { directory: '', entry: '', ref: '', repository: 'org/app' }
   const project = new Map([
     ['package.json', encoder.encode('{"dependencies":{"a":"1"},"scripts":{"build":"tsc"}}')],
-    ['package-lock.json', encoder.encode('{}')],
+    ['package-lock.json', encoder.encode('{"lockfileVersion":3,"packages":{}}')],
   ])
-  assert.equal(scriptMode({ ...build, scripts: 'run' }, project), 'run')
-  assert.equal(scriptMode({ ...build, scripts: 'run', entry: 'a.js' }, project), 'auto')
-  assert.equal(scriptMode({ ...build, scripts: 'skip' }, project), 'skip')
-  assert.equal(scriptMode(build, project), 'auto')
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, hasProjectBuild(project)), 'run')
+  assert.equal(
+    scriptMode({ ...build, scripts: 'run', entry: 'a.js' }, hasProjectBuild(project)),
+    'auto',
+  )
+  assert.equal(scriptMode({ ...build, scripts: 'skip' }, hasProjectBuild(project)), 'skip')
+  assert.equal(scriptMode(build, hasProjectBuild(project)), 'auto')
+  assert.equal(unrunScript(project, 'build', true), 'skipped')
+  assert.equal(unrunScript(project, 'build', false), 'unsupported')
   project.delete('package-lock.json')
-  assert.equal(scriptMode({ ...build, scripts: 'run' }, project), 'auto')
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, hasProjectBuild(project)), 'auto')
   // The result still has to say that this script did not run.
-  assert.ok(declaresBuild(project))
-  assert.equal(declaresBuild(new Map()), false)
+  assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  assert.equal(unrunScript(new Map(), 'build', true), 'none')
+})
+
+test('unsupported lockfiles never offer to run the project build', () => {
+  const manifest = { scripts: { build: 'tsc' }, packageManager: 'pnpm@10.0.0' }
+  const project = new Map([['package.json', encoder.encode(JSON.stringify(manifest))]])
+  for (const lock of [
+    { lockfileVersion: 1 },
+    { lockfileVersion: 3, packages: { '': { workspaces: ['apps/*'] } } },
+    { lockfileVersion: 2, packages: { 'node_modules/lib': { link: true } } },
+  ]) {
+    project.set('package-lock.json', encoder.encode(JSON.stringify(lock)))
+    assert.equal(hasProjectBuild(project), false)
+    assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  }
+  project.delete('package-lock.json')
+  for (const lock of [
+    "lockfileVersion: '6.0'",
+    "lockfileVersion: '9.0'\npatchedDependencies:\n  a: b",
+  ]) {
+    project.set('pnpm-lock.yaml', encoder.encode(lock))
+    assert.equal(hasProjectBuild(project), false)
+    assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  }
 })
 
 const empty = /did not create/u

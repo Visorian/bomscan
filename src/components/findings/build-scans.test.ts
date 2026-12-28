@@ -5,7 +5,7 @@ import { renderToString } from 'vue/server-renderer'
 
 import type { FeedRepository, RepositoryBuild } from '../../../shared/findings-model.ts'
 import type { Settings } from '../../../shared/settings-model.ts'
-import { rememberBuilds } from '../../utils/build-scans.ts'
+import { buildLabel, rememberBuilds, skippedScript } from '../../utils/build-scans.ts'
 import { findingCounts } from '../../utils/findings-filters.ts'
 import BuildCoverage from './BuildCoverage.vue'
 import { repositoryDisplayName, repositoryLabel } from './finding-row.ts'
@@ -21,7 +21,11 @@ const request = {
 }
 const separate =
   /Build output.*31 components.*Scope of generated\..*External dependencies.*6 components/su
+const declared = /Declared dependencies.*uv\.lock/su
 const selectedFull = /<option value="run"[^>]* selected>Full build/u
+const selectedFast = /<option value="auto"[^>]* selected>Fast scan/u
+const describedHint =
+  /aria-describedby="(?<id>[^"]+-scripts)".*<p id="\k<id>"[^>]*>\s*May skip the build script/su
 const key = 'build:nitrojs/nitro-1a2b3c4d'
 
 function saved(build: RepositoryBuild): FeedRepository {
@@ -65,7 +69,7 @@ async function htmlOf(component: Component, props: Record<string, unknown>): Pro
 }
 
 async function coverage(build: RepositoryBuild): Promise<string> {
-  return await htmlOf(BuildCoverage, { build, images: saved(build).images })
+  return await htmlOf(BuildCoverage, { build, images: saved(build).images, lockfiles: ['uv.lock'] })
 }
 
 async function list(build: RepositoryBuild): Promise<string> {
@@ -86,13 +90,33 @@ afterEach(() => {
   rememberBuilds([])
 })
 
-it('names a saved build by its options instead of its key', () => {
+it('names a saved build by its outcome and options instead of its key', () => {
   expect(repositoryLabel(key)).toBe('nitrojs/nitro-1a2b3c4d (build)')
-  rememberBuilds([saved({ request: { ...request, ref: sha, scripts: 'run' }, sha })])
+  const full = { request: { ...request, ref: sha, scripts: 'run' }, sha } as const
+  rememberBuilds([saved({ ...full, script: 'ran' })])
   expect(repositoryLabel(key)).toBe('nitrojs/nitro (Full build, f247103)')
   expect(repositoryDisplayName(key)).toBe('nitrojs/nitro')
-  rememberBuilds([saved({ request: { ...request, scripts: 'auto' }, sha, workspace: 'docs' })])
-  expect(repositoryLabel(key)).toBe('nitrojs/nitro/docs (Fast scan)')
+  // An earlier version did not save whether the script ran.
+  rememberBuilds([saved(full)])
+  expect(repositoryLabel(key)).toBe('nitrojs/nitro (Full build, f247103)')
+  rememberBuilds([saved({ ...full, script: 'none' })])
+  expect(repositoryLabel(key)).toBe('nitrojs/nitro (Source scan, f247103)')
+})
+
+it('tells apart builds that did the same work for different build types', () => {
+  const labels = (['run', 'auto', 'skip'] as const).flatMap((scripts) =>
+    [undefined, 'docs'].map((workspace) => {
+      const build = { request: { ...request, scripts }, script: 'none', sha } as const
+      return buildLabel(workspace === undefined ? build : { ...build, workspace })
+    }),
+  )
+  expect(labels.slice(0, 5)).toStrictEqual([
+    'nitrojs/nitro (Source scan)',
+    'nitrojs/nitro/docs (Package scan)',
+    'nitrojs/nitro (Fast scan)',
+    'nitrojs/nitro/docs (Fast package scan)',
+    'nitrojs/nitro (No scripts)',
+  ])
 })
 
 it('shows build output apart from external dependencies', async () => {
@@ -106,19 +130,35 @@ it('warns when the build script was skipped, also in the repository list', async
   const build = { request: { ...request, scripts: 'auto' }, script: 'skipped', sha } as const
   await expect(coverage(build)).resolves.toContain('Choose Full build to include them.')
   await expect(list(build)).resolves.toContain('Fast scan · f247103 · build script skipped')
-  // Suggesting the mode that was already chosen would not help.
-  const full = { ...build, request: { ...request, scripts: 'run' } } as const
-  const html = await coverage(full)
-  expect(html).toContain('The build script did not run.')
-  expect(html).not.toContain('Choose Full build')
 })
 
-it('starts with a full build and offers the other modes beside the repository', async () => {
+it('recommends a full build only if it can run the script', () => {
+  const fast = { request: { ...request, scripts: 'auto' }, sha } as const
+  const unsupported = skippedScript({ ...fast, script: 'unsupported' })
+  expect(unsupported).toContain('cannot run this project')
+  expect(unsupported).not.toContain('Full build')
+  const packaged = skippedScript({ ...fast, script: 'skipped', workspace: 'docs' })
+  expect(packaged).toContain('only its locked dependencies')
+  expect(packaged).not.toContain('Full build')
+  expect(skippedScript({ ...fast, script: 'none' })).toBeNull()
+})
+
+it('lists the lockfile that a dependency scan read', async () => {
+  const build = { request: { ...request, scripts: 'run' }, script: 'none', sha } as const
+  const html = await coverage(build)
+  expect(html).toContain('Source scan')
+  expect(html).toMatch(declared)
+})
+
+async function buildInput(jspi: boolean): Promise<string> {
   // engine.ts reads these once when it loads.
   vi.stubGlobal('location', new URL('https://example.org/demo.html?build'))
   vi.stubGlobal('isSecureContext', true)
   vi.stubGlobal('Worker', EventTarget)
-  vi.stubGlobal('WebAssembly', { instantiate() {}, promising() {}, Suspending() {} })
+  vi.stubGlobal('WebAssembly', {
+    instantiate() {},
+    ...(jspi && { promising() {}, Suspending() {} }),
+  })
   vi.stubEnv('MODE', 'pages')
   vi.resetModules()
   const { settingsSession } = await import('../../composables/use-settings.ts')
@@ -133,10 +173,21 @@ it('starts with a full build and offers the other modes beside the repository', 
     errors: { public: '' },
     settings: shallowRef<Settings | null>(null),
   })
-  const html = await renderToString(app)
+  return await renderToString(app)
+}
+
+it('starts with a full build and offers the other modes beside the repository', async () => {
+  const html = await buildInput(true)
   expect(html).toContain('aria-label="Build type"')
   expect(html).toMatch(selectedFull)
   expect(html).toContain('Fast scan')
   expect(html).toContain('No scripts')
   expect(html).toContain('build script when supported')
+})
+
+it('explains the fast scan where the browser cannot run build scripts', async () => {
+  const html = await buildInput(false)
+  expect(html).toMatch(selectedFast)
+  expect(html).toContain('not bundle JavaScript.')
+  expect(html).toMatch(describedHint)
 })

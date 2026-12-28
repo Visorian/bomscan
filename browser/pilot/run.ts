@@ -7,6 +7,7 @@ import { makeGoBuild } from './go-make.ts'
 import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
 import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
+import { packageAt } from './javascript-npm.ts'
 import { buildJS, nextRoutes, rootSource } from './javascript.ts'
 import { librarySource, lockedLibrary, sourceFirst } from './library-source.ts'
 import { ROOT_BUILD } from './messages.ts'
@@ -15,7 +16,13 @@ import { pnpmVersion } from './pnpm-tool.ts'
 import { workspacePins } from './pnpm-workspace.ts'
 import type { WorkspaceOption } from './pnpm-workspace.ts'
 import { productionFiles } from './production-files.ts'
-import { declaresBuild, hasProjectBuild, projectBuild, scriptMode } from './project-script.ts'
+import {
+  declaresBuild,
+  hasProjectBuild,
+  projectBuild,
+  scriptMode,
+  unrunScript,
+} from './project-script.ts'
 import type { InstalledPackages } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
 import { downloadRuntimeFiles } from './runtime-downloads.ts'
@@ -195,6 +202,7 @@ async function goBuild(
   return data
 }
 
+const NO_NPM = ' The npm packages in this repository are not covered.'
 const loadScanner = async () => await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
 
 async function run(request: BuildRequest): Promise<void> {
@@ -209,7 +217,7 @@ async function run(request: BuildRequest): Promise<void> {
   if (project.input) {
     const { files, input, name, sha } = project
     const result = await dependencyBuild(input, files, name, sha, log, request.pythonVersion)
-    postMessage({ outputs: [result], sha })
+    postMessage({ outputs: [result], script: 'none', sha })
     return
   }
   let selected: WorkspaceOption | undefined
@@ -231,6 +239,8 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   const { files, executables, name, sha, time, workspace } = project
+  // Docker ignore rules can remove these files below.
+  const npm = [...files.keys()].some((path) => `/${path}`.endsWith('/package.json'))
   log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
   const module = await (scanner ?? loadScanner())
@@ -270,7 +280,7 @@ async function run(request: BuildRequest): Promise<void> {
     const manifest = selected.path === '.' ? 'package.json' : `${selected.path}/package.json`
     postMessage({
       outputs: [{ ...scan, kind: 'dependencies' }],
-      script: declaresBuild(files, 'build', manifest) ? 'skipped' : undefined,
+      script: declaresBuild(files, 'build', manifest) ? 'skipped' : 'none',
       sha,
       workspace: selected.path,
     })
@@ -350,70 +360,68 @@ async function run(request: BuildRequest): Promise<void> {
       !omitted.includes('.git/HEAD')
   }
   log(`Selected ${target.language} scan`, 30)
-  const skipped = declaresBuild(files, target.script) ? 'skipped' : undefined
-  const mode = scriptMode(request, files, target.script)
-  if (request.scripts === 'run' && mode !== 'run' && skipped) {
+  const go = target.language === 'Go'
+  const ifSkipped = unrunScript(files, target.script)
+  const supported = ifSkipped === 'skipped'
+  const mode = scriptMode(request, supported)
+  if (request.scripts === 'run' && mode !== 'run' && ifSkipped !== 'none') {
     log(
       request.entry
         ? 'The entry point replaces the build script.'
         : 'Bomscan cannot run the build script of this project. Using the automatic scan.',
     )
   }
-  const go = target.language === 'Go'
   const routes = !go && !target.entry && nextRoutes(files).length > 0
-  const runner = target.runner
-  if (target.staticBase !== undefined && mode === 'auto') {
-    log('Reading the final Nginx package inventory. Skipping the static frontend build.', 35)
-    const { alpineInventory } = await import('./nginx.ts')
-    const base = await alpineInventory(target.staticBase, name, log)
-    postMessage({ outputs: [{ ...base, kind: 'runtime' }], script: skipped, sha })
-    return
-  }
-  if (target.staticAlpine && mode === 'auto') {
-    log(
-      'Reconstructing the final Alpine package inventory. Skipping the static frontend build.',
-      35,
-    )
-    const { staticAlpineFiles } = await import('./static-alpine.ts')
-    const result = await staticAlpineFiles(target.staticAlpine, log)
-    const scan = await inventory(result.bytes, `${name}.rootfs.tar`, result.scope, 'runtime')
-    postMessage({ outputs: [{ ...scan, kind: 'runtime' }], script: skipped, sha })
-    return
+  /** The packages of a supported final Dockerfile stage. They need no application build. */
+  async function finalStage(): Promise<Inventory | undefined> {
+    const { runner, runnerYarn, staticAlpine, staticBase } = target
+    if (staticBase !== undefined) {
+      log('Reading the final Nginx package inventory', 35)
+      const { alpineInventory } = await import('./nginx.ts')
+      return { ...(await alpineInventory(staticBase, name, log)), kind: 'runtime' }
+    }
+    if (staticAlpine) {
+      log('Reconstructing the final Alpine package inventory', 35)
+      const { staticAlpineFiles } = await import('./static-alpine.ts')
+      const { bytes, scope } = await staticAlpineFiles(staticAlpine, log)
+      return {
+        ...(await inventory(bytes, `${name}.rootfs.tar`, scope, 'runtime')),
+        kind: 'runtime',
+      }
+    }
+    if (runner) {
+      log('Scanning the Dockerfile runner dependencies', 32)
+      const { runnerFiles } = await import('./runner.js')
+      const { bytes, copied, scope } = await runnerFiles(runner, files, log)
+      return {
+        ...(await inventory(bytes, `${name}.runner.tar`, scope, 'runtime', bytes, copied)),
+        kind: 'runtime',
+      }
+    }
+    if (runnerYarn) {
+      log('Scanning the Dockerfile Yarn runner dependencies', 32)
+      const { runnerYarnFiles } = await import('./runner.js')
+      const { bytes, scope } = await runnerYarnFiles(runnerYarn, files, log)
+      return {
+        ...(await inventory(bytes, `${name}.runner.tar`, scope, 'runtime')),
+        kind: 'runtime',
+      }
+    }
+    return undefined
   }
   // An independent install in the final stage is better evidence for the
   // deployed dependencies than the development lockfile or route bundles.
-  if (runner && mode === 'auto') {
-    log('Scanning the Dockerfile runner dependencies. Skipping the full application build.', 32)
-    const { runnerFiles } = await import('./runner.js')
-    const result = await runnerFiles(runner, files, log)
-    const scan = await inventory(
-      result.bytes,
-      `${name}.runner.tar`,
-      result.scope,
-      'runtime',
-      result.bytes,
-      result.copied,
-    )
-    postMessage({ outputs: [{ ...scan, kind: 'runtime' }], script: skipped, sha })
-    return
-  }
-  const runnerYarn = target.runnerYarn
-  if (runnerYarn && mode === 'auto') {
-    log(
-      'Scanning the Dockerfile Yarn runner dependencies. Skipping the full application build.',
-      32,
-    )
-    const { runnerYarnFiles } = await import('./runner.js')
-    const result = await runnerYarnFiles(runnerYarn, files, log)
-    const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
-    postMessage({ outputs: [{ ...scan, kind: 'runtime' }], script: skipped, sha })
+  const stage = mode === 'auto' ? await finalStage() : undefined
+  if (stage) {
+    log('The final stage needs no application build. Skipping it.')
+    postMessage({ outputs: [stage], script: ifSkipped, sha })
     return
   }
   const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
   const scripts = mode === 'run' || (mode === 'auto' && !routes && !direct)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
-  const scripted = !request.entry && scripts && hasProjectBuild(files, target.script)
+  const scripted = !request.entry && scripts && supported
   const consumer = go || dockerfile !== undefined
   const compiled = scripted ? librarySource(files, mode, consumer) : []
   const library =
@@ -520,6 +528,9 @@ async function run(request: BuildRequest): Promise<void> {
     if (files.has('package.json') && !generated) {
       scope += ' No frontend build script ran.'
     }
+    if (npm) {
+      scope += NO_NPM
+    }
   } else if (bundle) {
     data = bundle.archive
     scope = `Scanned the source bundle for ${source.join(', ')}.`
@@ -530,6 +541,14 @@ async function run(request: BuildRequest): Promise<void> {
     if ((target.outputs?.length ?? 0) > 0) {
       scope +=
         ' Other hidden files, node_modules and relative links are included only in new outputs selected by the final Dockerfile stage.'
+    }
+    if (
+      !generated.dependencies &&
+      ['dependencies', 'optionalDependencies', 'peerDependencies'].some((section) =>
+        packageAt(files, 'package.json').has(section),
+      )
+    ) {
+      scope += ' Packages that these files import but do not contain are not listed here.'
     }
     if (source.length > 0) {
       scope += ` The faster scan of ${source.join(', ')} failed.`
@@ -589,20 +608,23 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   if (target.images.length > 0) {
-    scope += ` Excluded Dockerfile images: ${target.images.join(', ')}.`
+    scope += ` This artifact excludes packages from the Dockerfile images (${target.images.join(', ')}).`
   }
   const runtime = target.runtime
+  // A frontend script can add embedded files, but no Go modules.
+  const unrun = go ? 'none' : ifSkipped
+  const script = generated ? 'ran' : unrun
   const coverage =
     runtime?.inventoryOnly === true
       ? ` Package inventory only. Ancillary files, embedded assets and other build steps are omitted.${runtime.checkScript === undefined ? '' : ` Skipped ${runtime.checkScript}.`}`
       : ''
   if (runtime?.base.startsWith('gcr.io/distroless/') === true || runtime?.base === 'scratch') {
     const root = await assembleRuntime(runtime, data, log, { files, executables })
-    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. The ELF contains Go build information only and cannot run independently.`
+    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. The ELF contains Go build information only and cannot run independently.${npm ? NO_NPM : ''}`
     const result = await inventory(root, filename, description + coverage, 'runtime', data)
     postMessage({
       outputs: [{ ...result, kind: 'runtime' }],
-      script: generated ? 'ran' : skipped,
+      script,
       sha,
     })
     return
@@ -631,11 +653,22 @@ async function run(request: BuildRequest): Promise<void> {
         `${name}.dependencies.tar`,
         bundle
           ? 'Checked locked pnpm runtime packages for Linux arm64 with musl. Some may also appear in the source bundle.'
-          : 'Checked the library’s resolved pnpm runtime dependencies for Linux arm64 with musl. Some may also appear in the build output.',
+          : 'Checked the library’s locked runtime dependencies for Linux arm64 with musl. Some may also appear in the build output.',
         'tar',
       )),
       kind: 'dependencies',
     })
+  }
+  if (mode === 'run') {
+    try {
+      const final = await finalStage()
+      if (final) {
+        outputs.push(final)
+      }
+    } catch (error) {
+      warnings.push('The packages of the final Dockerfile stage were not scanned.')
+      log(`Final stage unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
   if (routes && !generated) {
     try {
@@ -662,7 +695,7 @@ async function run(request: BuildRequest): Promise<void> {
       if (plan.downloads && plan.downloads.length > 0) {
         description += ` Includes ${plan.downloads.map((entry) => entry.path).join(', ')}.`
       }
-      description += ' Contains scan-only Go build information. The application cannot run.'
+      description += ` Contains scan-only Go build information. The application cannot run.${npm ? NO_NPM : ''}`
       if (plan.upgrade || plan.packages.length > 0) {
         description += ' Alpine package scripts were disabled.'
       }
@@ -689,7 +722,7 @@ async function run(request: BuildRequest): Promise<void> {
   }
   postMessage({
     outputs,
-    script: generated ? 'ran' : skipped,
+    script,
     sha,
     warnings,
     ...(selected ? { workspace: selected.path } : {}),

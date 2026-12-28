@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import { incompleteImages } from '../../../shared/coverage.ts'
 import type { FeedRepository } from '../../../shared/findings-model.ts'
 import { isImportStorageKey } from '../../../shared/import-keys.ts'
-import { buildMode, skippedScript } from '../../utils/build-scans.ts'
+import { buildOutcome, skippedScript } from '../../utils/build-scans.ts'
 import type { FindingCounts } from '../../utils/findings-filters.ts'
 import { plural, severities } from '../../utils/findings-order.ts'
 import { repositoryIssue } from '../../utils/repository-status.ts'
@@ -38,7 +38,7 @@ function images(entry: FeedRepository | undefined): { text: string; gap: boolean
   if (entry?.build) {
     const { request, sha, workspace } = entry.build
     const parts = [
-      buildMode(request),
+      buildOutcome(entry.build),
       sha.slice(0, SHORT_SHA),
       sha.startsWith(request.ref) ? '' : request.ref,
       workspace === '.' ? 'Repository root' : (workspace ?? request.directory),

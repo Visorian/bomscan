@@ -21,13 +21,26 @@ const artifactLabels: Readonly<Record<ArtifactKind, string>> = {
   dependencies: 'External dependencies',
   go: 'Go modules',
   runtime: 'Runtime files',
+  lockfile: 'Declared dependencies',
 }
 
 const COMMIT = /^[\da-f]{40}$/u
 const SHORT_COMMIT = 7
 
-function buildMode({ scripts = 'auto' }: BuildRequest): string {
-  return buildModes[scripts]
+interface BuildOutcome {
+  readonly request: BuildRequest
+  readonly script?: RepositoryBuild['script']
+  readonly workspace?: string | undefined
+}
+
+/** Names what the scan did, which can be less than the saved build type asks for. The names of
+ * different build types never match, since each type is saved separately. */
+function buildOutcome({ request, script = 'ran', workspace }: BuildOutcome): string {
+  const { scripts = 'auto' } = request
+  if (workspace !== undefined) {
+    return scripts === 'run' ? 'Package scan' : 'Fast package scan'
+  }
+  return scripts === 'run' && script !== 'ran' ? 'Source scan' : buildModes[scripts]
 }
 
 /** The repository and the workspace package chosen in it. */
@@ -36,10 +49,11 @@ function buildName({ repository }: BuildRequest, workspace?: string): string {
 }
 
 /** Names a build by its options. Its storage key holds only a digest of them. */
-function buildLabel(request: BuildRequest, workspace?: string): string {
+function buildLabel(build: BuildOutcome): string {
+  const { request, workspace } = build
   const { directory, entry, pythonVersion, ref } = request
   const options = [
-    buildMode(request),
+    buildOutcome(build),
     COMMIT.test(ref) ? ref.slice(0, SHORT_COMMIT) : ref,
     directory,
     entry,
@@ -50,19 +64,19 @@ function buildLabel(request: BuildRequest, workspace?: string): string {
 
 /** What the scan can miss because the build script did not run. Null if it ran or is unknown. */
 function skippedScript({ request, script, workspace }: RepositoryBuild): string | null {
-  if (script !== 'skipped') {
+  if (script !== 'skipped' && script !== 'unsupported') {
     return null
   }
   const missing = 'The build script did not run. Bundled dependencies may be missing.'
-  if (request.entry) {
-    return `${missing} Clear the entry point and choose Full build to include them.`
+  if (workspace !== undefined) {
+    return `${missing} A package scan reads only its locked dependencies.`
   }
-  if (request.scripts !== 'run') {
-    return `${missing} Choose Full build to include them.`
+  if (script === 'unsupported') {
+    return `${missing} Bomscan cannot run this project's script in the browser.`
   }
-  return workspace === undefined
-    ? `${missing} Bomscan cannot run this project's script.`
-    : `${missing} A package scan reads only its locked dependencies.`
+  return request.entry
+    ? `${missing} Clear the entry point and choose Full build to include them.`
+    : `${missing} Choose Full build to include them.`
 }
 
 /** The scope a build recorded behind its commit. */
@@ -87,15 +101,15 @@ function savedBuild(key: string): RepositoryBuild | undefined {
 /** Tells apart scans of the same name, whether of GitHub, an import or a browser build. */
 function scanLabel(key: string): string {
   const build = savedBuild(key)
-  return build ? buildLabel(build.request, build.workspace) : storageKeyLabel(key)
+  return build ? buildLabel(build) : storageKeyLabel(key)
 }
 
 export {
   artifactLabels,
   buildLabel,
-  buildMode,
   buildModes,
   buildName,
+  buildOutcome,
   buildScope,
   rememberBuilds,
   savedBuild,

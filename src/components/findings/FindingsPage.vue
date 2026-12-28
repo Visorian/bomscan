@@ -603,6 +603,7 @@ function refreshed(value: number): string {
         v-if="selectedRepository?.build"
         :build="selectedRepository.build"
         :images="selectedRepository.images"
+        :lockfiles="selectedRepository.lockfiles.lockfiles.map((file) => file.path)"
       />
       <FindingsSummary
         v-if="hasResults"
@@ -795,7 +796,8 @@ function refreshed(value: number): string {
               incomplete.length > 0 ||
               limits.length > 0 ||
               failedReads.length > 0 ||
-              shownRepositories.some((entry) => entry.build?.script === 'skipped')
+              incompleteImports.length > 0 ||
+              shownRepositories.some((entry) => entry.build && skippedScript(entry.build) !== null)
             "
             :repositories="shownRepositories"
           />

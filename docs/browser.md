@@ -34,15 +34,17 @@ Browser builds require a secure context, WebAssembly and web workers. Bundling J
 
 The list beside **Build** selects whether Bomscan runs the project's build script. The scan is saved with this choice, and **Refresh** repeats it.
 
-| Build type              | Build script                                                                  | What the scan can miss                                            |
-| ----------------------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| **Full build**, default | Runs whenever the guest [supports it](#project-scripts), without a time limit | Files that need an unsupported script                             |
-| **Fast scan**           | Skipped if Bomscan can read the source or the final image stage instead       | Dependencies bundled into generated files, if it skips the script |
-| **No scripts**          | Never runs                                                                    | Dependencies bundled into generated files                         |
+| Build type              | Build script                                                                  | What the scan can miss                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| **Full build**, default | Runs whenever the guest [supports it](#project-scripts), without a time limit | Code whose package the scanner cannot identify, and the packages of final Dockerfile stages that Bomscan cannot reconstruct |
+| **Fast scan**           | Skipped if Bomscan can read the source or the final image stage instead       | Dependencies bundled into generated files, if it skips the script                                                           |
+| **No scripts**          | Never runs                                                                    | Dependencies bundled into generated files, and the final Dockerfile stage of JavaScript projects                            |
 
 If the guest cannot run the script, **Full build** scans the project like **Fast scan**. If the script starts and fails, the scan stops. An entry point always replaces the script. In a browser without WebAssembly JSPI, the list starts on **Fast scan**.
 
-Each result names what it covers. **Build output** contains the files that the script generated. **External dependencies** lists runtime packages that the output can import without containing them. **Source bundle** is Bomscan's own bundle of the source and can differ from the published files. Scans saved by earlier versions show only their file names and have no script warning until they are built again.
+Each result names what it covers. **Build output** contains the files that the script generated. **External dependencies** lists runtime packages that the output can import without containing them. **Runtime files** covers the reconstructed final Dockerfile stage. **Go modules** covers the Go program. **Declared dependencies** names a lockfile. **Source bundle** is Bomscan's own bundle of the source and can differ from the published files. Scans saved by earlier versions show only their file names and have no script warning until they are built again.
+
+The name of a saved scan states what ran. **Full build** means that the build script ran. The other names after selecting **Full build** are **Package scan** for a workspace package, and **Source scan** if no script ran, for example with an entry point, a Python or Rust lockfile or an unsupported script. **Refresh** still repeats the selected build type. The warning recommends **Full build** only if the guest can run the script.
 
 The bar advances when a scan reaches a new stage or completes a batch of files, packages or advisories. It can pause during a long operation. Open **Build log** to read the complete messages. Scroll up to pause automatic scrolling or return to the bottom to follow new entries.
 
@@ -82,7 +84,7 @@ GitHub dependency scans appear under **Inventory → Lockfiles only**. They cann
 
 ### Static sites on Alpine
 
-This section applies to **Fast scan**. **Full build** uses it only if the guest cannot run the site's build script. Otherwise it scans the generated site and leaves out the Alpine packages.
+**Fast scan** reads only this inventory. **Full build** also runs a supported build script and saves this inventory as **Runtime files** beside the build output. If the inventory fails after the build, the result keeps a warning.
 
 When a final Nginx Alpine stage only copies a static site into the document root and performs supported configuration steps, Bomscan skips the frontend build. It reads the Docker Library package report for the matching Linux amd64 image. Check the image digest, report URL and checksum in the download. The `.base.cdx.json` inventory covers Alpine and its packages. It cannot identify dependencies embedded in the site's JavaScript.
 
@@ -90,13 +92,13 @@ For a supported Alpine stage that installs a web server and copies the built sit
 
 ### Yarn production installs
 
-**Full build** also uses this scan, because the guest cannot install a Yarn lockfile for a build script.
+**Full build** also uses this scan. The guest cannot install a Yarn lockfile, so the build script usually cannot run.
 
 When a Node Alpine stage copies `node_modules` from a separate stage that runs `yarn install --production --frozen-lockfile`, Bomscan uses the Yarn version from the shared base image. The guest resolves the Yarn v1 lockfile for Linux x64 with lifecycle scripts disabled. The tab verifies the installed packages against the lockfile's SHA-512 digests and reads the package manifests inside each archive. The `.runner.cdx.json` report covers those manifests and the reconstructed runtime. It excludes generated application bundles and files created by lifecycle scripts.
 
 ### Next.js route bundles
 
-This section applies to **Fast scan**. **Full build** uses it only if the guest cannot run the project's build script.
+**Fast scan** uses the scans in this section instead of the build script. **Full build** runs a supported script and adds the packages of a supported Node Alpine stage as **Runtime files**. It bundles routes only if the guest cannot run the script.
 
 If the final Node Alpine stage installs packages in a fresh workspace with `pnpm add`, Bomscan prioritizes those runtime dependencies. Bomscan reads the package list, pnpm version and supported overrides from the Dockerfile and checkout. The guest runs pnpm for Linux x64 musl with lifecycle scripts disabled. The tab answers registry requests using public npm metadata and tarballs verified with SHA-512. This installer has no general network access.
 
@@ -158,7 +160,7 @@ Bomscan uses this scan if all of these are true:
 
 Bomscan checks the runtime dependencies declared by the root and linked workspaces against the lockfile. If a dependency is missing, a package cannot be verified or esbuild cannot bundle the source with locked versions, Bomscan logs the error and runs the script.
 
-When a pnpm library runs its build script, the generated files can import packages without recording their versions. For a public root package with a library entry and no start script, Dockerfile or Go build, Bomscan also saves a separate `.dependencies.tar` and SBOM. These contain verified manifests for the root package's runtime dependencies in the Linux arm64 musl guest. Bomscan follows linked workspaces and skips development dependencies. The **Resolved** category includes these versions even if the library leaves them out of its generated files.
+When a library with an npm or pnpm lockfile runs its build script, the generated files can import packages without recording their versions. For a root package with `exports`, `module` or `main` and no start script, Dockerfile or Go build, Bomscan also saves a separate `.dependencies.tar` and SBOM. These contain verified manifests for the root package's runtime dependencies in the Linux arm64 musl guest. Development dependencies are left out. For pnpm, Bomscan also follows linked workspaces. The **Resolved** category includes these versions even if the library leaves them out of its generated files. If a project declares runtime dependencies but gets no such archive, the coverage text of its build output says that imported packages are not listed.
 
 ### Project scripts
 
@@ -194,7 +196,7 @@ For npm and pnpm script builds, Bomscan reads the installed package versions bef
 
 ### Runtime filesystems
 
-For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. **Fast scan** skips frontend scripts for direct scans. **Full build** runs a supported `package.json` build script first, which can provide generated files that Go requires. The inventory still covers only Go modules and the runtime files.
+For a supported Go build, Bomscan runs the native engine’s dependency query in Wasm and encodes the result with the same Go build information generator. It recognizes direct `go build`, simple `xx-go` commands, some Make targets and conditional builds that invoke a Go driver. It reads the Makefile or driver source without running it. For supported Make targets Bomscan checks the output path and resolves literal build tags. For a plain `make` it also checks the first target and the module name. **Fast scan** skips frontend scripts for direct scans. **Full build** runs a supported `package.json` build script first, which can provide generated files that Go requires. The inventory still covers only Go modules and the runtime files. If the repository contains a `package.json`, the coverage text says that its npm packages are not covered.
 
 For supported staged builds Bomscan reads the Go version from the builder’s Linux amd64 image history and can derive an untagged checkout version from the commit time and hash. For an Alpine runtime it can select the upstream minirootfs release from the Docker Library report. It checks the archive checksum and requires every installed package and version to match the report before it applies the runtime package instructions.
 

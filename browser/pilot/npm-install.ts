@@ -81,12 +81,45 @@ function pinFor(pkg: Manifest, name: string) {
   return pin
 }
 
+/** The directories of the packages that a production install keeps, one for each version. The lock
+ * marks a package `dev` only if nothing else needs it. */
+export function npmProduction(
+  files: ReadonlyMap<string, Uint8Array>,
+  installed: (path: string) => boolean,
+): string[] {
+  const packages = fields(packageAt(files, 'package-lock.json').get('packages'))
+  const kept = new Map<string, string>()
+  for (const [path, value] of packages) {
+    const pkg = fields(value)
+    // The first locked copy may belong to a parent for a different platform.
+    if (path !== '' && pkg.get('dev') !== true && installed(path)) {
+      const id = JSON.stringify([pkg.get('name') ?? packageName(path), pkg.get('version')])
+      kept.set(id, kept.get(id) ?? path)
+    }
+  }
+  return [...kept.values()]
+}
+
+export function npmLockProblem(lock: Manifest): string | undefined {
+  const version = lock.get('lockfileVersion')
+  if ((version !== 2 && version !== 3) || !lock.has('packages')) {
+    return 'Expected npm package-lock.json v2 or v3.'
+  }
+  for (const [path, entry] of fields(lock.get('packages'))) {
+    const pkg = fields(entry)
+    if (pkg.has('link') || (path === '' && pkg.has('workspaces'))) {
+      return 'npm workspaces and linked packages are unsupported.'
+    }
+  }
+  return undefined
+}
+
 /** Plan registry packages for the Linux arm64 musl guest. download() verifies each pin's bytes. */
 export function npmInstall(files: ReadonlyMap<string, Uint8Array>): Installation[] {
   const lock = packageAt(files, 'package-lock.json')
-  const version = lock.get('lockfileVersion')
-  if (version !== 2 && version !== 3) {
-    throw new Error('Expected npm package-lock.json v2 or v3.')
+  const problem = npmLockProblem(lock)
+  if (problem !== undefined) {
+    throw new Error(problem)
   }
   const packages = fields(lock.get('packages'))
   const plan = new Map<string, Installation>()
@@ -94,9 +127,6 @@ export function npmInstall(files: ReadonlyMap<string, Uint8Array>): Installation
   const linked = new Set<string>()
   for (const path of [...packages.keys()].toSorted()) {
     const pkg = fields(packages.get(path))
-    if (pkg.has('link') || (path === '' && pkg.has('workspaces'))) {
-      throw new Error('npm workspaces and linked packages are unsupported.')
-    }
     if (path === '') {
       continue
     }

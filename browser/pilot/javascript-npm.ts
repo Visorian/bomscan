@@ -27,8 +27,12 @@ export function packageAt(files: Files, path: string): Manifest {
 
 /** A published library. Its generated files can leave runtime dependencies external. */
 export function publicLibrary(root: Manifest): boolean {
+  return root.get('private') !== true && libraryEntry(root)
+}
+
+/** Whether other code imports the package instead of starting it. */
+export function libraryEntry(root: Manifest): boolean {
   return (
-    root.get('private') !== true &&
     optional(root.get('scripts'), fields)?.has('start') !== true &&
     ['exports', 'module', 'main'].some((key) => root.has(key))
   )

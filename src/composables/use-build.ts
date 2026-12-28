@@ -143,7 +143,7 @@ export function useBuild(): BuildState {
       )
       const key = await saveBuild(source, built, signal, report)
       progress.value = 100
-      status.value = `Saved ${local ? importTargetName(key) : buildLabel(source, built.workspace)}`
+      status.value = `Saved ${local ? importTargetName(key) : buildLabel({ ...built, request: source })}`
       return key
     } catch (error) {
       if (!signal.aborted) {
