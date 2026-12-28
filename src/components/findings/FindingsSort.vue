@@ -25,7 +25,7 @@ const icons = { none: 'sort', ascending: 'sort-up', descending: 'sort-down' } as
 const actions = {
   none: 'Sort ascending',
   ascending: 'Sorted ascending. Sort descending',
-  descending: 'Sorted descending. Restore exposure order',
+  descending: 'Sorted descending. Clear sort',
 }
 </script>
 
