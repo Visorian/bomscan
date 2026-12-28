@@ -16,11 +16,11 @@ import (
 const (
 	// LayerCacheSchemaVersion invalidates cached per-layer catalog summaries
 	// whenever parser output semantics change.
-	LayerCacheSchemaVersion = "bomscan.layer-catalog/v4"
+	LayerCacheSchemaVersion = "bomscan.layer-catalog/v5"
 
 	// NativeCatalogSchemaVersion scopes top-level SBOM cache keys for the
 	// native cataloger.
-	NativeCatalogSchemaVersion = "bomscan-native-catalog-v3"
+	NativeCatalogSchemaVersion = "bomscan-native-catalog-v4"
 )
 
 // OSInfo holds parsed /etc/os-release identity for a layer or composed image.

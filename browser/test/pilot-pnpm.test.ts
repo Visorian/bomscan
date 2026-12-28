@@ -5,7 +5,7 @@ import { gzipSync } from 'node:zlib'
 
 import { MemoryFs } from 'unkernel/web'
 
-import { pnpmInstall } from '../pilot/pnpm-install.ts'
+import { installedVersions, pnpmInstall } from '../pilot/pnpm-install.ts'
 
 function entry(path: string, text: string, type = '0', magic = 'ustar') {
   const data = Buffer.from(text)
@@ -65,8 +65,8 @@ async function install(
       assert.ok(bytes, `Unexpected request for ${url}`)
       return new Response(bytes.slice())
     }
-    await pnpmInstall(lock, source, () => {}, bundleRoot)
-    return requests
+    const installation = await pnpmInstall(lock, source, () => {}, bundleRoot)
+    return { requests, ...installation }
   } finally {
     globalThis.fetch = original
   }
@@ -123,7 +123,7 @@ test('isolates peers, preserves aliases and cycles, and installs only reachable 
       'unused@1.0.0': {},
     },
   }
-  const requests = await install(
+  const { requests } = await install(
     source,
     lock,
     new Map([
@@ -322,7 +322,7 @@ test('unwraps multi-document pnpm v9 lockfiles with packageManagerDependencies p
     packages: { '@pnpm/exe.linux-arm64-musl@12.30.1': { resolution: resolution(plugin) } },
     snapshots: { '@pnpm/exe.linux-arm64-musl@12.30.1': {} },
   }
-  const requests = await install(
+  const { requests } = await install(
     source,
     [prelude, onePlugin(plugin)],
     new Map([[pluginURL, plugin]]),
@@ -357,4 +357,119 @@ test('rejects invalid multi-document pnpm lockfiles and non-empty configDependen
     ),
     invalidMultiDoc,
   )
+})
+
+test('root runtime manifests include transitive packages but exclude build tools and examples', async () => {
+  const source = project()
+  source.writeFile('examples/app/package.json', '{}')
+  const names = ['lib', 'nested', 'compiler', 'example']
+  const archives = names.map((name) => [name, archive(name)] as const)
+  const lock = {
+    lockfileVersion: '9.0',
+    importers: {
+      '.': {
+        dependencies: { lib: { version: '1.0.0' } },
+        devDependencies: { compiler: { version: '1.0.0' } },
+      },
+      'examples/app': { dependencies: { example: { version: '1.0.0' } } },
+    },
+    packages: Object.fromEntries(
+      archives.map(([name, bytes]) => [`${name}@1.0.0`, { resolution: resolution(bytes) }]),
+    ),
+    snapshots: {
+      'lib@1.0.0': { dependencies: { nested: '1.0.0' } },
+      'nested@1.0.0': { dependencies: { lib: '1.0.0' } },
+      'compiler@1.0.0': {},
+      'example@1.0.0': {},
+    },
+  }
+  const { manifests, requests } = await install(
+    source,
+    lock,
+    new Map(
+      archives.map(([name, bytes]) => [
+        `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`,
+        bytes,
+      ]),
+    ),
+  )
+  assert.equal(requests.length, 4)
+  assert.deepEqual(
+    manifests.map((path) => source.readText(path)),
+    ['lib', 'nested'].map((name) => JSON.stringify({ name, version: '1.0.0', bin: 'bin/tool.js' })),
+  )
+})
+
+const bundled = (path: string, json: string) => entry(`package/node_modules/${path}`, json)
+test('reports every installed version by package name, including build tools and bundled copies', async () => {
+  const plugin = archive(
+    'plugin',
+    'bin/tool.js',
+    Buffer.concat([
+      bundled('@org/peer/package.json', '{"name":"@org/peer","version":"2.0.0"}'),
+      bundled('partial/package.json', '{"type":"module"}'),
+      bundled('broken/package.json', '{'),
+    ]),
+  )
+  const peer = archive('@org/peer')
+  const lock = {
+    lockfileVersion: '9.0',
+    importers: {
+      '.': {
+        dependencies: { alias: { version: '@org/peer@1.0.0' } },
+        devDependencies: { plugin: { version: '1.0.0(@org/peer@1.0.0)' } },
+      },
+    },
+    packages: {
+      'plugin@1.0.0': { resolution: resolution(plugin) },
+      '@org/peer@1.0.0': { resolution: resolution(peer) },
+    },
+    snapshots: {
+      'plugin@1.0.0(@org/peer@1.0.0)': { dependencies: { '@org/peer': '1.0.0' } },
+      '@org/peer@1.0.0': {},
+    },
+  }
+  const tarballs = new Map([
+    [pluginURL, plugin],
+    ['https://registry.npmjs.org/@org/peer/-/peer-1.0.0.tgz', peer],
+  ])
+  const { versions } = await install(project(), lock, tarballs)
+  assert.deepEqual(Object.fromEntries([...versions].map(([key, all]) => [key, all.toSorted()])), {
+    '@org/peer': ['1.0.0', '2.0.0'],
+    alias: [''],
+    broken: [''],
+    partial: [''],
+    plugin: ['1.0.0'],
+  })
+  const bundle = await install(project(), lock, tarballs, '/tmp/project/source')
+  assert.equal(bundle.versions.size, 0)
+})
+
+test('marks npm directory names that hold another package or no readable version as ambiguous', () => {
+  const modules = new MemoryFs()
+  for (const [path, name, version] of [
+    ['lib', 'lib', '1.0.0'],
+    ['alias', 'fork', '4.0.0'],
+    ['@org/deep', 'deep', '3.0.0'],
+    ['tool', 'tool', '1.0.0'],
+    ['tool/node_modules/lib', 'lib', '1.0.0'],
+    ['tool/node_modules/alias', 'alias', '1.2.3'],
+    ['tool/node_modules/@org/deep', '@org/deep', '4.0.0'],
+    ['tool/node_modules/partial', 'partial', '2.0.0'],
+    ['tool/test/fixture', 'fixture', '5.0.0'],
+  ] as const) {
+    modules.writeFile(`${path}/package.json`, JSON.stringify({ name, version }))
+  }
+  modules.writeFile('partial/package.json', '{"name":"partial"}')
+  modules.writeLink('.bin/tool', '../tool/cli.js')
+  const versions = [...installedVersions(modules, '')].map(([key, all]) => [key, all.toSorted()])
+  assert.deepEqual(Object.fromEntries(versions), {
+    '@org/deep': ['', '4.0.0'],
+    alias: ['', '1.2.3'],
+    deep: ['3.0.0'],
+    fork: ['4.0.0'],
+    lib: ['1.0.0'],
+    partial: ['', '2.0.0'],
+    tool: ['1.0.0'],
+  })
 })

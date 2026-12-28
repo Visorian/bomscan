@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -29,6 +30,7 @@ var (
 	errInvalidSourceMap = errors.New("invalid source map JSON")
 	errMapTooLarge      = errors.New("source map exceeds size limit")
 	errInvalidVLQ       = errors.New("invalid VLQ mapping")
+	errInvalidScript    = errors.New("cannot validate mappings")
 )
 
 type eligibleSource struct {
@@ -36,6 +38,12 @@ type eligibleSource struct {
 	source       string
 	sourceOffset int64
 	pkg          identity
+}
+
+// Only Bun's paths qualify beyond the inline limit.
+func (s eligibleSource) bun() bool {
+	_, ok := locator(s.source)
+	return ok || s.sourceOffset >= 0
 }
 
 type sourceContentDigest struct {
@@ -149,7 +157,10 @@ func (r *recorder) sourceMapFromReader(name string, src io.ReadSeeker, limit int
 				// layer or be replaced before we assemble the final image.
 				pending = &pendingMappings{minimum: make(map[int]int)}
 			}
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			// Only Bun's own bundles are certain to be valid. Other scripts can
+			// still have retained source content.
+			ignored := errors.Is(err, fs.ErrNotExist) || errors.Is(err, errInvalidScript) && !slices.ContainsFunc(parsed.eligible, eligibleSource.bun)
+			if err != nil && !ignored {
 				return err
 			}
 			if err == nil {
@@ -1150,24 +1161,20 @@ func parseSourcesArray(s *jsonStream, backing *map[int]eligibleSource) (int, boo
 			}); err != nil {
 				return 0, false, err
 			}
-			if matcher.qualified() {
-				if overflowed {
-					if *backing == nil {
-						*backing = make(map[int]eligibleSource)
-					}
-					(*backing)[count] = eligibleSource{index: count, sourceOffset: strOffset}
-				} else if source := string(inline[:inlineLen]); true {
-					if pkg, ok := locator(source); ok {
-						if *backing == nil {
-							*backing = make(map[int]eligibleSource)
-						}
-						(*backing)[count] = eligibleSource{index: count, source: source, sourceOffset: -1, pkg: pkg}
-					} else {
-						delete(*backing, count)
-					}
-				}
-			} else {
+			entry, eligible := eligibleSource{index: count, sourceOffset: -1}, false
+			if overflowed {
+				entry.sourceOffset, eligible = strOffset, matcher.qualified()
+			} else if bytes.Contains(inline[:inlineLen], moduleMarker) {
+				entry.source = string(inline[:inlineLen])
+				entry.pkg, eligible = packageOf(entry.source)
+			}
+			if !eligible {
 				delete(*backing, count)
+			} else {
+				if *backing == nil {
+					*backing = make(map[int]eligibleSource)
+				}
+				(*backing)[count] = entry
 			}
 		}
 		count++
@@ -1469,13 +1476,13 @@ func (r *recorder) lineLengths(name string) ([]int, error) {
 			return nil, err
 		}
 		if rune == utf8.RuneError && size == 1 {
-			return nil, fmt.Errorf("generated JavaScript /%s has invalid UTF-8", name)
+			return nil, fmt.Errorf("%w: generated JavaScript /%s has invalid UTF-8", errInvalidScript, name)
 		}
 		if rune == '\n' {
 			lengths = append(lengths, length)
 			length = 0
 			if len(lengths) > maxGeneratedLines {
-				return nil, fmt.Errorf("generated JavaScript /%s has too many source-map lines", name)
+				return nil, fmt.Errorf("%w: generated JavaScript /%s has too many source-map lines", errInvalidScript, name)
 			}
 		} else {
 			length += utf16.RuneLen(rune)

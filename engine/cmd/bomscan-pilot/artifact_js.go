@@ -27,11 +27,15 @@ type runtimeInput struct {
 // Scan the assembled tree with native ownership and package precedence.
 // Native builds attach bundled JavaScript as an inline document.
 func scanArtifact(data []byte, runtime *runtimeInput) ([]byte, error) {
+	return scanBuild(data, runtime, bundle.Build{})
+}
+
+func scanBuild(data []byte, runtime *runtimeInput, build bundle.Build) ([]byte, error) {
 	files, err := readArtifact(data, runtime != nil)
 	if err != nil {
 		return nil, err
 	}
-	return scanIndexedArtifact(files, runtime)
+	return scanIndexedArtifact(files, runtime, build)
 }
 
 func scanExecutable(rawName string, data []byte) ([]byte, error) {
@@ -45,10 +49,10 @@ func scanExecutable(rawName string, data []byte) ([]byte, error) {
 	for parent := path.Dir(name); parent != "."; parent = path.Dir(parent) {
 		files[parent] = &artifactFile{kind: tar.TypeDir, mode: 0o755}
 	}
-	return scanIndexedArtifact(indexArtifact(files), nil)
+	return scanIndexedArtifact(indexArtifact(files), nil, bundle.Build{})
 }
 
-func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error) {
+func scanIndexedArtifact(files *artifact, runtime *runtimeInput, build bundle.Build) ([]byte, error) {
 	if runtime != nil && runtime.Capability != "" {
 		binary := files.files[strings.TrimPrefix(runtime.Binary, "/")]
 		if binary == nil || binary.kind != tar.TypeReg {
@@ -85,7 +89,7 @@ func scanIndexedArtifact(files *artifact, runtime *runtimeInput) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	doc, err := bundle.Document(layer.Bundles)
+	doc, err := bundle.DocumentForBuild(layer.Bundles, build)
 	if err != nil {
 		return nil, err
 	}

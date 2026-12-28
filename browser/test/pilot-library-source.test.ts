@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { librarySource, sourceFirst } from '../pilot/library-source.ts'
+import { librarySource, lockedLibrary, sourceFirst } from '../pilot/library-source.ts'
 
 const encoder = new TextEncoder()
 
@@ -124,6 +124,180 @@ test('skips a committed CommonJS entry that loads missing build output', () => {
   assert.deepEqual(librarySource(project, 'auto', false), ['src/index.ts'])
   project.set('lib/index.cjs', encoder.encode('module.exports = require("./tool.cjs")'))
   assert.deepEqual(librarySource(project, 'auto', false), ['lib/index.cjs'])
+})
+
+const integrity = `sha512-${'a'.repeat(86)}==`
+const lock = `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      server:
+        version: 1.0.0(runner@2.0.0)
+      shared:
+        version: link:shared
+    devDependencies:
+      runner:
+        version: 2.0.0
+      compiler:
+        version: 3.0.0
+  shared:
+    dependencies:
+      router:
+        version: 4.0.0
+      host:
+        version: link:../host
+  host:
+    dependencies:
+      compiler:
+        version: 3.0.0
+packages:
+  server@1.0.0:
+    resolution: {integrity: ${integrity}}
+    peerDependencies:
+      runner: '*'
+    peerDependenciesMeta:
+      runner:
+        optional: true
+  runner@2.0.0:
+    resolution: {integrity: ${integrity}}
+  compiler@3.0.0:
+    resolution: {integrity: ${integrity}}
+  router@4.0.0:
+    resolution: {integrity: ${integrity}}
+  addon-arm64-musl@5.0.0:
+    resolution: {integrity: ${integrity}}
+    cpu: [arm64]
+    libc: [musl]
+  addon-x64-gnu@5.0.0:
+    resolution: {integrity: ${integrity}}
+    cpu: [x64]
+    libc: [glibc]
+snapshots:
+  server@1.0.0(runner@2.0.0):
+    optionalDependencies:
+      addon-arm64-musl: 5.0.0
+      addon-x64-gnu: 5.0.0
+      runner: 2.0.0
+  runner@2.0.0: {}
+  compiler@3.0.0: {}
+  router@4.0.0: {}
+  addon-arm64-musl@5.0.0: {}
+  addon-x64-gnu@5.0.0: {}
+`
+const generated = {
+  name: 'demo',
+  packageManager: 'pnpm@11.2.3',
+  exports: './dist/index.mjs',
+  scripts: {
+    build: 'pnpm generate && obuild',
+    generate: 'obuild --stub && node ./scripts/generate.ts',
+  },
+}
+
+function pnpmLibrary(manifest: Record<string, unknown> = {}, extra: Record<string, string> = {}) {
+  return library(
+    {},
+    {
+      'package.json': JSON.stringify({ ...generated, ...manifest }),
+      'pnpm-lock.yaml': lock,
+      'shared/package.json': '{"name":"shared","peerDependencies":{"host":"workspace:*"}}',
+      'host/package.json': '{"name":"host"}',
+      ...extra,
+    },
+  )
+}
+
+test('resolves a pnpm library whose build runs project code without its script', () => {
+  const project = pnpmLibrary()
+  assert.deepEqual(librarySource(project, 'auto', false), [])
+  for (const mode of ['auto', undefined] as const) {
+    const found = lockedLibrary(project, mode, false, assert.fail)
+    assert.deepEqual(found?.entries, ['src/index.ts'])
+    // Without the dev-only peer, the peer workspace or the addon for another platform.
+    assert.deepEqual([...found.pins.keys()].toSorted(), [
+      'addon-arm64-musl@5.0.0',
+      'router@4.0.0',
+      'server@1.0.0',
+    ])
+  }
+})
+
+test('runs the script if a reached importer omits a runtime dependency', () => {
+  for (const project of [
+    pnpmLibrary({ dependencies: { server: '1', missing: '2' } }),
+    pnpmLibrary({ optionalDependencies: { compiler: '3' } }),
+    pnpmLibrary({}, { 'shared/package.json': '{"dependencies":{"missing":"2"}}' }),
+    pnpmLibrary(
+      {},
+      {
+        'pnpm-lock.yaml': lock.replace('link:shared', 'link:host'),
+        'host/package.json': '{"optionalDependencies":{"missing":"2"}}',
+      },
+    ),
+  ]) {
+    const messages: string[] = []
+    const result = lockedLibrary(project, 'auto', false, (message) => {
+      messages.push(message)
+    })
+    assert.equal(result, undefined)
+    assert.ok(messages.join('').includes('Missing pnpm runtime dependency'))
+  }
+})
+
+test('applies peer exclusions to the importer that declares them, not registry snapshots', () => {
+  const linked = lock.replace(
+    '    optionalDependencies:',
+    '    dependencies:\n      host: link:host\n    optionalDependencies:',
+  )
+  const project = pnpmLibrary({ peerDependencies: { host: '*' } }, { 'pnpm-lock.yaml': linked })
+  const result = lockedLibrary(project, 'auto', false, assert.fail)
+  assert.ok(result)
+  assert.ok(result.pins.has('compiler@3.0.0'))
+})
+
+const prelude = `lockfileVersion: '9.0'
+importers:
+  .:
+    configDependencies:
+      hooks:
+        version: 1.0.0
+---
+`
+test.each<[string, ReturnType<typeof pnpmLibrary>]>([
+  ['a private package', pnpmLibrary({ private: true })],
+  ['a start script', pnpmLibrary({ scripts: { ...generated.scripts, start: 'node dist' } })],
+  ['no library entry', pnpmLibrary({ exports: undefined, bin: './dist/cli.mjs' })],
+  ['no source entry', pnpmLibrary({ exports: './dist/index.mjs' }, { 'dist/index.mjs': '' })],
+  ['no exact pnpm version', pnpmLibrary({ packageManager: 'pnpm@11' })],
+  ['an npm lockfile', pnpmLibrary({}, { 'package-lock.json': '{}' })],
+  ['an older lockfile', pnpmLibrary({}, { 'pnpm-lock.yaml': lock.replace("'9.0'", "'6.0'") })],
+  ['patches', pnpmLibrary({}, { 'pnpm-lock.yaml': `${lock}patchedDependencies:\n  a: b\n` })],
+  ['configuration dependencies', pnpmLibrary({}, { 'pnpm-lock.yaml': prelude + lock })],
+  [
+    'no runtime dependencies',
+    pnpmLibrary({}, { 'pnpm-lock.yaml': lock.replace('    dependencies:', '    ignored:') }),
+  ],
+])('runs the build script of a pnpm library with %s', (_, project) => {
+  assert.equal(lockedLibrary(project, 'auto', false, assert.fail), undefined)
+})
+
+test('runs the build script on request, for a consumer and for incomplete locks', () => {
+  assert.equal(lockedLibrary(pnpmLibrary(), 'run', false, assert.fail), undefined)
+  assert.equal(lockedLibrary(pnpmLibrary(), 'skip', false, assert.fail), undefined)
+  assert.equal(lockedLibrary(pnpmLibrary(), 'auto', true, assert.fail), undefined)
+  for (const [text, reason] of [
+    [lock.replace('  router@4.0.0: {}', '  router@5.0.0: {}'), 'Missing pnpm snapshot'],
+    [lock.replaceAll(integrity, 'sha1-abc'), 'Missing SHA-512 integrity'],
+    [lock.replace('link:shared', 'link:../shared'), 'Invalid pnpm workspace link'],
+  ] as const) {
+    const messages: string[] = []
+    const project = pnpmLibrary({}, { 'pnpm-lock.yaml': text })
+    const found = lockedLibrary(project, 'auto', false, (message) => {
+      messages.push(message)
+    })
+    assert.equal(found, undefined)
+    assert.ok(messages.join('').includes(reason), messages.join(''))
+  }
 })
 
 const script = async () => await Promise.resolve('dist')

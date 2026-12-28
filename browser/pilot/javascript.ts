@@ -489,7 +489,7 @@ export async function buildJS(
   files: Files,
   entry: string,
   log: BuildLog,
-  includeLocked = false,
+  mode: 'bundle' | 'pinned' | 'install' = 'bundle',
 ): Promise<Uint8Array<ArrayBuffer>> {
   const { entries, routes, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
   const locks = lockedPackages(files)
@@ -505,12 +505,12 @@ export async function buildJS(
   }
   // The guest can cache a missing path on the read-only source mount.
   // Mount stable links up front and make later installs visible inside Linux.
-  if (!includeLocked) {
+  if (mode !== 'install') {
     for (const dir of manifests.keys()) {
       src.writeLink(`${dir}node_modules`, `${LINKS}/${dir}node_modules`)
     }
   }
-  const inputs = includeLocked ? new MemoryFs() : undefined
+  const inputs = mode === 'install' ? new MemoryFs() : undefined
   const tools = new MemoryFs()
   const store = new MemoryFs()
   async function loadCompiler() {
@@ -537,9 +537,16 @@ export async function buildJS(
   async function fetchPackages(links: ReadonlyMap<string, DependencyLink>, required: boolean) {
     const packages = new Map<string, { pin: PackagePin; archive: Uint8Array<ArrayBuffer> }>()
     async function fetchPackage({ name, directory, spec, pin: guarded }: DependencyLink) {
+      const importer = directory.slice(0, -1)
+      const context = contexts.get(directory)
       const pin =
         guarded ??
-        (await resolvePackage(locks, name, spec, directory.slice(0, -1), contexts.get(directory)))
+        (mode === 'pinned'
+          ? lockedDependency(locks, importer, context, name, spec)
+          : await resolvePackage(locks, name, spec, importer, context))
+      if (!pin) {
+        throw new Error(`Missing pnpm lockfile pin for ${name}@${spec}.`)
+      }
       const path =
         pin.context === undefined
           ? packageDirectory(name, pin, stores, contexts)

@@ -102,7 +102,7 @@
     "repository": "nitrojs/nitro",
     "commit": "f247103a3b6af17595e98036c8d08ed4db401fe9",
     "entry": "",
-    "surface": "Offline project script with external runtime packages"
+    "surface": "Automatic source bundle with locked pnpm runtime packages"
   },
   {
     "language": "JavaScript/TypeScript",

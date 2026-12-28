@@ -25,6 +25,13 @@ type Artifact struct {
 	File         string         `json:"file,omitempty"`
 	Sources      []sourceFact   `json:"sources,omitempty"`
 	Mappings     []byte         `json:"mappings,omitempty"`
+	// Size and Vendor describe a script. The rest comes from a lockfile, license
+	// report or bundler metafile.
+	Size     int64         `json:"size,omitempty"`
+	Vendor   bool          `json:"vendor,omitempty"`
+	Outputs  []outputFact  `json:"outputs,omitempty"`
+	Versions []versionFact `json:"versions,omitempty"`
+	Report   bool          `json:"report,omitempty"`
 }
 
 type boundaryFact struct {
@@ -52,11 +59,14 @@ const reuseLimit = 1 << 20
 // are left unread so the tar reader can skip them without an extra copy.
 func (s *Scanner) Scan(ctx context.Context, name string, size int64, src io.Reader) (*Artifact, error) {
 	generated, isMap := strings.CutSuffix(name, ".map")
-	if size <= 0 || !javascript(generated) {
+	if size <= 0 || !javascript(generated) && !metadataFile(name) {
 		return nil, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !javascript(generated) {
+		return s.scanMetadata(ctx, name, size, src)
 	}
 	if isMap && size > maxMapBytes {
 		// A later layer may remove this file. Keep the error until the final
@@ -84,7 +94,7 @@ func (s *Scanner) Scan(ctx context.Context, name string, size int64, src io.Read
 	if isMap {
 		// Slashes may be escaped in JSON, and Unicode escapes may
 		// conceal the marker entirely.
-		if !bytes.Contains(data, []byte(".bun")) && !bytes.Contains(data, []byte(`\u`)) {
+		if !bytes.Contains(data, []byte("node_modules")) && !bytes.Contains(data, []byte(`\u`)) {
 			return nil, nil
 		}
 		if s.decode == nil {
@@ -101,6 +111,8 @@ func (s *Scanner) Scan(ctx context.Context, name string, size int64, src io.Read
 		return &a, nil
 	}
 
+	a.Size = size
+	a.Vendor = vendorParts(name) != nil && (size > vendorFileLimit || !facade.Match(data))
 	var widths lineWidths
 	found := func(source string, line int) {
 		a.Boundaries = append(a.Boundaries, boundaryFact{Source: source, Line: line})
@@ -108,7 +120,7 @@ func (s *Scanner) Scan(ctx context.Context, name string, size int64, src io.Read
 	if data != nil {
 		widths.encoded = make([]byte, 0, bytes.Count(data, []byte{'\n'})+1)
 		widths.Write(data)
-		if bytes.Contains(data, bunMarker) {
+		if bytes.Contains(data, moduleMarker) {
 			input.reader = bytes.NewReader(data)
 			reader := s.buffered(input)
 			defer reader.Reset(nil)
@@ -134,9 +146,6 @@ func (s *Scanner) Scan(ctx context.Context, name string, size int64, src io.Read
 		if widths.column != 0 {
 			a.Widths = binary.AppendUvarint(a.Widths, widths.column)
 		}
-	}
-	if len(a.Widths) == 0 && len(a.Boundaries) == 0 {
-		return nil, nil
 	}
 	return &a, nil
 }
@@ -202,6 +211,21 @@ func (w *lineWidths) Write(data []byte) (int, error) {
 // Document resolves mapping-only evidence against the generated JavaScript
 // that survived layer replacement, then emits the same CycloneDX as Record.
 func Document(files map[string]*Artifact) ([]byte, error) {
+	return DocumentForBuild(files, Build{})
+}
+
+// Build describes how the scanned files came about.
+type Build struct {
+	// Versions lists every installed version of each npm package by name. They
+	// complete evidence without a version, and add no packages of their own.
+	Versions map[string][]string `json:"versions"`
+	// Copied lists scripts and source maps that the build took from a package
+	// unchanged. Neither its installation nor its reports describe their content.
+	Copied []string `json:"copied"`
+}
+
+// DocumentForBuild is Document with knowledge of the build.
+func DocumentForBuild(files map[string]*Artifact, build Build) ([]byte, error) {
 	r := recorder{packages: make(map[identity]map[evidence]struct{})}
 	for name, a := range files {
 		if a == nil {
@@ -218,9 +242,7 @@ func Document(files map[string]*Artifact) ([]byte, error) {
 			}
 		}
 		for _, b := range a.Boundaries {
-			if pkg, ok := locator(b.Source); ok {
-				r.add(pkg, evidence{Path: "/" + name, Kind: "bun-module-boundary", Source: b.Source, Line: b.Line})
-			}
+			r.addBoundary(name, b)
 		}
 		if !isMap || len(a.Sources) == 0 {
 			continue
@@ -231,11 +253,17 @@ func Document(files map[string]*Artifact) ([]byte, error) {
 			mapped = matchPositions(a.Mappings, js.Widths)
 		}
 		for _, fact := range a.Sources {
-			if pkg, ok := locator(fact.Source); ok {
+			if pkg, ok := packageOf(fact.Source); ok {
 				r.addSource(name, pkg, fact, mapped[fact.Index])
 			}
 		}
 	}
+	resolve(r.packages, files, build, func(name string) (int64, bool) {
+		if a := files[name]; a != nil && javascript(name) {
+			return a.Size, true
+		}
+		return 0, false
+	})
 	return encodeDocument(context.Background(), r.packages, nil)
 }
 

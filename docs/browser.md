@@ -40,7 +40,7 @@ Bomscan saves the generated inventories with the build options and commit, then 
 
 A [browser build](#browser-builds) resolves the selected revision or default branch to one commit. The browser verifies each file against its Git blob ID and rechecks cached Git blobs and npm tarballs before use. A truncated Git tree stops the scan. Go and JavaScript builds read up to 10,000 files and 192 MiB from the selected directory and stop at Git submodules.
 
-For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Auto** can [bundle the source instead](#libraries-built-by-a-compiler). Set an entry point to skip scripts and runtime assembly.
+For Go, JavaScript and TypeScript, Bomscan reads the Dockerfile to find a Go or esbuild target and a package script such as `npm run package` or `pnpm build:docker`. A single script can use its stage’s argument and environment defaults and local file copies after `COPY . .`. If no script is selected, Bomscan looks for `build` in `package.json`. For a library, **Auto** can [bundle the source instead](#libraries-built-by-a-compiler) or [combine it with the locked dependencies](#pnpm-libraries-with-other-build-scripts). Set an entry point to skip scripts and runtime assembly.
 
 **Auto** and **Skip** stop after ten minutes, including downloads and scanning but not the time a question waits for your answer. If the limit expires, the tab releases the worker. Try a smaller project directory or a specific entry. **Run** allows a longer build. A large Next.js production build can take over an hour.
 
@@ -117,16 +117,37 @@ Bomscan reads `build`, its `pre` and `post` scripts and the package scripts they
 - The scripts expand to at most 100 commands and script calls.
 - The project has no root Dockerfile, `go.mod` or `start` script. Those can need the generated files.
 
-Any other command, such as a copy from outside `dist` or inline code that loads a project file, makes Bomscan run the script. So does a quoted compiler argument or a shell operator except `&&`. If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
+Any other command, such as a copy from outside `dist` or inline code that loads a project file, needs the script. So does a quoted compiler argument or a shell operator except `&&`. Bomscan then runs it unless the library qualifies for the [pnpm scan](#pnpm-libraries-with-other-build-scripts). If esbuild cannot bundle the source, for example because a generated file is missing, Bomscan logs the error and runs the script. The coverage text below the result names the bundled source entry or says that the project script generated the files.
 
 Choose **Run** to scan the files that the script generates.
+
+### pnpm libraries with other build scripts
+
+A build script that runs project code can take many minutes in the emulated guest. For a public pnpm library, **Auto** skips it and saves two results.
+
+- The `.dependencies.tar` archive and its SBOM cover the locked runtime dependencies of the root package for Linux arm64 with musl. Bomscan verifies each npm archive against its SHA-512 digest and keeps the package manifests and native Node addons. It follows linked workspaces, but skips development dependencies, optional peers that only development dependencies provide and workspaces that are linked only as peers.
+- The `.tar` archive and its SBOM cover the bundled source entry.
+
+Neither result includes files that the script would generate. A published library can also contain code that its build copies from development dependencies. Choose **Run** to scan the generated files.
+
+Bomscan uses this scan if all of these are true:
+
+- `package.json` declares `exports`, `module` or `main`, has no `start` script and isn't private.
+- `package.json` declares an exact pnpm version, and the project has a pnpm v9 lockfile without patched or configuration dependencies. An npm lockfile takes precedence.
+- The lockfile lists at least one runtime package from the npm registry.
+- Bomscan finds a source entry outside `dist` and the workspace packages.
+- The project has no root Dockerfile or `go.mod`.
+
+Bomscan checks the runtime dependencies declared by the root and linked workspaces against the lockfile. If a dependency is missing, a package cannot be verified or esbuild cannot bundle the source with locked versions, Bomscan logs the error and runs the script.
+
+When a pnpm library runs its build script, the generated files can import packages without recording their versions. For a public root package with a library entry and no start script, Dockerfile or Go build, Bomscan also saves a separate `.dependencies.tar` and SBOM. These contain verified manifests for the root package's runtime dependencies in the Linux arm64 musl guest. Bomscan follows linked workspaces and skips development dependencies. The **Resolved** category includes these versions even if the library leaves them out of its generated files.
 
 ### Project scripts
 
 The browser verifies npm tarballs against their SHA-512 digests. The project runs in a Linux arm64 guest without a network interface. Installation skips dependency lifecycle hooks. Missing integrity records, native extensions and unsupported network operations can stop a build.
 
 - For npm lockfiles v2 and v3, the guest runs the script with Bun. Projects without declared dependencies can run without a lockfile. Bun and the runtime libraries cost about 40 MiB on the first run.
-- For pnpm lockfiles v9, Bomscan can read a separate first YAML document for the package manager. Declare an exact pnpm version in `packageManager` or `engines.pnpm`. A small runner in the guest handles `pnpm run`, including `/pattern/` selectors, and `pnpm exec`, because pnpm itself takes about half a minute to start there. If a script needs another pnpm command or the project configures how pnpm runs scripts, the browser loads the verified Linux arm64 musl pnpm executable, which that release must publish. For example, pnpm 12.3.4 adds about 18 MB. The installer uses browser memory for up to 1.5 GiB of expanded dependencies. It supports registry packages and local workspace links. pnpm runs offline. With a workspace manifest, pnpm builds can use up to 3.5 GiB of guest memory. Other project scripts keep the 1 GiB limit. For Prisma client generation it can use the schema Wasm binary that ships with the CLI.
+- For pnpm lockfiles v9, Bomscan can read a separate first YAML document for the package manager. Declare an exact pnpm version in `packageManager` or `engines.pnpm`. A small runner in the guest handles `pnpm run`, including `/pattern/` selectors, and `pnpm exec`, because pnpm itself takes about half a minute to start there. With `shellEmulator`, the runner starts the commands of simple scripts itself. These scripts contain only commands joined by `&&`, plain or quoted arguments and variable assignments such as `NODE_ENV=production` before a command. If a script uses other shell syntax or shell builtins with `shellEmulator`, needs another pnpm command, or the project configures the script shell, Node options or `pre` and `post` scripts, the browser loads the verified Linux arm64 musl pnpm executable, which that release must publish. For example, pnpm 12.3.4 adds about 18 MB. The installer uses browser memory for up to 1.5 GiB of expanded dependencies. It supports registry packages and local workspace links. pnpm runs offline. With a workspace manifest, pnpm builds can use up to 3.5 GiB of guest memory. Other project scripts keep the 1 GiB limit. For Prisma client generation it can use the schema Wasm binary that ships with the CLI.
 
 ### Files requested by scripts and Dockerfiles
 
@@ -144,6 +165,14 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 
 - **Go** uses `go list` for Linux amd64 to find a root command or a single command under `cmd/`. For a project with several commands, specify a directory such as `cmd/server`. Every build mode uses the selected command’s dependency graph with cgo disabled. Bomscan encodes the module versions in a scan-only `.buildinfo.elf` file. It skips compilation and linking, so the file cannot run and the scan does not prove that the project compiles. The driver uses vendored modules or reads the public Go module mirror in read-only module mode. When a ZIP redirects to storage the browser cannot read, the tab can reconstruct it from the upstream commit. It verifies GitHub and GitLab files against the Git tree. The browser caches GitLab tree pages and file sizes by commit so a retry can reuse that metadata even after a download fails. Go verifies module checksums before the scanner reads individual files from the compressed archive. Missing generated files, private dependencies, rate limits and toolchain mismatches can stop a build.
 - **TypeScript and JavaScript** build scripts export new and changed regular files as a tar archive. The archive keeps the build paths. When the final Dockerfile stage copies a new output directory from the script stage, the archive includes hidden files and bundled dependencies under that directory. For example, `COPY --from=build /app/.next/standalone ./` selects `.next/standalone/` when the script runs in `/app` after `COPY . .`. This leaves out sibling caches and the workspace’s `node_modules`. The archive preserves relative symlinks that point directly to exported files or directories inside the same new output directory. It skips other symlinks. Bomscan limits each script archive to 50,000 entries including links and 512 MiB including tar headers. Generated files passed to the Go scanner still have a 10,000-file and 192 MiB limit. For explicit entries, [libraries built by a compiler](#libraries-built-by-a-compiler) and projects without a runnable project script, Bomscan discovers source files from manifests, workspace sources, conventional entry points and literal Rollup or tsup configurations. You can specify comma-separated files such as `src/index.ts,src/cli.ts`. This path fetches imported packages and their declared dependencies from npm and checks SHA-512 digests. Only bundled packages enter the SBOM, including a declared dependency that a package loads in a `try` block. It selects compatible versions from supported npm, pnpm or Yarn v1 lockfile records or registry metadata. esbuild emits bundles and source maps in the isolated guest. It skips dynamic configuration, type checking and framework packaging. Builds ignore committed `node_modules` directories, such as test fixtures, and install packages from the registry instead.
+
+### Bundled JavaScript dependencies
+
+Choose **Run** to scan the files a project generates. When **Auto** skips the project script, Bomscan scans its own source bundle. The two builds can include different packages. A library can ship code in its build tools that an application using the library leaves out.
+
+The browser keeps generated `.vite/license.md` and `.vite/license.json` reports alongside the JavaScript output. A report can help identify a version when the bundle also contains evidence for that package. A license entry alone does not add a component to the SBOM.
+
+For npm and pnpm script builds, Bomscan reads the installed package versions before the script runs. It can use those versions to identify code in the generated files, including code copied from a development dependency. When Bomscan recognizes a prebuilt script or source map copied unchanged from the repository or an installed package, it avoids assigning the application's dependency versions to that copy. The version list stays outside the downloaded tar. A scan of that tar alone can identify fewer packages, so keep its SBOM as well.
 
 ### Runtime filesystems
 

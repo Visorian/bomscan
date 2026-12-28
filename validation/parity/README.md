@@ -1,6 +1,6 @@
 # Compare native and browser builds locally
 
-Run from the repository root on Linux x86-64. The suite needs Git, Bun, Chromium, Go, pnpm, Python 3.11 or newer, uv and the [native engine prerequisites](../../docs/engine.md#computed-image-sboms). The Rust cases use Nix store outputs available locally or from a configured cache. The runner downloads source and build inputs. Allow several minutes for Nitro alone.
+Run from the repository root on Linux x86-64. The suite needs Git, Bun, Chromium, Go, pnpm, Python 3.11 or newer, uv and the [native engine prerequisites](../../docs/engine.md#computed-image-sboms). The Rust cases use Nix store outputs available locally or from a configured cache. The runner downloads source and build inputs. Allow several minutes for Umami’s Next.js build.
 
 Build the engine and browser assets from the checkout you want to test.
 

@@ -3,7 +3,12 @@ import assert from 'node:assert/strict'
 
 import { MemoryFs } from 'unkernel/web'
 
-import { generatedFiles, hasProjectBuild, stageFiles } from '../pilot/project-script.ts'
+import {
+  copiedScripts,
+  generatedFiles,
+  hasProjectBuild,
+  stageFiles,
+} from '../pilot/project-script.ts'
 import { targetFor } from '../pilot/target.ts'
 
 const encoder = new TextEncoder()
@@ -167,6 +172,39 @@ test('exports generated deployment trees only below paths copied from the build 
   )
 })
 
+test('exports Vite license reports without other private files or Go inputs', () => {
+  const src = new MemoryFs()
+  const files = new Map([['old/.vite/license.md', encoder.encode('unchanged')]])
+  for (const path of [
+    'dist/main.js',
+    'dist/.vite/license.md',
+    'packages/web/dist/.vite/license.json',
+    'dist/.vite/manifest.json',
+    'dist/.vite/deps/license.md',
+    'dist/.hidden/license.md',
+    'linked/.vite/cache.js',
+    'file/.vite',
+    '.vite/deps/dep.js',
+    '.site/.vite/license.md',
+    'node_modules/.vite/license.md',
+    'node_modules/lib/dist/.vite/license.md',
+  ]) {
+    src.writeFile(path, 'generated')
+  }
+  src.writeFile('old/.vite/license.md', 'unchanged')
+  src.writeFile('.site/server/app.js', 'bundle')
+  src.writeLink('linked/.vite/license.md', '../../dist/main.js')
+  src.writeLink('alias/.vite', '../dist/.vite')
+  const reports = ['dist/.vite/license.md', 'dist/main.js', 'packages/web/dist/.vite/license.json']
+  const js = generatedFiles(src, files, false)
+  assert.deepEqual([...js.files].toSorted(), reports)
+  assert.deepEqual(js.links, [])
+  const selected = generatedFiles(src, files, false, ['.site/server'])
+  assert.deepEqual([...selected.files].toSorted(), ['.site/server/app.js', ...reports])
+  assert.deepEqual(selected.links, [])
+  assert.deepEqual([...generatedFiles(src, files, true).files], ['dist/main.js'])
+})
+
 test('keeps relative links to exported files and directories within a new deployment tree', () => {
   const src = new MemoryFs()
   src.writeFile('.out/server/store/example/package.json', '{"name":"example","version":"1.0.0"}')
@@ -203,4 +241,46 @@ test('allows large script exports while keeping the Go input count bounded', () 
     src.writeFile(`dist/${String(index)}`, '')
   }
   assert.throws(() => generatedFiles(src, files, false), archiveFileLimit)
+})
+
+test('finds generated scripts and maps copied from the repository or installed packages by content', async () => {
+  const root = 'node_modules/.pnpm/'
+  const source = new MemoryFs()
+  const lib = `${root}0/node_modules/lib/dist`
+  source.writeFile(`${lib}/lib.umd.js`, 'prebuilt')
+  source.writeFile(`${lib}/lib.umd.js.map`, '{"version":3}')
+  source.writeFile(`${lib}/main.js`, 'original')
+  source.writeFile(`${lib}/edited.js`, 'before')
+  source.writeFile(`${lib}/style.css`, 'body{}')
+  source.writeFile(`${lib}/empty.js`, '')
+  const started = Date.now()
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5)
+  })
+  // The build edits a package and keeps its own output in a cache.
+  source.writeFile(`${lib}/edited.js`, 'edited')
+  source.writeFile(`${root}0/node_modules/tool/.cache/app.js`, 'compiled')
+  source.writeFile('node_modules/.cache/app.js', 'compiled')
+  const outputs = {
+    'dist/vendored.js': 'checked in',
+    'dist/vendor.js': 'prebuilt',
+    'public/renamed.mjs': 'prebuilt',
+    'dist/vendor.js.map': '{"version":3}',
+    'dist/main.js': 'modified',
+    'dist/edited.js': 'edited',
+    'dist/app.js': 'compiled',
+    'dist/style.css': 'body{}',
+    'dist/empty.js': '',
+  }
+  for (const [path, text] of Object.entries(outputs)) {
+    source.writeFile(path, text)
+  }
+  const inputs = new Map([['public/original.js', encoder.encode('checked in')]])
+  const copied = await copiedScripts(source, Object.keys(outputs), source, root, started, inputs)
+  assert.deepEqual(copied.toSorted(), [
+    'dist/vendor.js',
+    'dist/vendor.js.map',
+    'dist/vendored.js',
+    'public/renamed.mjs',
+  ])
 })

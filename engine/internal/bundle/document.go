@@ -26,6 +26,11 @@ type evidence struct {
 	SourceIndex   *int   `json:"sourceIndex,omitempty"`
 	SHA256        string `json:"sha256,omitempty"`
 	GeneratedPath string `json:"generatedPath,omitempty"`
+	// Supporting marks evidence that relies on file names, or on a lockfile or
+	// installation for the version: a script built elsewhere may contain
+	// another one. VersionSource is set when Source has no version.
+	Supporting    bool   `json:"supporting,omitempty"`
+	VersionSource string `json:"versionSource,omitempty"`
 }
 type property struct {
 	Name  string `json:"name"`
@@ -54,6 +59,8 @@ type recorder struct {
 	scanBuf     []byte
 	mapReader   *bufio.Reader
 	mapDecode   []byte
+	files       map[string]*Artifact
+	scanner     Scanner
 }
 
 func encodeDocument(ctx context.Context, packages map[identity]map[evidence]struct{}, represented map[identity]bool) ([]byte, error) {
@@ -114,6 +121,16 @@ func (r *recorder) add(pkg identity, file evidence) {
 	}
 	r.packages[pkg][file] = struct{}{}
 }
+func (r *recorder) addBoundary(name string, fact boundaryFact) {
+	if pkg, ok := packageOf(fact.Source); ok {
+		kind := "module-boundary"
+		if _, bun := locator(fact.Source); bun {
+			kind = "bun-module-boundary"
+		}
+		r.add(pkg, evidence{Path: "/" + name, Kind: kind, Source: fact.Source, Line: fact.Line})
+	}
+}
+
 func (pkg identity) purl() string {
 	parts := strings.Split(pkg.name, "/")
 	for i := range parts {

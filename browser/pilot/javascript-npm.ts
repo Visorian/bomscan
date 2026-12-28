@@ -25,6 +25,15 @@ export function packageAt(files: Files, path: string): Manifest {
   return raw ? fields(parse(decoder.decode(raw))) : new Map()
 }
 
+/** A published library. Its generated files can leave runtime dependencies external. */
+export function publicLibrary(root: Manifest): boolean {
+  return (
+    root.get('private') !== true &&
+    optional(root.get('scripts'), fields)?.has('start') !== true &&
+    ['exports', 'module', 'main'].some((key) => root.has(key))
+  )
+}
+
 export function requirement(manifest: Manifest, name: string): string | null {
   for (const section of [
     'dependencies',
