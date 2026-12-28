@@ -9,7 +9,13 @@ import type { Row, SortFn } from '@tanstack/vue-table'
 import { computed, watch } from 'vue'
 
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { computedServices, severityRank, tierRank } from '../../utils/findings-order.ts'
+import {
+  evidenceLabels,
+  evidenceOf,
+  computedServices,
+  severityRank,
+  tierRank,
+} from '../../utils/findings-order.ts'
 import { nextSort, sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import {
@@ -128,7 +134,6 @@ function where(row: FindingRow): string {
   return [...images, ...lockfiles].join(', ')
 }
 
-const tierLabels = { dev: 'Dev only', image: 'In an image', runtime: 'Runtime' } as const
 const observationLabels = {
   'not-observed': 'not seen in an image',
   observed: '',
@@ -140,8 +145,8 @@ const observationLabels = {
   <div class="findings-table-wrap">
     <table class="findings-table">
       <caption class="visually-hidden">
-        Findings, in images first, then runtime, then dev only, each by severity. Column headers
-        sort.
+        Findings, shipped first, then resolved, then declared for runtime or development, each by
+        severity. Column headers sort.
       </caption>
       <thead>
         <tr v-for="group in table.getHeaderGroups()" :key="group.id">
@@ -216,8 +221,12 @@ const observationLabels = {
           </td>
           <td class="col-where">
             <span
-              >{{ tierLabels[row.original.exposure.tier]
-              }}<template v-if="observationLabels[row.original.exposure.observation]"
+              >{{ evidenceLabels[evidenceOf(row.original.exposure.tier)]
+              }}<template
+                v-if="
+                  row.original.exposure.tier !== 'resolved' &&
+                  observationLabels[row.original.exposure.observation]
+                "
                 >, {{ observationLabels[row.original.exposure.observation] }}</template
               ></span
             >

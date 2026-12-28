@@ -37,6 +37,12 @@ interface Filter {
   readonly options: readonly Option<string, number | null>[]
 }
 
+const descriptions = {
+  declared: 'In a lockfile',
+  resolved: 'Dependency graph or artifact',
+  shipped: 'In an image inventory',
+}
+
 const filters = computed((): Filter[] => [
   {
     all: 'All repositories',
@@ -106,6 +112,27 @@ function choose(facet: Facet, event: Event): void {
       >
     </fieldset>
     <slot name="trail" />
+  </div>
+  <div class="evidence-filter" role="group" aria-label="Filter advisories by evidence">
+    <button
+      v-for="option in facets.evidence"
+      :key="option.value"
+      type="button"
+      :aria-pressed="option.picked"
+      :disabled="option.count === 0 && !option.picked"
+      @click="emit('pick', 'evidence', option.picked ? null : option.value)"
+    >
+      <span
+        >{{ option.label }}
+        <b
+          >{{ option.count
+          }}<span class="visually-hidden">
+            {{ option.count === 1 ? 'advisory' : 'advisories' }}</span
+          ></b
+        ></span
+      >
+      <span>{{ descriptions[option.value] }}</span>
+    </button>
   </div>
   <div
     v-if="active.length || search"

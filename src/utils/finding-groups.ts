@@ -13,7 +13,7 @@ import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts
 import type { RemediationState } from '../../shared/remediation-model.ts'
 import { remediationRank } from '../components/findings/finding-row.ts'
 import { severityCounts } from './findings-filters.ts'
-import { exposure, releasedFix, severityRank, tierRank } from './findings-order.ts'
+import { tierOf, imageEvidence, releasedFix, severityRank, tierRank } from './findings-order.ts'
 import type { Tier } from './findings-order.ts'
 import { isRelease } from './releases.ts'
 
@@ -46,9 +46,9 @@ interface FindingGroup {
   /** The most severe advisory's severity. */
   readonly severity: Severity
   readonly severities: Readonly<Record<Severity, number>>
-  /** The most exposed place it occurs: an image before a runtime lockfile before a dev one. */
+  /** The most exposed place it occurs: image, resolved dependency, runtime or dev declaration. */
   readonly tier: Tier
-  /** Image services that ship it. */
+  /** Sources at the strongest evidence level. */
   readonly services: readonly string[]
   /** Lockfiles that declare it, with the dependency types recorded in each. */
   readonly lockfiles: readonly FindingLocation[]
@@ -187,7 +187,7 @@ function groupFindings(
     }
     const repository = byName.get(first.repository)
     const tier = ordered
-      .map((finding) => exposure(finding, repository).tier)
+      .map((finding) => tierOf(finding, repository))
       .reduce((best, next) => (tierRank[next] < tierRank[best] ? next : best))
     const places = ordered.flatMap((finding) => finding.locations)
     const lockfiles = new Map<string, FindingLocation>()
@@ -208,7 +208,15 @@ function groupFindings(
         remediation: commonRemediation(ordered),
         repository: first.repository,
         services: [
-          ...new Set(places.filter((place) => place.kind === 'image').map((place) => place.path)),
+          ...new Set(
+            places
+              .filter(
+                (place) =>
+                  place.kind === 'image' &&
+                  (tier !== 'image' || imageEvidence(repository, place.path)),
+              )
+              .map((place) => place.path),
+          ),
         ],
         severities: severityCounts(ordered),
         severity: first.severity,

@@ -8,7 +8,7 @@ import { groupFix, groupKey } from './finding-groups.ts'
 import type { GroupFix } from './finding-groups.ts'
 import { dependencyLabel, fixLabels, scopeLabels } from './findings-filters.ts'
 import type { Picks } from './findings-filters.ts'
-import { plural, severities, severityRank } from './findings-order.ts'
+import { imageEvidence, plural, severities, severityRank } from './findings-order.ts'
 import { pseudoCommit } from './releases.ts'
 
 const findingsPrompt = `Investigate whether and how these vulnerabilities can be fixed: {scope}.
@@ -28,28 +28,46 @@ const ratings: Readonly<Record<Severity, string>> = {
  * What the picks and the search select, such as "the 3 high advisories with runtime scope in
  * example/app".
  */
-function promptScope(count: number, picks: Picks, search = ''): string {
+function promptScope(
+  count: number,
+  picks: Picks,
+  repositories: readonly FeedRepository[],
+  search = '',
+): string {
   const rated = picks.severity === null ? '' : `${ratings[picks.severity]} `
   const filtered = search !== '' || Object.values(picks).some((value) => value !== null)
-  const service = picks.service?.split(' ')
+  const service = repositories.find(
+    (entry) => picks.service?.startsWith(`${entry.repository} `) === true,
+  )
+  const path = service && picks.service?.slice(service.repository.length + 1)
+  let source = ''
+  if (service && path !== undefined) {
+    source = imageEvidence(service, path)
+      ? ` that ship in the ${path} image of ${service.repository}`
+      : ` resolved in ${path} of ${service.repository}`
+  }
   return [
     `${filtered ? 'the' : 'all'} ${plural(count, `${rated}advisory`, `${rated}advisories`)}`,
     picks.ecosystem === null ? '' : ` in ${picks.ecosystem} packages`,
     picks.scope === null ? '' : ` (${scopeLabels[picks.scope].toLowerCase()})`,
     picks.fix === null ? '' : ` (${fixLabels[picks.fix].toLowerCase()})`,
-    service === undefined
-      ? ''
-      : ` that ship in the ${service.slice(1).join(' ')} image of ${service[0] ?? ''}`,
+    picks.evidence === null ? '' : ` (${picks.evidence})`,
+    source,
     picks.repository === null || service !== undefined ? '' : ` in ${picks.repository}`,
     search === '' ? '' : ` that match "${search}"`,
   ].join('')
 }
 
-function where(finding: FeedFinding): string {
+function where(finding: FeedFinding, repository: FeedRepository | undefined): string {
   const images = finding.locations.filter((place) => place.kind === 'image')
+  const shipped = images.filter((place) => imageEvidence(repository, place.path))
+  const resolved = images.filter((place) => !imageEvidence(repository, place.path))
   const lockfiles = finding.locations.filter((place) => place.kind === 'lockfile')
   return [
-    images.length === 0 ? '' : `ships in ${images.map((place) => place.path).join(', ')}`,
+    shipped.length === 0 ? '' : `ships in ${shipped.map((place) => place.path).join(', ')}`,
+    resolved.length === 0
+      ? ''
+      : `resolved in ${resolved.map((place) => place.path).join(', ')} (image presence unconfirmed)`,
     ...lockfiles.map((place) => `${dependencyLabel(place)} in ${place.path}`),
   ]
     .filter((part) => part !== '')
@@ -108,9 +126,7 @@ function promptFindings(
     const key = groupKey(finding)
     groups.set(key, [...(groups.get(key) ?? []), finding])
   }
-  const branches = new Map(
-    repositories.map((entry) => [entry.repository, entry.position?.branch ?? 'the default branch']),
-  )
+  const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
   return [...groups.values()]
     .map((group) => {
       const ordered = group.toSorted(
@@ -135,8 +151,8 @@ function promptFindings(
         .flatMap((finding) => (finding.cves.length > 0 ? finding.cves : [finding.advisory]))
         .join(', ')
       return [
-        `- ${sample.repository}: ${sample.name} ${sample.version} (${sample.ecosystem}; ${where(sample)}): ${counts}. ${fix}`,
-        branchNote(group, branches.get(sample.repository) ?? 'the default branch'),
+        `- ${sample.repository}: ${sample.name} ${sample.version} (${sample.ecosystem}; ${where(sample, byName.get(sample.repository))}): ${counts}. ${fix}`,
+        branchNote(group, byName.get(sample.repository)?.position?.branch ?? 'the default branch'),
         ignored.length === 0 ? '' : ` CI ignores ${ignored.join(', ')}.`,
         ` ${names}`,
       ].join('')
@@ -158,7 +174,7 @@ function investigationPrompt(
 ): string {
   return fillPrompt(findingsPrompt, {
     findings: promptFindings(findings, repositories),
-    scope: promptScope(findings.length, picks, search),
+    scope: promptScope(findings.length, picks, repositories, search),
   })
 }
 
