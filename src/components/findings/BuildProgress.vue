@@ -83,17 +83,19 @@ watch(
     </template>
   </dialog>
   <div v-if="expanded || build.errors.value.length" class="build-progress">
+    <progress
+      v-if="expanded && build.running.value"
+      aria-label="Build progress"
+      max="100"
+      :value="build.progress.value"
+    />
     <template v-if="!build.waiting.value">
-      <progress
-        v-if="build.running.value"
-        aria-label="Build progress"
-        max="100"
-        :value="build.progress.value"
-      />
       <p v-if="build.status.value" role="status" class="build-status">
         <AppIcon v-if="build.running.value" name="refresh" class="spinning" />
         <AppIcon v-else-if="build.progress.value === 100" name="check" />
-        <strong v-if="build.running.value && build.name.value">{{ build.name.value }}</strong>
+        <strong v-if="build.running.value && build.name.value" :title="build.name.value">{{
+          build.name.value
+        }}</strong>
         <span :title="build.status.value">{{ build.status.value }}</span>
       </p>
     </template>
@@ -206,39 +208,21 @@ pre {
   justify-content: flex-end;
   gap: 8px;
 }
-progress {
-  display: block;
-  width: 100%;
-  height: 6px;
-  border: 0;
-  border-radius: 3px;
-  overflow: hidden;
-  appearance: none;
-  background: var(--sunken);
-  accent-color: var(--accent);
-}
-progress::-webkit-progress-bar {
-  background: var(--sunken);
-}
-progress::-webkit-progress-value {
-  background: var(--accent);
-}
-progress::-moz-progress-bar {
-  background: var(--accent);
-}
 .build-status {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 /* One line keeps the card's height while messages change. */
-.build-status span {
+.build-status span,
+.build-status strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .build-status strong {
+  max-width: 45%;
   flex-shrink: 0;
 }
 .build-status svg {

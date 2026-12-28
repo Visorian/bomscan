@@ -152,9 +152,15 @@ const eventTime = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' })
       <span v-if="refresh.running || build.running.value" class="scan-inputs scan-live">
         <AppIcon name="refresh" class="spinning" />
         <span role="status" :title="progress">{{ progress }}</span>
-        <span v-if="build.running.value" class="scan-duration"
-          >{{ Math.round(build.progress.value) }}%</span
-        >
+        <span v-if="build.running.value" class="scan-duration">
+          <progress
+            v-if="!expanded"
+            aria-label="Build progress"
+            max="100"
+            :value="build.progress.value"
+          />
+          {{ Math.round(build.progress.value) }}%
+        </span>
         <span v-else class="scan-duration">
           <span v-if="refresh.activity?.total && refresh.activity.total > 1">
             {{ refresh.activity.current }} of {{ refresh.activity.total }}
