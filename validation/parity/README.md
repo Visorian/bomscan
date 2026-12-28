@@ -26,14 +26,16 @@ The runner uses `chromium` on PATH unless you set `PLAYWRIGHT_MCP_EXECUTABLE_PAT
 
 Both paths use the Git revision in the manifest. A loopback server serves its Git tree and files to the production browser worker. The worker still verifies the blobs. The native path prepares artifacts separately and runs `bomscan-engine build` with the native cataloger on a scratch image containing just those artifacts. This isolates package coverage from upstream Dockerfiles, base images and deployment settings. Unlocked dependencies can change between runs.
 
-| Group                 | Native image contents                                                                                 | Browser input                                                                          |
-| --------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Go                    | Linux amd64 executable, CGO disabled                                                                  | Same command and Go version, build metadata only                                       |
-| JavaScript/TypeScript | Bun Node bundle with source maps, or pnpm production install for Nitro and Nuxt                       | Selected entry, project script or workspace                                            |
-| Python                | Wheels installed by uv for CPython 3.14.10                                                            | uv, Pipenv, Poetry or requirements file with Linux markers                             |
-| Rust                  | Nix cargo-auditable executable verified against the [reference hashes](../public/browser-parity.json) | Cargo.lock across targets and features, then the same executable as a separate control |
+| Group                 | Native image contents                                                                                 | Browser input                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| Go                    | Linux amd64 executable, CGO disabled                                                                  | Go build metadata with an explicit command or automatic Dockerfile selection             |
+| JavaScript/TypeScript | Bun Node bundle with source maps, or pnpm production install for Nitro, Nuxt and Umami                | Selected entry, automatic module resolution, project script, workspace or Next.js runner |
+| Python                | Wheels installed by uv for CPython 3.14.10                                                            | uv, Pipenv, Poetry or requirements file with Linux markers                               |
+| Rust                  | Nix cargo-auditable executable verified against the [reference hashes](../public/browser-parity.json) | Cargo.lock across targets and features, then the same executable as a separate control   |
 
-The browser cannot compile Rust. The primary Rust comparison measures lockfile coverage against a packaged build. The `sameBinary` comparison removes that input difference. Neither path compiles the Rust source from scratch.
+Umami exercises automatic Next.js tracing and reconstruction of the Alpine runner. Its native comparison covers the production dependency install, which excludes that base and can include packages absent from the traced output. The Nuxt OIDC case leaves the browser entry blank to check discovery of the source module when the generated export is missing.
+
+The browser cannot compile Rust. The primary Rust comparison measures lockfile coverage against a packaged build. The `sameBinary` comparison removes that input difference. Each scanner must also match the reference digest of the complete embedded list, including duplicate entries and local crates. The report separates this count (`embedded`) from versions eligible for advisory matching (`packages`). Neither path compiles the Rust source from scratch.
 
 ## Reading the results
 

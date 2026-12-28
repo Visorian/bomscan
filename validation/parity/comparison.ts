@@ -1,4 +1,14 @@
 import type { PackageIdentity } from '../../packages/matching/src/index.ts'
+import { array, fields, string } from '../../shared/json.ts'
+
+export function embeddedComponents(sbom: unknown): string[] {
+  return array(fields(sbom).get('components'))
+    .map((item) => {
+      const component = fields(item)
+      return `${string(component.get('name'))}@${string(component.get('version'))}`
+    })
+    .toSorted()
+}
 
 const order = new Intl.Collator('en')
 const separators = /[-_.]+/gu
@@ -13,6 +23,7 @@ export function coordinates(pkg: PackageIdentity): string {
 }
 
 export interface Result {
+  embedded?: string[]
   partial?: boolean
   scope: string[]
   packages: string[]
@@ -52,5 +63,6 @@ export interface Project {
   workspace?: string
   store?: string
   buildTools?: boolean
+  automatic?: boolean
   surface: string
 }

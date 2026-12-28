@@ -4,7 +4,7 @@ import { buildTarget } from '../../browser/loader/direct-target.ts'
 import { matchPackages } from '../../browser/loader/scan.ts'
 import type { BuildRequest } from '../../shared/findings-model.ts'
 import { array, fields, parse, string } from '../../shared/json.ts'
-import { coordinates, report } from './comparison.ts'
+import { coordinates, embeddedComponents, report } from './comparison.ts'
 import type { Result } from './comparison.ts'
 
 const quiet = () => {
@@ -92,6 +92,9 @@ async function run(): Promise<Result> {
       target.packages,
       findings,
     ),
+    ...(input instanceof File
+      ? { embedded: sboms.flatMap((sbom) => embeddedComponents(sbom)) }
+      : {}),
     partial: gap !== null,
   }
 }

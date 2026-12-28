@@ -47,7 +47,7 @@ async function checkout(project: Project, dir: string) {
   await run(dir, 'git', ['checkout', '-q', '--detach', project.commit])
 }
 
-async function binary(project: Project) {
+function rustReference(project: Project) {
   const pin = reference.cases.find(
     (item) =>
       item.commit === project.commit &&
@@ -55,6 +55,11 @@ async function binary(project: Project) {
       item.binary === project.entry,
   )
   assert.ok(pin?.binarySha256 !== undefined)
+  return pin
+}
+
+async function binary(project: Project) {
+  const pin = rustReference(project)
   const output = join('/nix/store', String(project.store))
   await run(process.cwd(), 'nix', ['build', '--no-link', '--print-out-paths', output])
   const file = join(output, 'bin', project.entry)
@@ -72,9 +77,18 @@ function difference(left: string[], right: string[]) {
   return left.filter((key) => !present.has(key)).map((key) => parse(key))
 }
 
-async function attempt(action: () => Promise<Result>) {
+async function attempt(action: () => Promise<Result>, binaryProject?: Project) {
   try {
     const result = await action()
+    if (binaryProject) {
+      const expected = rustReference(binaryProject)
+      assert.ok(result.embedded)
+      assert.equal(result.embedded.length, expected.packages)
+      const digest = createHash('sha256')
+        .update(`${result.embedded.join('\n')}\n`)
+        .digest('hex')
+      assert.equal(digest, expected.commonSha256, 'Embedded component list changed')
+    }
     assert.ok(result.packages.length, 'No matchable versions')
     assert.deepEqual(result.probes, result.packages, 'An exact-version control failed')
     return result
@@ -94,7 +108,14 @@ function diff(a: Result, b: Result) {
 
 function compare(nativeResult: Outcome, browserResult: Outcome) {
   const summary = (r: Outcome) =>
-    'error' in r ? r : { scope: r.scope, packages: r.packages.length, findings: r.findings.length }
+    'error' in r
+      ? r
+      : {
+          scope: r.scope,
+          embedded: r.embedded?.length,
+          packages: r.packages.length,
+          findings: r.findings.length,
+        }
   const sides = { native: summary(nativeResult), browser: summary(browserResult) }
   if ('error' in nativeResult || 'error' in browserResult) {
     return { status: 'error', ...sides }
@@ -118,11 +139,12 @@ async function check(project: Project, work: string, client: string) {
     const { store: _store, ...rust } = project
     const artifact = binary(project)
     const [built, lock] = await Promise.all([
-      attempt(async () => await native(project, await artifact, work)),
+      attempt(async () => await native(project, await artifact, work), project),
       attempt(async () => await browser({ ...rust, entry: 'Cargo.lock' }, source, work, client)),
     ])
     const elf = await attempt(
       async () => await browser(project, await artifact, join(work, 'elf'), client),
+      project,
     )
     return { primary: compare(built, lock), sameBinary: compare(built, elf) }
   }

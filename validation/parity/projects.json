@@ -22,17 +22,17 @@
   },
   {
     "language": "Go",
-    "repository": "charmbracelet/gum",
-    "commit": "b4a8eceee6552a61d683934ff736b998e3d4c80b",
-    "entry": ".",
-    "surface": "Terminal styling and subcommands"
+    "repository": "TwiN/gatus",
+    "commit": "b3d68997e75cd4834623ce19cf0ce8ebd390ad48",
+    "entry": "",
+    "surface": "Dockerfile scratch stage, certificates and Go build metadata"
   },
   {
     "language": "Go",
-    "repository": "charmbracelet/glow",
-    "commit": "dd18503e7722868ff72c7c0bff10eeab7685dbb6",
-    "entry": ".",
-    "surface": "Markdown renderer and terminal support"
+    "repository": "gohugoio/hugo",
+    "commit": "25edd77351ed79b7d1d576d192f449f2f7d6bd59",
+    "entry": "",
+    "surface": "Automatic multi-stage Dockerfile detection and large Go module graph"
   },
   {
     "language": "Go",
@@ -122,17 +122,19 @@
   },
   {
     "language": "JavaScript/TypeScript",
-    "repository": "isaacs/node-glob",
-    "commit": "adebde64ac2cf328d3a8db66a709ea638a0bd6e7",
-    "entry": "src/index.ts",
-    "surface": "Dual CommonJS and ESM library"
+    "repository": "itpropro/nuxt-oidc-auth",
+    "commit": "2fd09ce1bb1227f197738ec11bb18e49b05fd687",
+    "entry": "src/module.ts",
+    "surface": "Automatic source selection when the published export is missing",
+    "buildTools": true,
+    "automatic": true
   },
   {
     "language": "JavaScript/TypeScript",
-    "repository": "sindresorhus/got",
-    "commit": "4167819633e1f340d1279e35a9996676dcbbc35f",
-    "entry": "source/index.ts",
-    "surface": "HTTP client with conditional dependencies"
+    "repository": "umami-software/umami",
+    "commit": "d3c62a805beda8643cb468924dda38617fb4c286",
+    "entry": "",
+    "surface": "Next.js standalone tracing, pnpm runner dependencies and Alpine base"
   },
   {
     "language": "JavaScript/TypeScript",

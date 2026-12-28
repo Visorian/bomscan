@@ -81,7 +81,7 @@ export async function browser(
           JSON.stringify({
             repository: project.repository,
             ref: project.commit,
-            entry: project.entry,
+            entry: project.automatic === true ? '' : project.entry,
             workspace: project.workspace,
             binary: project.store === undefined ? undefined : project.entry,
           }),
@@ -108,6 +108,7 @@ export async function browser(
         } else {
           const list = (key: string) => array(data.get(key)).map((value) => string(value))
           result.resolve({
+            ...(project.store === undefined ? {} : { embedded: list('embedded') }),
             scope: list('scope'),
             partial: data.get('partial') === true,
             packages: list('packages'),

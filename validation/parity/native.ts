@@ -5,7 +5,7 @@ import { join, resolve as absolute } from 'node:path'
 import { matchPackages } from '../../packages/matching/src/index.ts'
 import { coverageOf, coverageText } from '../../shared/coverage.ts'
 import { fields, parse, string } from '../../shared/json.ts'
-import { report } from './comparison.ts'
+import { embeddedComponents, report } from './comparison.ts'
 import type { Project, Result } from './comparison.ts'
 import { scan } from './offline.ts'
 
@@ -47,7 +47,7 @@ async function prepare(project: Project, source: string, dest: string) {
         '-buildvcs=false',
         '-o',
         join(dest, 'app'),
-        entry === '.' ? '.' : `./${entry}`,
+        !entry || entry === '.' ? '.' : `./${entry}`,
       ],
       {
         GOOS: 'linux',
@@ -176,6 +176,7 @@ export async function native(project: Project, source: string, work: string): Pr
   const { images, osv, packages } = await scan([sbom], join(work, 'native-db'))
   return {
     ...report([scope, coverageText(coverage)], packages, matchPackages({ images, osv }).findings),
+    ...(project.store === undefined ? {} : { embedded: embeddedComponents(sbom) }),
     partial: !coverage.complete,
   }
 }
