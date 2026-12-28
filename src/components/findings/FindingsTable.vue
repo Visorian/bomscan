@@ -9,13 +9,7 @@ import type { Row, SortFn } from '@tanstack/vue-table'
 import { computed, watch } from 'vue'
 
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import {
-  evidenceLabels,
-  evidenceOf,
-  computedServices,
-  severityRank,
-  tierRank,
-} from '../../utils/findings-order.ts'
+import { sourceLabels, computedServices, severityRank } from '../../utils/findings-order.ts'
 import { sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import {
@@ -66,11 +60,6 @@ const columns = [
     id: 'advisory',
   },
   {
-    accessorFn: (row: FindingRow) => row.exposure.tier,
-    id: 'where',
-    sortFn: byNumber((row) => -tierRank[row.exposure.tier]),
-  },
-  {
     accessorFn: (row: FindingRow) => row.finding.remediation.state,
     id: 'fix',
     sortFn: byNumber((row) => remediationRank[row.finding.remediation.state]),
@@ -107,20 +96,13 @@ function where(row: FindingRow): string {
     .map((place) => `${place.path} (${dependencyLabel(place)})`)
   return [...images, ...lockfiles].join(', ')
 }
-
-const observationLabels = {
-  'not-observed': 'not seen in an image',
-  observed: '',
-  unknown: 'images unknown',
-} as const
 </script>
 
 <template>
   <div class="findings-table-wrap">
     <table class="findings-table">
       <caption class="visually-hidden">
-        Findings, shipped first, then resolved, then declared for runtime or development, each by
-        severity. Column headers sort.
+        Findings sorted by severity by default. Select a column heading to change the order.
       </caption>
       <thead>
         <tr>
@@ -160,9 +142,10 @@ const observationLabels = {
                 ></span
               >
             </button>
-            <span class="finding-sub">{{
-              row.original.finding.ecosystem || 'Unknown ecosystem'
-            }}</span>
+            <span class="finding-sub finding-where"
+              >{{ row.original.finding.ecosystem || 'Unknown ecosystem' }} ·
+              {{ sourceLabels[row.original.exposure.tier] }} · {{ where(row.original) }}</span
+            >
           </td>
           <td class="col-advisory">
             <span class="finding-id"
@@ -181,19 +164,6 @@ const observationLabels = {
             <span v-if="row.original.finding.ignored" class="finding-sub finding-ignore-note"
               >Ignored in CI</span
             >
-          </td>
-          <td class="col-where">
-            <span
-              >{{ evidenceLabels[evidenceOf(row.original.exposure.tier)]
-              }}<template
-                v-if="
-                  row.original.exposure.tier !== 'resolved' &&
-                  observationLabels[row.original.exposure.observation]
-                "
-                >, {{ observationLabels[row.original.exposure.observation] }}</template
-              ></span
-            >
-            <span class="finding-sub finding-where">{{ where(row.original) }}</span>
           </td>
           <td class="col-fix">
             <span class="remediation-state" :data-state="row.original.finding.remediation.state">{{

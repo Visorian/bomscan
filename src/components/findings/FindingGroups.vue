@@ -6,7 +6,7 @@ import { groupFindings } from '../../utils/finding-groups.ts'
 import type { FindingGroup } from '../../utils/finding-groups.ts'
 import { fillPrompt, findingsPrompt, promptFindings } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { evidenceLabels, evidenceOf, plural, severities } from '../../utils/findings-order.ts'
+import { sourceLabels, plural, severities } from '../../utils/findings-order.ts'
 import { sortGroups, sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import { shortVersion, unreleasedName } from '../../utils/releases.ts'
@@ -182,11 +182,10 @@ function prompt(group: FindingGroup): string {
             <span class="group-version" :title="group.version">{{
               shortVersion(group.version)
             }}</span>
-            <span class="group-ecosystem">{{ group.ecosystem || 'Unknown ecosystem' }}</span>
-          </span>
-          <span class="group-where">
-            <b>{{ evidenceLabels[evidenceOf(group.tier)] }}</b>
-            <span>{{ where(group) }}</span>
+            <span class="group-where"
+              >{{ group.ecosystem || 'Unknown ecosystem' }} · {{ sourceLabels[group.tier] }} ·
+              {{ where(group) }}</span
+            >
           </span>
           <span class="group-advisories">
             <span class="severity-tag" :data-severity="group.severity">{{
@@ -215,7 +214,7 @@ function prompt(group: FindingGroup): string {
           <span class="group-repository"
             >{{ repositoryLabel(group.repository)
             }}<span class="group-repository-where">
-              · <b>{{ evidenceLabels[evidenceOf(group.tier)] }}</b> · {{ where(group) }}</span
+              · {{ sourceLabels[group.tier] }} · {{ where(group) }}</span
             ></span
           >
           <AppIcon name="chevron" class="group-chevron" />

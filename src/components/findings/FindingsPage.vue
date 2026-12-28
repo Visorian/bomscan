@@ -124,7 +124,7 @@ const targetSummary = computed(() => targetList(targets.value))
 const refreshTarget = computed(() =>
   refresh.value.repository === null ? null : repositoryLabel(refresh.value.repository),
 )
-const ordered = computed(() => orderFindings(feed.value?.findings ?? [], repositories.value))
+const ordered = computed(() => orderFindings(feed.value?.findings ?? []))
 const searched = computed(() => searchFindings(ordered.value, search.value.trim()))
 const facets = computed(() => findingFacets(searched.value, repositories.value, picks.value))
 const rows = computed(() => findingRows(facets.value.findings, repositories.value))

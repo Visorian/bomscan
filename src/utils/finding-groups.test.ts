@@ -164,10 +164,10 @@ it('names no fix when an open range of the advisory holds every version it lists
   expect(promptFindings([finding], [])).toContain('1 advisory has no fixed version.')
 })
 
-it('sorts package versions by a key in both directions and returns to exposure first', () => {
+it('sorts package versions by a key in both directions and returns to the default order', () => {
   const lodash = { ...advisory('GHSA-lodash', '4.17.21', '4.17.20'), name: 'lodash' }
   const findings = [...crypto, lodash]
-  const exposureFirst = groupFindings(findings, []).map((group) => group.name)
+  const defaultOrder = groupFindings(findings, []).map((group) => group.name)
   let sort = nextSort(null, 'advisories')
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual([
     'lodash',
@@ -181,7 +181,7 @@ it('sorts package versions by a key in both directions and returns to exposure f
   sort = nextSort(sort, 'advisories')
   expect(sort).toBeNull()
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual(
-    exposureFirst,
+    defaultOrder,
   )
 })
 

@@ -1,29 +1,16 @@
 import { compareVersions, firstFix } from '../../packages/matching/src/fixed-versions.ts'
 import type { FixedIn, FixFields, RangeFields } from '../../packages/matching/src/fixed-versions.ts'
 import type { Severity } from '../../packages/matching/src/osv-findings.ts'
-/*
- * How exposed a finding is and the table's order: what an image of the scanned build ships first,
- * then resolved dependencies, then runtime and development declarations, each by severity.
- * Even a current inventory can't prove absence: bundles can lose package identities.
- */
 import { incompleteImages } from '../../shared/coverage.ts'
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
 import { isRelease } from './releases.ts'
 
 type Tier = 'image' | 'resolved' | 'runtime' | 'dev'
-const evidenceLevels = ['declared', 'resolved', 'shipped'] as const
-type Evidence = (typeof evidenceLevels)[number]
-const evidenceLabels: Readonly<Record<Evidence, string>> = {
-  declared: 'Declared',
+const sourceLabels: Readonly<Record<Tier, string>> = {
+  runtime: 'Declared',
+  dev: 'Declared',
   resolved: 'Resolved',
-  shipped: 'Shipped',
-}
-
-function evidenceOf(tier: Tier): Evidence {
-  if (tier === 'image') {
-    return 'shipped'
-  }
-  return tier === 'resolved' ? 'resolved' : 'declared'
+  image: 'Shipped',
 }
 
 type Observation = 'observed' | 'not-observed' | 'unknown'
@@ -35,7 +22,6 @@ interface Exposure {
   readonly note: string
 }
 
-const tierRank: Readonly<Record<Tier, number>> = { dev: 3, image: 0, resolved: 1, runtime: 2 }
 const severityRank: Readonly<Record<Severity, number>> = {
   critical: 0,
   high: 1,
@@ -78,7 +64,10 @@ function imageEvidence(repository: FeedRepository | undefined, service: string):
   )
 }
 
-function tierOf(finding: FeedFinding, repository: FeedRepository | undefined): Tier {
+function tierOf(
+  finding: Pick<FeedFinding, 'locations'>,
+  repository: FeedRepository | undefined,
+): Tier {
   const sources = finding.locations.filter((place) => place.kind === 'image')
   if (sources.length === 0) {
     return declaredForRuntime(finding) ? 'runtime' : 'dev'
@@ -87,7 +76,7 @@ function tierOf(finding: FeedFinding, repository: FeedRepository | undefined): T
 }
 
 /** Whether a lockfile needs it to run: any location that is runtime, or whose scope is unknown. */
-function declaredForRuntime(finding: FeedFinding): boolean {
+function declaredForRuntime(finding: Pick<FeedFinding, 'locations'>): boolean {
   return finding.locations.some((place) => place.kind === 'lockfile' && place.scope !== 'dev')
 }
 
@@ -158,21 +147,9 @@ function exposure(finding: FeedFinding, repository: FeedRepository | undefined):
   return { tier, ...unobserved(repository?.build ? undefined : repository) }
 }
 
-/** The findings in the table's order: by tier, then severity, then repository and package. */
-function orderFindings(
-  findings: readonly FeedFinding[],
-  repositories: readonly FeedRepository[],
-): FeedFinding[] {
-  const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
-  const tiers = new Map(
-    findings.map((finding) => [
-      finding.key,
-      tierRank[tierOf(finding, byName.get(finding.repository))],
-    ]),
-  )
+function orderFindings(findings: readonly FeedFinding[]): FeedFinding[] {
   return findings.toSorted(
     (left, right) =>
-      (tiers.get(left.key) ?? 0) - (tiers.get(right.key) ?? 0) ||
       severityRank[left.severity] - severityRank[right.severity] ||
       text.compare(left.repository, right.repository) ||
       text.compare(left.name, right.name) ||
@@ -183,9 +160,7 @@ function orderFindings(
 }
 
 export {
-  evidenceOf,
-  evidenceLabels,
-  evidenceLevels,
+  sourceLabels,
   imageEvidence,
   tierOf,
   computedServices,
@@ -194,7 +169,6 @@ export {
   plural,
   releasedFix,
   severityRank,
-  tierRank,
 }
 export { severities } from '../../shared/findings-model.ts'
-export type { Evidence, Exposure, ReleasedFix, Tier }
+export type { Exposure, ReleasedFix, Tier }

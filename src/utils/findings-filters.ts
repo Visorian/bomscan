@@ -5,15 +5,7 @@ import type { FindingLocation, Severity } from '../../packages/matching/src/osv-
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
 import { storageKeyLabel } from '../../shared/import-keys.ts'
-import type { Evidence } from './findings-order.ts'
-import {
-  evidenceOf,
-  evidenceLabels,
-  evidenceLevels,
-  tierOf,
-  releasedFix,
-  severities,
-} from './findings-order.ts'
+import { tierOf, releasedFix, severities } from './findings-order.ts'
 
 /**
  * The types overlap. A package can be a dev dependency, satisfy a peer and ship in an image.
@@ -43,7 +35,6 @@ interface Picks {
   readonly severity: Severity | null
   readonly ecosystem: string | null
   readonly scope: ScopeState | null
-  readonly evidence: Evidence | null
   readonly fix: FixState | null
 }
 type Facet = keyof Picks
@@ -52,7 +43,6 @@ const text = new Intl.Collator('en')
 
 const noPicks: Picks = {
   ecosystem: null,
-  evidence: null,
   fix: null,
   repository: null,
   scope: null,
@@ -73,7 +63,6 @@ interface Facets {
   readonly severities: readonly Option<Severity>[]
   readonly ecosystems: readonly Option<string>[]
   readonly scopes: readonly Option<ScopeState>[]
-  readonly evidence: readonly Option<Evidence>[]
   readonly fixes: readonly Option<FixState>[]
   /** The findings all picks together allow. */
   readonly findings: readonly FeedFinding[]
@@ -135,7 +124,6 @@ const facetNames: readonly Facet[] = [
   'ecosystem',
   'scope',
   'fix',
-  'evidence',
 ]
 
 function byCount<Value>(values: readonly Value[], of: (value: Value) => string): string[] {
@@ -188,19 +176,14 @@ function findingFacets(
 ): Facets {
   const services = serviceOptions(repositories)
   const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
-  const levels = new Map(
-    findings.map((finding) => [
-      finding,
-      evidenceOf(tierOf(finding, byName.get(finding.repository))),
-    ]),
-  )
   const values: Readonly<Record<Facet, (finding: FeedFinding) => readonly string[]>> = {
     ecosystem: (finding) => [ecosystemOf(finding)],
-    evidence: (finding) => [levels.get(finding) ?? 'declared'],
     fix: (finding) => [fixState(finding)],
     repository: (finding) => [finding.repository],
     scope: (finding) =>
-      scopesOf(finding).filter((value) => value !== 'image' || levels.get(finding) === 'shipped'),
+      scopesOf(finding).filter(
+        (value) => value !== 'image' || tierOf(finding, byName.get(finding.repository)) === 'image',
+      ),
     service: serviceKeys,
     severity: (finding) => [finding.severity],
   }
@@ -214,7 +197,6 @@ function findingFacets(
   }
   const picks: Picks = {
     ecosystem: hold(scope.ecosystem, requested.ecosystem),
-    evidence: hold(evidenceLevels, requested.evidence),
     fix: hold(scope.fix, requested.fix),
     repository: hold(scope.repository, requested.repository),
     scope: hold(scope.scope, requested.scope),
@@ -241,10 +223,6 @@ function findingFacets(
     }))
   }
   return {
-    evidence: optionsOf(
-      'evidence',
-      named(evidenceLevels, (level) => evidenceLabels[level]),
-    ),
     ecosystems: optionsOf('ecosystem', named(scope.ecosystem)),
     findings: findings.filter((finding) => allows(finding, null)),
     fixes: optionsOf(

@@ -13,7 +13,7 @@ import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts
 import type { RemediationState } from '../../shared/remediation-model.ts'
 import { remediationRank } from '../components/findings/finding-row.ts'
 import { severityCounts } from './findings-filters.ts'
-import { tierOf, imageEvidence, releasedFix, severityRank, tierRank } from './findings-order.ts'
+import { tierOf, imageEvidence, releasedFix, severityRank } from './findings-order.ts'
 import type { Tier } from './findings-order.ts'
 import { isRelease } from './releases.ts'
 
@@ -159,9 +159,6 @@ function commonRemediation(findings: readonly FeedFinding[]): RemediationState {
   return best
 }
 
-/**
- * Order package versions by exposure, then by their most severe advisory, then by advisory count.
- */
 function groupFindings(
   findings: readonly FeedFinding[],
   repositories: readonly FeedRepository[],
@@ -186,10 +183,8 @@ function groupFindings(
       return []
     }
     const repository = byName.get(first.repository)
-    const tier = ordered
-      .map((finding) => tierOf(finding, repository))
-      .reduce((best, next) => (tierRank[next] < tierRank[best] ? next : best))
     const places = ordered.flatMap((finding) => finding.locations)
+    const tier = tierOf({ locations: places }, repository)
     const lockfiles = new Map<string, FindingLocation>()
     for (const place of places) {
       if (place.kind === 'lockfile' && !lockfiles.has(place.path)) {
@@ -227,7 +222,6 @@ function groupFindings(
   })
   return groups.toSorted(
     (left, right) =>
-      tierRank[left.tier] - tierRank[right.tier] ||
       severityRank[left.severity] - severityRank[right.severity] ||
       right.findings.length - left.findings.length ||
       text.compare(left.repository, right.repository) ||

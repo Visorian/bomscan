@@ -51,7 +51,6 @@ function promptScope(
     picks.ecosystem === null ? '' : ` in ${picks.ecosystem} packages`,
     picks.scope === null ? '' : ` (${scopeLabels[picks.scope].toLowerCase()})`,
     picks.fix === null ? '' : ` (${fixLabels[picks.fix].toLowerCase()})`,
-    picks.evidence === null ? '' : ` (${picks.evidence})`,
     source,
     picks.repository === null || service !== undefined ? '' : ` in ${picks.repository}`,
     search === '' ? '' : ` that match "${search}"`,

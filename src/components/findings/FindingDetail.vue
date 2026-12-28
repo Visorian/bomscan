@@ -5,7 +5,7 @@ import { compareVersions } from '../../../packages/matching/src/fixed-versions.t
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
 import { findingPrompt } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { evidenceLabels, evidenceOf, imageEvidence, plural } from '../../utils/findings-order.ts'
+import { sourceLabels, imageEvidence, plural } from '../../utils/findings-order.ts'
 import { pseudoCommit } from '../../utils/releases.ts'
 import AppIcon from '../app/AppIcon.vue'
 import CopyPrompt from './CopyPrompt.vue'
@@ -238,9 +238,9 @@ function date(value: number): string {
             </dd>
           </div>
           <div>
-            <dt>Evidence</dt>
+            <dt>Source</dt>
             <dd>
-              <b>{{ evidenceLabels[evidenceOf(row.exposure.tier)] }}</b>
+              <b>{{ sourceLabels[row.exposure.tier] }}</b>
               <ul class="finding-places">
                 <li v-for="image in images" :key="image.service">
                   <template v-if="imageEvidence(repository, image.service)">{{
@@ -361,7 +361,6 @@ function date(value: number): string {
           <div v-if="elsewhere.length">
             <dt>Same version elsewhere</dt>
             <dd>
-              <b>{{ evidenceLabels[evidenceOf(row.exposure.tier)] }}</b>
               <ul class="finding-places">
                 <li v-for="entry in elsewhere" :key="entry.repository">
                   {{ repositoryLabel(entry.repository) }}: {{ entry.places.join(', ') }}
