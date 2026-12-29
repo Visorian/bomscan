@@ -103,6 +103,7 @@ function diff(a: Result, b: Result) {
   return {
     packages: difference(a.packages, b.packages),
     findings: difference(a.findings, b.findings),
+    unversioned: difference(a.unversioned, b.unversioned),
   }
 }
 
@@ -115,6 +116,8 @@ function compare(nativeResult: Outcome, browserResult: Outcome) {
           embedded: r.embedded?.length,
           packages: r.packages.length,
           findings: r.findings.length,
+          unversioned: r.unversioned.length,
+          unversionedSources: r.unversionedSources.map((source) => parse(source)),
         }
   const sides = { native: summary(nativeResult), browser: summary(browserResult) }
   if ('error' in nativeResult || 'error' in browserResult) {
@@ -125,6 +128,8 @@ function compare(nativeResult: Outcome, browserResult: Outcome) {
   let status = nativeResult.partial === true || browserResult.partial === true ? 'partial' : 'pass'
   if (nativeOnly.findings.length > 0 || browserOnly.findings.length > 0) {
     status = 'findings differ'
+  } else if (nativeOnly.unversioned.length > 0 || browserOnly.unversioned.length > 0) {
+    status = 'unversioned results differ'
   } else if (nativeOnly.packages.length > 0 || browserOnly.packages.length > 0) {
     status = 'inventory differs'
   }

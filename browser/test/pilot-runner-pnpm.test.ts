@@ -2,6 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
+import { runnerBundleFiles } from '../pilot/production-files.ts'
 import { runnerPnpm, runnerWorkspace } from '../pilot/runner-pnpm.ts'
 import { runnerRegistry } from '../pilot/runner-registry.ts'
 import type { RunnerStep } from '../pilot/runner-worker.ts'
@@ -111,4 +112,27 @@ test('only serves official npm tarballs whose contents match registry metadata',
   assert.equal(await (await registry(new Request(pin))).text(), archive)
   assert.equal((await registry(new Request(pin))).ok, false)
   assert.deepEqual(requests, ['https://registry.npmjs.org/@scope%2Fdemo', url, url])
+})
+
+test('runner keeps regular map siblings, vendor chunks and version evidence from installed packages', () => {
+  const paths = [
+    'index.js',
+    'index.js.map',
+    'vendor/tool.mjs',
+    'notice.LICENSE.txt',
+    'yarn.lock',
+    'inline.cjs',
+    'other.js',
+    'other.js.map',
+    'absent.js.map',
+  ]
+  const files = paths.map((path) => `./app/node_modules/lib/${path}`)
+  const marked = new Set(
+    ['index.js.map', 'inline.cjs', 'absent.js.map'].map((path) => `./app/node_modules/lib/${path}`),
+  )
+  const selected = runnerBundleFiles([...files, './app/pnpm-lock.yaml'], marked)
+  assert.deepEqual(
+    selected,
+    files.filter((path) => !path.includes('/other.')),
+  )
 })

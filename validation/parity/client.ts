@@ -91,6 +91,7 @@ async function run(): Promise<Result> {
       result.outputs.map((o) => o.scope),
       target.packages,
       findings,
+      sboms,
     ),
     ...(input instanceof File
       ? { embedded: sboms.flatMap((sbom) => embeddedComponents(sbom)) }

@@ -1,6 +1,7 @@
 import { compareVersions, parseRange } from '../../packages/matching/src/version-range.ts'
+import { bunRegistry } from '../../server/bun-lock.ts'
 import { mapping, readLayout, withoutPeers } from '../../server/pnpm-lock.ts'
-import { fields, optional, parse, string } from '../../shared/json.ts'
+import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { pnpmLockMainText } from './pnpm-lock.ts'
 import { parseYarnLock } from './yarn-lock.ts'
 
@@ -19,6 +20,27 @@ const PARTIAL = /^(?<parts>\d+(?:\.\d+)?)(?:\.[*x]){0,2}$/iu
 const HASH = /^sha512-(?<hash>[a-zA-Z0-9+/]{86}==)$/u
 const YARN_V1 = /#\s*yarn lockfile v1\b/u
 export const PACKAGE = /^(?:@[a-z\d][a-z\d._-]*\/)?[a-z\d][a-z\d._-]*$/iu
+
+function supports(constraint: unknown, platform: string) {
+  if (constraint === undefined) {
+    return true
+  }
+  const choices =
+    typeof constraint === 'string' ? [constraint] : array(constraint).map((item) => string(item))
+  return (
+    (choices.length === 1 && choices[0] === 'any') ||
+    (!choices.includes(`!${platform}`) &&
+      (choices.includes(platform) || choices.every((choice) => choice.startsWith('!'))))
+  )
+}
+
+export function supportsGuest(pkg: Manifest): boolean {
+  return (
+    supports(pkg.get('os'), 'linux') &&
+    supports(pkg.get('cpu'), 'arm64') &&
+    supports(pkg.get('libc'), 'musl')
+  )
+}
 
 export function packageAt(files: Files, path: string): Manifest {
   const raw = files.get(path)
@@ -56,6 +78,7 @@ export function requirement(manifest: Manifest, name: string): string | null {
 export type Registry = Map<string, Release[]> & {
   pnpm?: ReturnType<typeof readLayout>
   npm?: Map<string, Release>
+  bun?: ReturnType<typeof bunRegistry>
 }
 const NODE_MODULES = /^(?:.*\/)?node_modules\/(?<name>(?:@[^/]+\/)?[^/]+)$/u
 // Only package records in the block-style packages section emitted by pnpm v6 and v9.
@@ -109,6 +132,10 @@ export function lockedPackages(files: Files): Registry {
         }
       }
     }
+  }
+  const bun = files.get('bun.lock')
+  if (bun && !yaml && !yarn && !files.has('package-lock.json')) {
+    locked.bun = bunRegistry(decoder.decode(bun))
   }
   return locked
 }
@@ -203,6 +230,13 @@ export function lockedDependency(
   name: string,
   spec: string,
 ): PackagePin | undefined {
+  if (locked.bun) {
+    // Bun already applied overrides when it selected this physical package.
+    const pin = locked.bun(directory, context, name)
+    return pin && supportsGuest(pin.manifest)
+      ? { ...registryPin(name, pin.version, pin.integrity), context: pin.context }
+      : undefined
+  }
   if (locked.pnpm) {
     const { layout } = locked.pnpm
     let ref
@@ -255,6 +289,9 @@ export async function resolvePackage(
   const selected = lockedDependency(locked, directory, parent, name, spec)
   if (selected) {
     return selected
+  }
+  if (locked.bun) {
+    throw new Error(`Missing Bun registry pin for ${name}@${spec}.`)
   }
   const pins = locked.get(name)
   let release: Release | undefined

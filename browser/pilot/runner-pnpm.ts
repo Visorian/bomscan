@@ -1,4 +1,4 @@
-import { createKernel, fetchRoutes, MemoryFs } from 'unkernel/web'
+import { createKernel, fetchRoutes, MemoryFs, PtyError } from 'unkernel/web'
 
 import { fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
@@ -6,6 +6,7 @@ import { PACKAGE, registryPin, resolvePackage } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { unpackPackage } from './npm-archive.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
+import { runnerBundleFiles } from './production-files.ts'
 import { guestRegistry, runnerRegistry } from './runner-registry.ts'
 import type { RunnerMessage, RunnerStep, InstallRequest, Installed } from './runner-worker.ts'
 
@@ -27,6 +28,29 @@ const bareReturn = /\r(?!\n)/u
 const mapping = /^ +['"]?[@\w.\-+/>= <^~]+['"]?: +['"]?[~^]?[\da-zA-Z.+-]+['"]? *$/u
 const unsafePath = /[\p{Cc}\\]/u
 const optionalTool = '@pnpm/exe.linux-x64-musl'
+
+const scripts = (suffix: string) => [
+  '(',
+  '-name',
+  `*.js${suffix}`,
+  '-o',
+  '-name',
+  `*.[cm]js${suffix}`,
+  ')',
+]
+const scriptMarkers = [...scripts(''), '-exec', 'grep', '-qF', 'node_modules/', '{}', ';']
+const mapMarkers = [
+  ...scripts('.map'),
+  '-exec',
+  'grep',
+  '-qF',
+  '-e',
+  'node_modules',
+  '-e',
+  String.raw`\u`,
+  '{}',
+  ';',
+]
 
 // Select only the top-level overrides copied to a fresh runner workspace.
 // Do not expose repository .npmrc, pnpm hooks, registries or other settings.
@@ -284,42 +308,63 @@ export async function installRunner(
         }
       }
     }
-    const found = await vm.exec('find', ['.', '-type', 'f', '-name', 'package.json', '-print0'], {
-      cwd: root,
-      maxBuffer: 2 * 1024 ** 2,
-    })
-    // The empty workspace manifest only seeds the install. It is not a
-    // project manifest copied by a later Dockerfile stage.
-    const paths = found.stdout
-      .split('\0')
-      .filter((path) => path !== '' && (copied.length > 0 || path !== `.${dir}/package.json`))
-      .concat(copied.filter((file) => !file.endsWith('/package.json')).map((file) => `./${file}`))
-      .toSorted()
-    if (
-      found.exitCode !== 0 ||
-      paths.length === 0 ||
-      paths.length > 10000 ||
-      paths.some((path) => unsafePath.test(path))
-    ) {
-      throw new Error('Invalid runner manifest list.')
+    const options = { cwd: root, maxBuffer: 2 * 1024 ** 2 }
+    const find = async (args: string[]) => {
+      const found = await vm.exec('find', ['.', '-type', 'f', ...args, '-print0'], options)
+      if (found.exitCode !== 0) {
+        throw new Error('Could not list runner files.')
+      }
+      return found.stdout.split('\0').filter(Boolean)
     }
-    log(`Scanning ${String(paths.length)} runner files`, 67)
-    const tar = await vm.exec('tar', ['-cf', '-', '-T', '-'], {
-      cwd: root,
-      input: `${paths.join('\n')}\n`,
-      encoding: 'buffer',
-      maxBuffer: 32 * 1024 ** 2,
-    })
+    const archive = async (includeScripts: boolean) => {
+      const regular = await find(includeScripts ? [] : ['-name', 'package.json'])
+      // The empty workspace manifest only seeds the install.
+      const paths = regular.filter(
+        (path) =>
+          path.endsWith('/package.json') && (copied.length > 0 || path !== `.${dir}/package.json`),
+      )
+      paths.push(
+        ...copied.filter((file) => !file.endsWith('/package.json')).map((file) => `./${file}`),
+      )
+      if (includeScripts) {
+        const marked = await find(['(', ...scriptMarkers, '-o', ...mapMarkers, ')'])
+        paths.push(...runnerBundleFiles(regular, new Set(marked)))
+      }
+      paths.sort()
+      if (paths.length === 0 || paths.some((path) => unsafePath.test(path))) {
+        throw new Error('Invalid runner file list.')
+      }
+      if (paths.length > 10000) {
+        return null
+      }
+      log(`Scanning ${String(paths.length)} runner files`, 67)
+      return await vm.exec('tar', ['-cf', '-', '-T', '-'], {
+        cwd: root,
+        input: `${paths.join('\n')}\n`,
+        encoding: 'buffer',
+        maxBuffer: 32 * 1024 ** 2,
+      })
+    }
+    const withScripts = onlyTrace
+      ? undefined
+      : await archive(true).catch((error: unknown) => {
+          if (error instanceof PtyError && error.code === 'ENOBUFS') {
+            return null
+          }
+          throw error
+        })
+    const tar = withScripts ?? (await archive(false))
     if (
-      tar.exitCode !== 0 ||
+      tar?.exitCode !== 0 ||
       tar.stdout.length === 0 ||
       !(tar.stdout.buffer instanceof ArrayBuffer)
     ) {
-      throw new Error('Could not archive runner manifests.')
+      throw new Error('Could not archive runner files.')
     }
     return {
       bytes: new Uint8Array(tar.stdout.buffer, tar.stdout.byteOffset, tar.stdout.byteLength),
       copied,
+      bundlesOmitted: !onlyTrace && !withScripts,
     }
   } finally {
     await vm.stop()

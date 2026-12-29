@@ -112,7 +112,7 @@ with open('poetry.lock','rb') as lock, open(sys.argv[1],'w') as pins:
       'pnpm',
       [
         '--filter',
-        project.workspace === undefined ? '.' : `./${project.workspace}...`,
+        project.workspace === undefined ? '.' : `{./${project.workspace}}...`,
         'install',
         '--prod',
         '--ignore-scripts',
@@ -175,7 +175,9 @@ export async function native(project: Project, source: string, work: string): Pr
   const sbom = parse(await readFile(join(output, 'sbom.cdx.json'), 'utf8'))
   const { images, osv, packages } = await scan([sbom], join(work, 'native-db'))
   return {
-    ...report([scope, coverageText(coverage)], packages, matchPackages({ images, osv }).findings),
+    ...report([scope, coverageText(coverage)], packages, matchPackages({ images, osv }).findings, [
+      sbom,
+    ]),
     ...(project.store === undefined ? {} : { embedded: embeddedComponents(sbom) }),
     partial: !coverage.complete,
   }

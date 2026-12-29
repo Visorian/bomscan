@@ -113,6 +113,8 @@ export async function browser(
             partial: data.get('partial') === true,
             packages: list('packages'),
             findings: list('findings'),
+            unversioned: list('unversioned'),
+            unversionedSources: list('unversionedSources'),
             probes: list('probes'),
           })
         }

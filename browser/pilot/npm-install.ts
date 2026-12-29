@@ -1,5 +1,5 @@
-import { array, fields, string } from '../../shared/json.ts'
-import { PACKAGE, packageAt, registryPin } from './javascript-npm.ts'
+import { fields, string } from '../../shared/json.ts'
+import { PACKAGE, packageAt, registryPin, supportsGuest } from './javascript-npm.ts'
 import type { Manifest, PackagePin } from './javascript-npm.ts'
 
 interface Bin {
@@ -28,19 +28,6 @@ function packageName(path: string) {
     throw new Error(`Invalid npm package path: ${path}.`)
   }
   return name
-}
-
-function supports(constraint: unknown, platform: string) {
-  if (constraint === undefined) {
-    return true
-  }
-  const choices =
-    typeof constraint === 'string' ? [constraint] : array(constraint).map((item) => string(item))
-  return (
-    (choices.length === 1 && choices[0] === 'any') ||
-    (!choices.includes(`!${platform}`) &&
-      (choices.includes(platform) || choices.every((choice) => choice.startsWith('!'))))
-  )
 }
 
 function binaryLinks(path: string, name: string, bin: unknown, linked: Set<string>) {
@@ -132,12 +119,7 @@ export function npmInstall(files: ReadonlyMap<string, Uint8Array>): Installation
     }
     const name = packageName(path)
     const parent = path.slice(0, Math.max(0, path.lastIndexOf('/node_modules/')))
-    if (
-      skipped.has(parent) ||
-      !supports(pkg.get('os'), 'linux') ||
-      !supports(pkg.get('cpu'), 'arm64') ||
-      !supports(pkg.get('libc'), 'musl')
-    ) {
+    if (skipped.has(parent) || !supportsGuest(pkg)) {
       skipped.add(path)
       continue
     }

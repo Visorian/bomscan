@@ -230,7 +230,7 @@ export async function hydrateInstalledYarnManifests(
     }
   }
 
-  return await productionFiles(groups, 'Yarn', log, rootManifest, fetchArchive)
+  return (await productionFiles(groups, 'Yarn', log, rootManifest, fetchArchive)).bytes
 }
 
 export async function runnerYarn(

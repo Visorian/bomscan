@@ -132,7 +132,7 @@ test('verified production archives retain nested package and native addon eviden
     { path: 'package/tool.js', bytes: encode.encode('export default 1') },
   ])
   const pins = workspacePins(plan(lock), 'packages/other')
-  const tar = await productionFiles(
+  const { bytes: tar } = await productionFiles(
     pins,
     'pnpm',
     () => {},
@@ -144,4 +144,71 @@ test('verified production archives retain nested package and native addon eviden
     [...files.keys()].map((path) => path.slice(path.indexOf('/tool/') + 6)).toSorted(),
     ['binding.node', 'nested/package.json', 'package.json'],
   )
+})
+
+test('pnpm production archives keep bundle evidence and the script paired with a source map', async () => {
+  const entries = {
+    'package.json': '{"name":"tool","version":"3.0.0"}',
+    'dist/tool.mjs': '// node_modules/.pnpm/decoder@1.2.0/node_modules/decoder/index.js\nrun()',
+    'dist/index.cjs': 'run()',
+    'dist/index.cjs.map': '{"sources":["node_modules/decoder/index.js"],"mappings":"AAAA"}',
+    'dist/app.js': 'init()',
+    'dist/app.js.map': String.raw`{"sources":["node_\u006dodules/decoder/index.js"],"mappings":"AAAA"}`,
+    'dist/vendor/decoder.js': 'init()',
+    'dist/unused.js': 'export default 0',
+    'dist/unused.js.map': '{"sources":["src/test.js"]}',
+    'dist/LICENSES.json': '{}',
+  }
+  const archive = await packGzipTar(
+    Object.entries(entries).map(([path, text]) => ({
+      path: `package/${path}`,
+      bytes: new TextEncoder().encode(text),
+    })),
+  )
+  const { bytes: tar } = await productionFiles(
+    workspacePins(plan(lock), 'packages/other'),
+    'pnpm',
+    () => {},
+    undefined,
+    async () => archive,
+  )
+  const files = extractUncompressedTarEntries(tar, { filter: () => true })
+  assert.deepEqual(
+    [...files.keys()].map((path) => path.slice(path.indexOf('/tool/') + 6)).toSorted(),
+    [
+      'dist/LICENSES.json',
+      'dist/app.js',
+      'dist/app.js.map',
+      'dist/index.cjs',
+      'dist/index.cjs.map',
+      'dist/tool.mjs',
+      'dist/vendor/decoder.js',
+      'package.json',
+    ],
+  )
+})
+
+test('the pnpm file limit keeps the manifest and reports omitted bundle evidence', async () => {
+  const script = new TextEncoder().encode('// node_modules/lib/index.js')
+  const archive = await packGzipTar([
+    ...Array.from({ length: 10_000 }, (_, i) => ({
+      path: `package/${String(i)}.js`,
+      bytes: script,
+    })),
+    {
+      path: 'package/package.json',
+      bytes: new TextEncoder().encode('{"name":"tool","version":"3.0.0"}'),
+    },
+  ])
+  const { bytes, warnings } = await productionFiles(
+    workspacePins(plan(lock), 'packages/other'),
+    'pnpm',
+    () => {},
+    undefined,
+    async () => archive,
+  )
+  const files = extractUncompressedTarEntries(bytes, { filter: () => true })
+  assert.equal(files.size, 1)
+  assert.equal([...files.keys()][0]?.endsWith('/tool/package.json'), true)
+  assert.equal(warnings.length, 1)
 })

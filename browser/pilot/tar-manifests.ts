@@ -338,10 +338,10 @@ class TarStreamExtractor {
       const normalized = normalizeMemberPath(fullName, this.stripTopDir)
       if (normalized !== null && this.include(normalized)) {
         if (size > (isPackageJsonPath(normalized) ? MAX_MANIFEST_BYTES : this.maxFileBytes)) {
-          throw new Error(`Tar manifest ${normalized} exceeds size limit.`)
+          throw new RangeError(`Tar manifest ${normalized} exceeds size limit.`)
         }
         if (this.results.size >= this.maxEntries) {
-          throw new Error('Too many manifests in tar archive.')
+          throw new RangeError('Too many manifests in tar archive.')
         }
         this.startPayload('file', normalized, size)
         return

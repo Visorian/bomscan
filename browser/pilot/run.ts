@@ -269,8 +269,8 @@ async function run(request: BuildRequest): Promise<void> {
   if (workspace && selected && rootEntry === undefined) {
     log(`Following production dependencies of ${selected.name} in pnpm-lock.yaml`, 32)
     const pins = workspacePins(workspace, selected.path)
-    const bytes = await productionFiles(pins, 'pnpm', log)
-    const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified package manifests and native Node addons. Excludes workspace source, build output and lifecycle scripts.`
+    const { bytes, warnings } = await productionFiles(pins, 'pnpm', log)
+    const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified manifests and native Node addons.${warnings.length > 0 ? '' : ' Checked dependencies for bundled JavaScript.'} Excludes workspace source, build output and lifecycle scripts.`
     const scan = await inventory(
       bytes,
       selected.path === '.' ? `${name}.tar` : `${name}-${selected.path.replaceAll('/', '-')}.tar`,
@@ -280,6 +280,7 @@ async function run(request: BuildRequest): Promise<void> {
     const manifest = selected.path === '.' ? 'package.json' : `${selected.path}/package.json`
     postMessage({
       outputs: [{ ...scan, kind: 'dependencies' }],
+      warnings,
       script: declaresBuild(files, 'build', manifest) ? 'skipped' : 'none',
       sha,
       workspace: selected.path,
@@ -372,6 +373,7 @@ async function run(request: BuildRequest): Promise<void> {
     )
   }
   const routes = !go && !target.entry && nextRoutes(files).length > 0
+  const warnings: string[] = []
   /** The packages of a supported final Dockerfile stage. They need no application build. */
   async function finalStage(): Promise<Inventory | undefined> {
     const { runner, runnerYarn, staticAlpine, staticBase } = target
@@ -392,7 +394,8 @@ async function run(request: BuildRequest): Promise<void> {
     if (runner) {
       log('Scanning the Dockerfile runner dependencies', 32)
       const { runnerFiles } = await import('./runner.js')
-      const { bytes, copied, scope } = await runnerFiles(runner, files, log)
+      const { bytes, copied, scope, warnings: omitted } = await runnerFiles(runner, files, log)
+      warnings.push(...omitted)
       return {
         ...(await inventory(bytes, `${name}.runner.tar`, scope, 'runtime', bytes, copied)),
         kind: 'runtime',
@@ -414,7 +417,7 @@ async function run(request: BuildRequest): Promise<void> {
   const stage = mode === 'auto' ? await finalStage() : undefined
   if (stage) {
     log('The final stage needs no application build. Skipping it.')
-    postMessage({ outputs: [stage], script: ifSkipped, sha })
+    postMessage({ outputs: [stage], script: ifSkipped, sha, warnings })
     return
   }
   const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
@@ -643,9 +646,9 @@ async function run(request: BuildRequest): Promise<void> {
     kind: go ? 'go' : built,
   }
   const outputs: Inventory[] = [standalone]
-  const warnings: string[] = []
+  warnings.push(...(bundle?.dependencies?.warnings ?? []))
   const dependencies =
-    bundle?.dependencies ?? (generated instanceof Map ? undefined : generated?.dependencies)
+    bundle?.dependencies?.bytes ?? (generated instanceof Map ? undefined : generated?.dependencies)
   if (dependencies) {
     outputs.push({
       ...(await inventory(

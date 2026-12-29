@@ -33,13 +33,15 @@ Both paths use the Git revision in the manifest. A loopback server serves its Gi
 | Python                | Wheels installed by uv for CPython 3.14.10                                                            | uv, Pipenv, Poetry or requirements file with Linux markers                               |
 | Rust                  | Nix cargo-auditable executable verified against the [reference hashes](../public/browser-parity.json) | Cargo.lock across targets and features, then the same executable as a separate control   |
 
+The native pnpm install for Nuxt includes the selected package and the workspaces it depends on. Chromium reads the matching production packages and checks their JavaScript bundles.
+
 Umami exercises automatic Next.js tracing and reconstruction of the Alpine runner. Its native comparison covers the production dependency install, which excludes that base and can include packages absent from the traced output. The Nuxt OIDC case leaves the browser entry blank to check discovery of the source module when the generated export is missing.
 
 The browser cannot compile Rust. The primary Rust comparison measures lockfile coverage against a packaged build. The `sameBinary` comparison removes that input difference. Each scanner must also match the reference digest of the complete embedded list, including duplicate entries and local crates. The report separates this count (`embedded`) from versions eligible for advisory matching (`packages`). Neither path compiles the Rust source from scratch.
 
 ## Reading the results
 
-Each selected project replaces its own `.data/parity/owner_repo.json`. Both sides report their scope and counts. The two difference lists identify matchable package versions and findings present on only one side. Findings include ecosystem, package, version and advisory ID.
+Each selected project replaces its own `.data/parity/owner_repo.json`. Both sides report their scope and counts. The two difference lists identify matchable package versions and findings present on only one side. Findings include ecosystem, package, version and advisory ID. The report lists results with a missing or `UNKNOWN` version separately under `unversioned`. Each side also reports the source paths it found for those results under `unversionedSources`. Differences in unversioned results still fail the run. Paths can differ between build layouts.
 
 Each side independently matches its inventory against the [recorded advisory fixture](../../server/fixtures/osv/advisories.json). Chromium receives the offline responses through the browser matching API. A synthetic exact-version advisory for each package checks the matching path even when the fixture has no hits. Controls never count as findings. These results measure parity on that fixture and cannot establish current vulnerability status.
 

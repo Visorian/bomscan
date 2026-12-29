@@ -499,3 +499,73 @@ test('keeps usable package exports and non-wrapper JavaScript entries', () => {
     '--alias:lib=./packages/lib/index.js',
   ])
 })
+
+const missingBunPin = /Missing Bun registry pin/u
+
+test('resolves guarded imports from Bun registry pins in the issuing package', async () => {
+  const project = files({
+    'package.json': '{"peerDependencies":{"decoder":">=1","unused":"*"}}',
+    'bun.lock': `{
+      "lockfileVersion": 1,
+      "workspaces": {"packages/app":{"name":"@org/parent"}},
+      "packages": {
+        "foreign": ["foreign@2.0.0", "https://example.invalid/foreign.tgz", {}, "sha512-${hash}"],
+        "decoder": ["decoder@1.2.0", "", {}, "sha512-${hash}"],
+        "@org/parent": ["@org/parent@1.2.0", "", {"dependencies":{"decoder":"*"}}, "sha512-${hash}"],
+        "@org/parent/decoder": ["decoder@1.8.0", "", {}, "sha512-${hash}"],
+        "other/decoder": ["decoder@1.9.0", "", {}, "sha512-${hash}"],
+        "unused": ["unused@1.0.0", "", {}, "sha512-${hash}"],
+      },
+    }`,
+    'index.ts': '',
+  })
+  const locked = lockedPackages(project)
+  const { manifests } = javascriptPlan(project, 'index.ts')
+  const imports = [{ path: 'decoder/read', external: true }]
+  const meta = {
+    inputs: { 'index.ts': { imports: [...imports, { path: 'unused', external: true }] } },
+    outputs: { 'index.mjs': { imports } },
+  }
+  const packages = missingPackages('', manifests, new Set(), { meta, locked, contexts: new Map() })
+  assert.deepEqual([...packages.keys()], ['node_modules/decoder'])
+  assert.equal(packages.get('node_modules/decoder')?.pin?.version, '1.2.0')
+  const nested = await resolvePackage(locked, 'decoder', '^1', '', '@org/parent')
+  assert.equal(nested.version, '1.8.0')
+  assert.deepEqual(await resolvePackage(locked, 'decoder', '^1', 'packages/app'), nested)
+  await assert.rejects(resolvePackage(locked, 'foreign', '*'), missingBunPin)
+  await assert.rejects(resolvePackage(locked, 'unused', '*', '', '@org/parent'), missingBunPin)
+})
+
+test('only bundles guarded Bun dependencies available on the Linux arm64 guest', () => {
+  const constraints = {
+    watcher: { os: 'darwin' },
+    desktop: { cpu: ['x64', 'ia32'] },
+    excluded: { os: ['!linux'] },
+    supported: { os: ['linux', 'darwin'], cpu: 'arm64' },
+    portable: { cpu: ['!x64'] },
+  }
+  const names = Object.keys(constraints)
+  const project = files({
+    'package.json': JSON.stringify({
+      optionalDependencies: Object.fromEntries(names.map((name) => [name, '*'])),
+    }),
+    'bun.lock': JSON.stringify({
+      packages: Object.fromEntries(
+        Object.entries(constraints).map(([name, platform]) => [
+          name,
+          [`${name}@1.0.0`, '', platform, `sha512-${hash}`],
+        ]),
+      ),
+    }),
+    'index.ts': '',
+  })
+  const { manifests } = javascriptPlan(project, 'index.ts')
+  const imports = names.map((path) => ({ path, external: true }))
+  const meta = { inputs: { 'index.ts': { imports } }, outputs: { 'index.mjs': { imports } } }
+  const packages = missingPackages('', manifests, new Set(), {
+    meta,
+    locked: lockedPackages(project),
+    contexts: new Map(),
+  })
+  assert.deepEqual([...packages.keys()], ['node_modules/supported', 'node_modules/portable'])
+})

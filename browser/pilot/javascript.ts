@@ -431,7 +431,7 @@ export function missingPackages(
   }
   if (graph) {
     for (const { issuer, name } of guardedImports(graph.meta)) {
-      if (!graph.locked.has(name)) {
+      if (!graph.locked.bun && !graph.locked.has(name)) {
         continue
       }
       const { manifest, directory } = manifestAt(issuer, manifests)
@@ -650,7 +650,9 @@ export async function buildJS(
   // declared dependencies.
   async function bundle(args: string[]): Promise<void> {
     const trace =
-      !inputs && Boolean(locks.npm ?? locks.pnpm) && !args.includes('--packages=external')
+      !inputs &&
+      Boolean(locks.npm ?? locks.pnpm ?? locks.bun) &&
+      !args.includes('--packages=external')
     const result = await vm.exec(
       '/tools/esbuild/bin/esbuild',
       [
