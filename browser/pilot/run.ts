@@ -71,7 +71,15 @@ function log(message: string, percent?: number): void {
 /** Only the build worker sees the Go bridge. Each call releases its Wasm heap on exit. */
 async function helper(
   module: WebAssembly.Module,
-  operation: 'ignore' | 'recipe' | 'tar' | 'executable' | 'runtime' | 'go-list' | 'go-elf',
+  operation:
+    | 'ignore'
+    | 'recipe'
+    | 'tar'
+    | 'wheels'
+    | 'executable'
+    | 'runtime'
+    | 'go-list'
+    | 'go-elf',
   buildInput: Uint8Array,
   artifact = '',
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -216,8 +224,19 @@ async function run(request: BuildRequest): Promise<void> {
   let project = await checkout(request, log, started)
   if (project.input) {
     const { files, input, name, sha } = project
-    const result = await dependencyBuild(input, files, name, sha, log, request.pythonVersion)
-    postMessage({ outputs: [result], script: 'none', sha })
+    const result = await dependencyBuild(
+      input,
+      files,
+      name,
+      sha,
+      log,
+      request.pythonVersion,
+      async (wheels) => {
+        await import(new URL('wasm_exec.js', location.href).href)
+        return await helper(await (scanner ?? loadScanner()), 'wheels', wheels)
+      },
+    )
+    postMessage({ ...result, script: 'none', sha })
     return
   }
   let selected: WorkspaceOption | undefined

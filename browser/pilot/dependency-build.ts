@@ -5,9 +5,12 @@ import { cargoPackages } from './cargo.ts'
 import type { DependencyInput } from './dependency-input.ts'
 import { dependencyInventory } from './lock-inventory.ts'
 import type { PackageSet } from './lock-inventory.ts'
-import type { BuildLog, Inventory } from './messages.ts'
+import type { BuildLog, BuildResult } from './messages.ts'
 import { resolveRequirements } from './pypi.ts'
+import { wheelInventory } from './python-wheels.ts'
+import type { WheelScan } from './python-wheels.ts'
 import { pythonPackages } from './python.ts'
+import type { PythonSet } from './python.ts'
 
 const tomlDecoder = new TextDecoder('utf-8', { fatal: true })
 
@@ -33,13 +36,15 @@ export async function dependencyBuild(
   sha: string,
   log: BuildLog,
   pythonVersion = '3.14',
-): Promise<Inventory> {
+  scanWheels?: WheelScan,
+): Promise<Required<Pick<BuildResult, 'outputs' | 'warnings'>>> {
   const bytes = files.get(input)
   if (!bytes) {
     throw new Error(`Missing ${input}.`)
   }
   log(`Reading pinned dependencies from ${input}`, 25)
   let result: PackageSet
+  let python: PythonSet | undefined
   if (input === 'requirements.txt' || input === 'Pipfile.lock') {
     const text = new TextDecoder().decode(bytes)
     let data: unknown = text
@@ -51,7 +56,8 @@ export async function dependencyBuild(
       }
     }
     log('Selecting pinned Python dependencies', 60)
-    result = pythonPackages(input, data, undefined, pythonVersion)
+    python = pythonPackages(input, data, undefined, pythonVersion)
+    result = python
     if (input === 'requirements.txt') {
       await resolveRequirements(result, pythonVersion, log)
     }
@@ -75,13 +81,27 @@ export async function dependencyBuild(
       }
     }
     log(`Following dependencies in ${input}`, 65)
-    result =
-      input === 'Cargo.lock'
-        ? cargoPackages(lock, manifests)
-        : pythonPackages(input, lock, manifests.get('pyproject.toml'), pythonVersion)
+    if (input === 'Cargo.lock') {
+      result = cargoPackages(lock, manifests)
+    } else {
+      python = pythonPackages(input, lock, manifests.get('pyproject.toml'), pythonVersion)
+      result = python
+    }
   }
+  const wheels =
+    python && python.packages.length > 0 && scanWheels
+      ? await wheelInventory(python, pythonVersion, name, log, scanWheels)
+      : undefined
   log('Generating the CycloneDX dependency inventory', 76)
   const inventory = dependencyInventory(input, bytes, name, sha, result)
   log(`Found ${String(inventory.components)} packages from ${input}`, 84)
-  return inventory
+  const warnings = wheels?.warnings ?? []
+  if (!wheels?.inventory) {
+    return { outputs: [inventory], warnings }
+  }
+  if (result.skipped > 0) {
+    // The dashboard reads the lock's own gaps only when it is the sole output.
+    warnings.push(inventory.scope)
+  }
+  return { outputs: [wheels.inventory, inventory], warnings }
 }

@@ -8,7 +8,7 @@ const version = '1.0.0'
 const partial = /Partial.*dev/u
 const missing = /dependency in Cargo.lock/u
 
-test('follows normal and target edges across workspace members, including inherited aliases', () => {
+test('follows normal, build and target edges across workspace members, including inherited aliases', () => {
   const lock = {
     version: 4,
     package: [
@@ -54,8 +54,46 @@ test('follows normal and target edges across workspace members, including inheri
   assert.deepEqual(result.packages, [
     { name: 'codec', version: '2.1.0' },
     { name: 'native', version },
+    { name: 'codegen', version },
     { name: 'shared', version },
   ])
+})
+
+test('separates the versions that build scripts and tests use of the same crate', () => {
+  const lock = {
+    version: 4,
+    package: [
+      { name: 'app', version, dependencies: ['gen 1.0.0', 'gen 2.0.0', 'gen 3.0.0', 'mock'] },
+      { name: 'gen', version, source },
+      { name: 'gen', version: '2.0.0', source, dependencies: ['parser'] },
+      { name: 'gen', version: '3.0.0', source },
+      { name: 'parser', version, source },
+      { name: 'mock', version, source },
+    ],
+  }
+  const packages = (dependencies: Record<string, unknown>) =>
+    cargoPackages(
+      lock,
+      new Map([
+        [
+          'Cargo.toml',
+          {
+            package: { name: 'app', version },
+            'dev-dependencies': { gen: '1', mock: '1' },
+            ...dependencies,
+          },
+        ],
+      ]),
+    ).packages.map((pkg) => `${pkg.name}@${pkg.version}`)
+  assert.deepEqual(packages({ 'build-dependencies': { gen: '2' } }), ['gen@2.0.0', 'parser@1.0.0'])
+  // Two shipped declarations are ambiguous, so every locked version stays.
+  assert.deepEqual(
+    packages({
+      dependencies: { gen: '3' },
+      target: { 'cfg(unix)': { build_dependencies: { gen: '2' } } },
+    }),
+    ['gen@1.0.0', 'gen@2.0.0', 'gen@3.0.0', 'parser@1.0.0'],
+  )
 })
 
 test('keeps public dependencies below paths, Git and other registries without misidentifying their parents', () => {

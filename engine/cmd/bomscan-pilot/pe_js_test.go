@@ -6,11 +6,12 @@ import (
 	"debug/pe"
 	"encoding/binary"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
-func TestRuntimeWithWindowsHelper(t *testing.T) {
-	// Minimal PE32 image with no resources or CLR metadata.
+// windowsHelper is a minimal PE32 image with no resources or CLR metadata.
+func windowsHelper() []byte {
 	image := make([]byte, 64+24+224+40)
 	copy(image, "MZ")
 	image[60] = 64
@@ -20,6 +21,21 @@ func TestRuntimeWithWindowsHelper(t *testing.T) {
 	image[70], image[84], image[86] = 1, 224, pe.IMAGE_FILE_EXECUTABLE_IMAGE
 	order.PutUint16(image[88:], 0x10b)
 	image[88+92] = 16
+	return image
+}
+
+func TestWheelWithWindowsLauncher(t *testing.T) {
+	packages, _, complete := scanned(t, wheelTar(t, map[string]string{
+		"tool-1.0.dist-info/METADATA": toolMetadata,
+		"tool/launcher.exe":           string(windowsHelper()),
+	}))
+	if want := []string{"launcher@UNKNOWN", "tool@1.0"}; !complete || !slices.Equal(packages, want) {
+		t.Fatalf("complete %v, packages %v", complete, packages)
+	}
+}
+
+func TestRuntimeWithWindowsHelper(t *testing.T) {
+	image := windowsHelper()
 	scan := func(exe []byte) ([]byte, error) {
 		t.Helper()
 		var b bytes.Buffer

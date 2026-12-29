@@ -106,6 +106,8 @@ func process(operation, name string, data []byte) ([]byte, error) {
 			return nil, err
 		}
 		return scanBuild(data, nil, build)
+	case "wheels":
+		return scanWheels(data)
 	case "runtime":
 		// The guest tar retains owners, but cannot transport file capabilities.
 		runtime = new(runtimeInput)

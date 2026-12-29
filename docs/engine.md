@@ -454,7 +454,9 @@ The stub does not add the install to `.crates.toml` and `.crates2.json`.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.
-The native cataloger lists build dependencies, and Syft leaves them out. As with
+The native cataloger lists build dependencies, and Syft leaves them out. It gives
+only crates from crates.io a package URL. Local, Git and private registry crates
+keep their name and version, but advisory matching skips them. As with
 Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
 binary.
 
@@ -472,6 +474,12 @@ Explicit `--cataloger native` does not fail for an unsupported ecosystem. It rec
 the [gap](#coverage) instead.
 Use `--cataloger syft` for Syft's full component metadata, including CPEs and
 license information.
+
+The native and browser catalogers read Windows version resources in native
+`.exe` files up to 16 MiB, including launchers bundled in Python wheels. If
+metadata is absent, the inventory uses the filename and marks the version
+as unknown. Managed executables, DLLs and files the parser cannot identify
+still count as coverage gaps.
 
 Without Syft, `build` and `build-batch` in auto mode can identify the
 Windows helper shipped in `ssh2@1.17.0`. The engine checks its SHA-256
