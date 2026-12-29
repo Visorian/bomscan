@@ -7,12 +7,16 @@ import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
 import { defaultEntries, entryCandidates, WORKSPACE } from './javascript-entries.ts'
 import {
+  AbsentOptionalPackage,
+  guestPackage,
   lockedDependency,
   lockedPackages,
+  optionalPeer,
   PACKAGE,
   packageAt,
   requirement,
   resolvePackage,
+  rootPackages,
 } from './javascript-npm.ts'
 import type { Manifest, PackagePin, Registry } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
@@ -349,6 +353,9 @@ interface DependencyLink {
   directory: string
   spec: string
   pin: PackagePin | undefined
+  /** A guarded import without a lockfile. It stays external if nothing provides the package:
+   * a version in the declared range, or for a peer the one in the root node_modules. */
+  optional?: 'range' | 'peer'
 }
 
 interface BundleGraph {
@@ -391,6 +398,19 @@ function* guardedImports(meta: unknown) {
   }
 }
 
+function guardedLink(manifest: Manifest, name: string, published: boolean) {
+  for (const section of ['dependencies', 'optionalDependencies']) {
+    const spec = exportMap(manifest.get(section)).get(name)
+    if (typeof spec === 'string') {
+      return { spec, optional: 'range' as const }
+    }
+  }
+  const peer = exportMap(manifest.get('peerDependencies')).has(name) || optionalPeer(manifest, name)
+  // A production install omits the project's own development dependencies.
+  const omitted = !published && exportMap(manifest.get('devDependencies')).has(name)
+  return peer && !omitted ? { spec: '*', optional: 'peer' as const } : undefined
+}
+
 export function missingPackages(
   diagnostics: string,
   manifests: ReadonlyMap<string, Manifest>,
@@ -398,10 +418,16 @@ export function missingPackages(
   graph?: BundleGraph,
 ): Map<string, DependencyLink> {
   const pending = new Map<string, DependencyLink>()
-  function enqueue(directory: string, name: string, spec: string, pin?: PackagePin) {
+  function enqueue(
+    directory: string,
+    name: string,
+    spec: string,
+    pin?: PackagePin,
+    optional?: DependencyLink['optional'],
+  ) {
     const key = `${directory}node_modules/${name}`
     if (!installed.has(key)) {
-      pending.set(key, { name, directory, spec, pin })
+      pending.set(key, { name, directory, spec, pin, ...(optional && { optional }) })
     }
   }
   for (const match of diagnostics.matchAll(MISSING)) {
@@ -431,16 +457,22 @@ export function missingPackages(
   }
   if (graph) {
     for (const { issuer, name } of guardedImports(graph.meta)) {
+      const { manifest, directory } = manifestAt(issuer, manifests)
+      const dir = directory ? `${directory}/` : ''
+      if (graph.locked.unlocked === true) {
+        const link = guardedLink(manifest, name, dir.startsWith(STORE))
+        if (link) {
+          enqueue(dir, name, link.spec, undefined, link.optional)
+        }
+        continue
+      }
       if (!graph.locked.bun && !graph.locked.has(name)) {
         continue
       }
-      const { manifest, directory } = manifestAt(issuer, manifests)
-      const dir = directory ? `${directory}/` : ''
       const spec = requirement(manifest, name)
-      const peer = exportMap(manifest.get('peerDependenciesMeta')).get(name)
       const context = graph.contexts.get(dir)
       if (
-        (spec === null && exportMap(peer).get('optional') !== true) ||
+        (spec === null && !optionalPeer(manifest, name)) ||
         (dir.startsWith(STORE) && context === undefined)
       ) {
         continue
@@ -490,7 +522,7 @@ export async function buildJS(
   entry: string,
   log: BuildLog,
   mode: 'bundle' | 'pinned' | 'install' = 'bundle',
-): Promise<Uint8Array<ArrayBuffer>> {
+): Promise<{ archive: Uint8Array<ArrayBuffer>; warnings: string[] }> {
   const { entries, routes, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
   const locks = lockedPackages(files)
   if (entries.length > 0) {
@@ -532,18 +564,33 @@ export async function buildJS(
   const installed = new Set<string>()
   const contexts = new Map<string, string>()
   const stores = new Map<string, string>()
+  const rootPackage = rootPackages(packageAt(files, 'package.json'))
+
+  const warnings = new Set<string>()
+  function omitted(name: string, error: unknown) {
+    const reason = error instanceof Error ? error.message : String(error)
+    const message = `Leaving ${name} external. ${reason}`
+    log(message)
+    if (!(error instanceof AbsentOptionalPackage)) {
+      warnings.add(message)
+    }
+  }
 
   // Keeps the order of links, which numbers the package directories.
   async function fetchPackages(links: ReadonlyMap<string, DependencyLink>, required: boolean) {
     const packages = new Map<string, { pin: PackagePin; archive: Uint8Array<ArrayBuffer> }>()
-    async function fetchPackage({ name, directory, spec, pin: guarded }: DependencyLink) {
+    async function fetchPackage(link: DependencyLink) {
+      const { name, directory, spec, optional } = link
       const importer = directory.slice(0, -1)
       const context = contexts.get(directory)
-      const pin =
-        guarded ??
-        (mode === 'pinned'
+      let { pin } = link
+      if (optional) {
+        pin = await (optional === 'peer' ? rootPackage(name) : guestPackage(name, spec))
+      }
+      pin ??=
+        mode === 'pinned'
           ? lockedDependency(locks, importer, context, name, spec)
-          : await resolvePackage(locks, name, spec, importer, context))
+          : await resolvePackage(locks, name, spec, importer, context)
       if (!pin) {
         throw new Error(`Missing pnpm lockfile pin for ${name}@${spec}.`)
       }
@@ -565,7 +612,9 @@ export async function buildJS(
           packages.set(key, await fetchPackage(link))
         } catch (error) {
           // esbuild may never reach a declared package. It reports a missing one later.
-          if (required) {
+          if (link.optional) {
+            omitted(link.name, error)
+          } else if (required) {
             throw error
           }
         }
@@ -610,7 +659,14 @@ export async function buildJS(
 
   // Bundling one more dependency level takes the emulated esbuild seconds. Add the
   // declared dependencies of each package now instead of waiting for it to miss them.
+  // Returns whether it linked any package.
   async function install(missing: ReadonlyMap<string, DependencyLink>) {
+    // Try each optional package once, whether or not something provides it.
+    for (const [key, { optional }] of missing) {
+      if (optional) {
+        installed.add(key)
+      }
+    }
     let size = 0
     let script = ''
     for (let links = missing; links.size > 0;) {
@@ -619,7 +675,7 @@ export async function buildJS(
       // oxlint-disable-next-line no-await-in-loop -- each level declares the next one.
       const packages = await fetchPackages(links, required)
       for (const [key, { pin, archive }] of packages) {
-        const { name, directory } = links.get(key) ?? { name: '', directory: '' }
+        const { name, directory, optional } = links.get(key) ?? { name: '', directory: '' }
         const dest = packageDirectory(name, pin, stores, contexts)
         try {
           // oxlint-disable-next-line no-await-in-loop -- limit memory usage in a browser tab.
@@ -629,7 +685,9 @@ export async function buildJS(
             following.set(`${dest}node_modules/${link.name}`, link)
           }
         } catch (error) {
-          if (required) {
+          if (optional) {
+            omitted(name, error)
+          } else if (required) {
             throw error
           }
           continue
@@ -642,7 +700,10 @@ export async function buildJS(
       }
       links = following
     }
-    await command(vm, 'sh', ['-ec', linkPackages], script)
+    if (script) {
+      await command(vm, 'sh', ['-ec', linkPackages], script)
+    }
+    return script !== ''
   }
 
   // Let esbuild discover reachable imports, including conditional exports. Only
@@ -651,7 +712,7 @@ export async function buildJS(
   async function bundle(args: string[]): Promise<void> {
     const trace =
       !inputs &&
-      Boolean(locks.npm ?? locks.pnpm ?? locks.bun) &&
+      (Boolean(locks.npm ?? locks.pnpm ?? locks.bun) || locks.unlocked === true) &&
       !args.includes('--packages=external')
     const result = await vm.exec(
       '/tools/esbuild/bin/esbuild',
@@ -689,8 +750,10 @@ export async function buildJS(
       }
       throw new Error(result.stderr || 'esbuild exited without a bundle.')
     }
-    await install(pending)
-    await bundle(args)
+    const linked = await install(pending)
+    if (linked || result.exitCode !== 0) {
+      await bundle(args)
+    }
   }
 
   try {
@@ -764,7 +827,7 @@ export async function buildJS(
     if (tar.exitCode !== 0 || tar.stdout.length === 0) {
       throw new Error('Could not package the JavaScript bundles.')
     }
-    return tar.stdout.slice()
+    return { archive: tar.stdout.slice(), warnings: [...warnings] }
   } finally {
     await vm.stop()
   }

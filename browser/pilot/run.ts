@@ -454,7 +454,7 @@ async function run(request: BuildRequest): Promise<void> {
     async () => {
       // Verify the dependencies first. A failure here costs less than one after bundling.
       const dependencies = library && (await productionFiles(library.pins, 'pnpm', log))
-      return { archive: await buildJS(files, '', log, library ? 'pinned' : 'bundle'), dependencies }
+      return { ...(await buildJS(files, '', log, library ? 'pinned' : 'bundle')), dependencies }
     },
     async () =>
       scripted
@@ -586,7 +586,14 @@ async function run(request: BuildRequest): Promise<void> {
       mode !== 'skip' &&
       !files.has('package-lock.json') &&
       pnpmVersion(files) !== undefined
-    data = await buildJS(files, rootEntry ?? target.entry, log, locked ? 'install' : 'bundle')
+    const built = await buildJS(
+      files,
+      rootEntry ?? target.entry,
+      log,
+      locked ? 'install' : 'bundle',
+    )
+    data = built.archive
+    warnings.push(...built.warnings)
     scope = 'Scanned the selected bundles only. No project build script ran.'
     if (routes) {
       const imports = locked
@@ -665,7 +672,7 @@ async function run(request: BuildRequest): Promise<void> {
     kind: go ? 'go' : built,
   }
   const outputs: Inventory[] = [standalone]
-  warnings.push(...(bundle?.dependencies?.warnings ?? []))
+  warnings.push(...(bundle?.warnings ?? []), ...(bundle?.dependencies?.warnings ?? []))
   const dependencies =
     bundle?.dependencies?.bytes ?? (generated instanceof Map ? undefined : generated?.dependencies)
   if (dependencies) {
