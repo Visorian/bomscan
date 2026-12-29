@@ -100,5 +100,6 @@ export interface Project {
   store?: string
   buildTools?: boolean
   automatic?: boolean
+  runner?: boolean
   surface: string
 }

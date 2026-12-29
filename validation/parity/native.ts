@@ -112,7 +112,7 @@ with open('poetry.lock','rb') as lock, open(sys.argv[1],'w') as pins:
       'pnpm',
       [
         '--filter',
-        project.workspace === undefined ? '.' : `{./${project.workspace}}...`,
+        project.workspace === undefined ? '{.}...' : `{./${project.workspace}}...`,
         'install',
         '--prod',
         '--ignore-scripts',

@@ -135,7 +135,8 @@
     "repository": "umami-software/umami",
     "commit": "d3c62a805beda8643cb468924dda38617fb4c286",
     "entry": "",
-    "surface": "Next.js standalone tracing, pnpm runner dependencies and Alpine base"
+    "runner": true,
+    "surface": "pnpm production dependencies, plus standalone tracing and Alpine runner"
   },
   {
     "language": "JavaScript/TypeScript",

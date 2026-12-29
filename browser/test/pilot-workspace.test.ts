@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { workspacePlan, workspacePins } from '../pilot/pnpm-workspace.ts'
+import { libraryPins, workspacePlan, workspacePins } from '../pilot/pnpm-workspace.ts'
 import { productionFiles } from '../pilot/production-files.ts'
 import { extractUncompressedTarEntries, packGzipTar } from '../pilot/tar-manifests.ts'
 
@@ -128,6 +128,10 @@ test('verified production archives retain nested package and native addon eviden
       path: 'package/nested/package.json',
       bytes: encode.encode('{"name":"nested","version":"1.0.0"}'),
     },
+    { path: 'package/launcher.EXE', bytes: encode.encode('MZ') },
+    { path: 'package/bridge.dll', bytes: encode.encode('MZ') },
+    { path: 'package/plugin.hpi', bytes: encode.encode('PK') },
+    { path: 'package/tool.jar', bytes: encode.encode('PK') },
     { path: 'package/binding.node', bytes: new Uint8Array([0x7f, 69, 76, 70]) },
     { path: 'package/tool.js', bytes: encode.encode('export default 1') },
   ])
@@ -142,7 +146,15 @@ test('verified production archives retain nested package and native addon eviden
   const files = extractUncompressedTarEntries(tar, { filter: () => true })
   assert.deepEqual(
     [...files.keys()].map((path) => path.slice(path.indexOf('/tool/') + 6)).toSorted(),
-    ['binding.node', 'nested/package.json', 'package.json'],
+    [
+      'binding.node',
+      'bridge.dll',
+      'launcher.EXE',
+      'nested/package.json',
+      'package.json',
+      'plugin.hpi',
+      'tool.jar',
+    ],
   )
 })
 
@@ -211,4 +223,25 @@ test('the pnpm file limit keeps the manifest and reports omitted bundle evidence
   assert.equal(files.size, 1)
   assert.equal([...files.keys()][0]?.endsWith('/tool/package.json'), true)
   assert.equal(warnings.length, 1)
+})
+
+test('a root pnpm install selects Linux x64 glibc packages independently of the build guest', () => {
+  const encode = new TextEncoder()
+  const files = new Map([
+    ['package.json', encode.encode('{"dependencies":{"alias":"npm:real@1.2.0"}}')],
+    [
+      'pnpm-lock.yaml',
+      encode.encode(
+        lock.replace(
+          '    devDependencies:',
+          '    dependencies:\n      alias:\n        version: real@1.2.0(tool@3.0.0)\n    devDependencies:',
+        ),
+      ),
+    ],
+  ])
+  const pins = libraryPins(files, 'x64', 'glibc')
+  assert.ok(pins)
+  assert.equal(pins.has('native@1.0.0'), true)
+  assert.equal(pins.has('other@1.0.0'), false)
+  assert.equal(libraryPins(files)?.has('other@1.0.0'), true)
 })

@@ -4,6 +4,7 @@ import { readFile, readlink } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 
 import { array, fields, parse, string } from '../../shared/json.ts'
 import type { Project, Result } from './comparison.ts'
@@ -49,6 +50,26 @@ function mirror(project: Project, source: string) {
   }
 }
 
+// Large ZIPs redirect to storage without browser CORS headers. Serve only
+// archives pinned by this checkout. The worker's Go SDK still verifies go.sum.
+function goArchives(source: string) {
+  const sums = execFileSync('git', ['show', 'HEAD:go.sum'], { cwd: source, encoding: 'utf8' })
+  const paths = new Set<string>()
+  for (const line of sums.split('\n')) {
+    const [name, version, digest] = line.split(' ')
+    if (
+      name !== undefined &&
+      version !== undefined &&
+      !version.endsWith('/go.mod') &&
+      digest?.startsWith('h1:') === true
+    ) {
+      const path = `/${name}/@v/${version}.zip`
+      paths.add(path.replaceAll(/[A-Z]/gu, (letter) => `!${letter.toLowerCase()}`))
+    }
+  }
+  return paths
+}
+
 function redirect(repository: string) {
   return `
 const network = globalThis.fetch
@@ -56,6 +77,8 @@ globalThis.fetch = (input, init) => {
   const url = new URL(input instanceof Request ? input.url : input, location.href)
   if (url.href.startsWith('https://api.github.com/repos/${repository}/') || url.href.startsWith('https://raw.githubusercontent.com/${repository}/'))
     return network('/source' + url.pathname, init)
+  if (url.origin === 'https://proxy.golang.org' && url.pathname.endsWith('.zip'))
+    return network('/modules' + url.pathname, init)
   return network(input, init)
 }
 `
@@ -68,6 +91,7 @@ export async function browser(
   client: string,
 ): Promise<Result> {
   const checkout = project.store === undefined ? mirror(project, source) : undefined
+  const archives = project.language === 'Go' ? goArchives(source) : undefined
   const result = Promise.withResolvers<Result>()
   async function handle(req: IncomingMessage, res: ServerResponse) {
     try {
@@ -88,6 +112,19 @@ export async function browser(
         )
       } else if (path === '/binary' && project.store !== undefined) {
         res.end(await readFile(source))
+      } else if (path.startsWith('/modules/') && archives) {
+        const archive = path.slice('/modules'.length)
+        if (!archives.has(decodeURIComponent(archive))) {
+          res.writeHead(404).end()
+          return
+        }
+        const response = await fetch(`https://proxy.golang.org${archive}`)
+        res.writeHead(response.status)
+        if (response.body) {
+          await pipeline(response.body, res)
+        } else {
+          res.end()
+        }
       } else if (path.startsWith('/source/') && checkout) {
         url.pathname = path.slice('/source'.length)
         res.end(await checkout(url))
@@ -109,7 +146,12 @@ export async function browser(
           const list = (key: string) => array(data.get(key)).map((value) => string(value))
           result.resolve({
             ...(project.store === undefined ? {} : { embedded: list('embedded') }),
-            scope: list('scope'),
+            scope: archives
+              ? [
+                  ...list('scope'),
+                  'Pinned Go module archives served from proxy.golang.org through loopback and verified by the browser Go SDK.',
+                ]
+              : list('scope'),
             partial: data.get('partial') === true,
             packages: list('packages'),
             findings: list('findings'),
@@ -135,7 +177,11 @@ export async function browser(
         res.writeHead(404).end()
       }
     } catch (error) {
-      res.writeHead(500).end()
+      if (res.headersSent) {
+        res.destroy()
+      } else {
+        res.writeHead(500).end()
+      }
       result.reject(error)
     }
   }

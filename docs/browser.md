@@ -64,23 +64,27 @@ The browser can reuse immutable GitHub files and npm archives from its HTTP cach
 
 Set **Directory** to the folder containing the lockfile. Bomscan gives Go and JavaScript projects priority when it finds `go.mod`, `package.json`, a conventional JavaScript entry point or a JavaScript workspace. To select a different input in a mixed project, enter the filename under **Build options → Entry point**. If the directory has both Cargo and Python pins, choose one file per scan.
 
-| Input                 | What the SBOM covers                                                                                                                                                                                         |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `uv.lock`             | Dependencies reachable from the local project or virtual workspace members. Bomscan excludes development groups and extras.                                                                                  |
-| `poetry.lock`         | Non-optional main packages. Older locks without group labels can include development packages.                                                                                                               |
-| `Pipfile.lock`        | Pinned packages in the default section.                                                                                                                                                                      |
-| `requirements.txt`    | Exact `==` pins and compatible transitive dependencies from PyPI. Ranges, includes, extras and direct URLs in this file limit coverage.                                                                      |
-| `Cargo.lock` v3 or v4 | Locked crates across features and targets. Bomscan uses local `Cargo.toml` files to omit identifiable dev-only and build-only dependencies. Transitive build dependencies and ambiguous branches can remain. |
+| Input                 | What the SBOM covers                                                                                                                                                                                  |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uv.lock`             | Dependencies reachable from the local project or virtual workspace members. Bomscan excludes development groups and extras.                                                                           |
+| `poetry.lock`         | Non-optional main packages. Older locks without group labels can include development packages.                                                                                                        |
+| `Pipfile.lock`        | Pinned packages in the default section.                                                                                                                                                               |
+| `requirements.txt`    | Exact `==` pins and compatible transitive dependencies from PyPI. Ranges, includes, extras and direct URLs in this file limit coverage.                                                               |
+| `Cargo.lock` v3 or v4 | Locked crates across features and targets. Bomscan uses local `Cargo.toml` files to omit identifiable dev-only dependencies. Build dependencies stay, as in `.dep-v0`. Ambiguous branches can remain. |
 
-Bomscan fetches up to 16 MiB of dependency files. The browser worker reads all five formats directly, using `smol-toml` for Cargo, uv and Poetry. These scans work without WebAssembly JSPI or a Linux guest. They skip package installation, compilation and project scripts.
+Bomscan fetches up to 16 MiB of dependency files. The browser worker reads all five formats directly, using `smol-toml` for Cargo, uv and Poetry. These scans work without WebAssembly JSPI or a Linux guest. Bomscan does not install packages, compile code or run project scripts.
 
 **Python.** Under **Build options**, choose the CPython version for Linux x86_64. The default is 3.14. Enter a patch version if a dependency checks one. Bomscan treats 3.14 as 3.14.0 for full-version checks. It skips inactive dependencies and flags markers it cannot evaluate.
 
 For `requirements.txt`, Bomscan asks PyPI for the dependencies of the pinned releases. It tries the exact version when specified or the current release otherwise. It checks numeric constraints and the selected Python version. It does not search older releases. If a constraint conflicts, metadata is missing or the scan reaches its limits, the result covers only the direct pins. Unpinned versions can change between scans.
 
+For all four Python formats, Bomscan also selects wheels for the chosen CPython version on Linux x86_64 with glibc. It checks each wheel’s SHA-256 digest against the lockfile. For requirements without hashes and dependencies resolved from PyPI, it uses the digest from PyPI. The separate wheel inventory includes packages found in vendored metadata and bundled `.cdx.json` files.
+
+Bomscan downloads up to 128 MiB of wheels, smallest first. It warns when a wheel is missing, exceeds the limit, fails verification or contains files the scanner cannot identify.
+
 **Rust.** A GitHub scan of `Cargo.lock` is partial. It cannot determine which features, targets or workspace members went into a particular build. For an existing Linux binary, choose **Build** in **Findings**, open **Build options** and select the file under **Or a local Rust binary**. Bomscan reads the ELF headers and embedded Cargo inventory (`.dep-v0`) without uploading or running the file. If the inventory is absent, the scan stops. The SBOM retains local, Git and build dependencies. Only crates.io names and versions go to OSV.
 
-GitHub dependency scans appear under **Inventory → Lockfiles only**. They cannot verify installed files or base image packages. The [CLI comparison](../validation/public/browser-parity.json) records the inputs, package counts and version checks for 13 Python and 13 Rust projects.
+Lockfile inventories appear under **Inventory → Lockfiles only**. They cannot verify installed files or base image packages. The [CLI comparison](../validation/public/browser-parity.json) records the inputs, package counts and version checks for 13 Python and 13 Rust projects.
 
 ### Static sites on Alpine
 
@@ -116,11 +120,13 @@ The archive's CycloneDX document lists what Bomscan detected in the files. A bun
 
 ### JavaScript and TypeScript packages
 
+Set **Entry point** to `pnpm-lock.yaml` for the root project's production dependencies on Linux x64 with glibc. Bomscan follows linked workspaces, verifies the registry tarballs and scans installed package manifests, native Node addons, Windows binaries, Java archives and bundled JavaScript. It skips lifecycle scripts, application builds and the Dockerfile. This requires a supported pnpm v9 lockfile and regular files for the manifests. The explicit install allows 256 MiB of downloads and 384 MiB of package files across up to 10,000 files.
+
 A private pnpm workspace root with no application entry, production dependencies or Dockerfile can offer a package picker. Bomscan looks for at least two named packages with production dependencies under `packages/*` or `apps/*` in a v9 lockfile. Leave **Directory** and **Entry point** empty to keep the workspace lockfile in scope.
 
 If that layout doesn’t match and there’s no root build script, start script or direct entry, Bomscan checks the workspace paths recorded in the pnpm v9 lockfile. It offers named packages with runtime dependencies, including the repository root, when at least two qualify. If the root exports a missing generated file such as `dist/module.mjs`, choosing it bundles the matching source such as `src/module.ts` when available.
 
-For other selections, Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests, native Node addons and bundled JavaScript inside them. If adding bundle evidence would exceed 10,000 files or 128 MiB, Bomscan keeps the manifests and addons and reports the omission. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan. **Full build** also offers the root build script if the guest supports it. **No scripts** offers no packages.
+For other selections, Bomscan follows the selected package’s production dependencies and linked workspaces for Linux x64 with glibc. It verifies npm archives and scans the package manifests, native Node addons, Windows binaries, Java archives and bundled JavaScript inside them. If adding bundle evidence would exceed 10,000 files or 128 MiB, Bomscan keeps the manifests, addons, binaries and Java archives and reports the omission. This path skips compilation and scripts and works without JSPI. The result excludes workspace source, generated files and the base image. Each package gets a separate saved scan. **Full build** also offers the root build script if the guest supports it. **No scripts** offers no packages.
 
 For a standalone library that exports a generated file such as `dist/module.mjs`, Bomscan looks for a matching source such as `src/module.ts` before trying generic entry names. This scan covers the selected bundle. Set **Entry point** to choose a different source. If the package's own CommonJS entry loads `dist` files that are missing from Git, Bomscan skips it and looks for the source.
 
@@ -145,7 +151,7 @@ Choose **Full build** to scan the files that the script generates.
 
 A build script that runs project code can take many minutes in the emulated guest. For a public pnpm library, **Fast scan** skips it and saves two results.
 
-- The `.dependencies.tar` archive and its SBOM cover the locked runtime dependencies of the root package for Linux arm64 with musl. Bomscan verifies each npm archive against its SHA-512 digest and keeps the package manifests, native Node addons and evidence of bundled JavaScript. It follows linked workspaces, but skips development dependencies, optional peers that only development dependencies provide and workspaces that are linked only as peers.
+- The `.dependencies.tar` archive and its SBOM cover the locked runtime dependencies of the root package for Linux arm64 with musl. Bomscan verifies each npm archive against its SHA-512 digest and keeps the package manifests, native Node addons, Windows binaries, Java archives and evidence of bundled JavaScript. It follows linked workspaces, but skips development dependencies, optional peers that only development dependencies provide and workspaces that are linked only as peers.
 - The `.tar` archive and its SBOM cover the bundled source entry.
 
 Neither result includes files that the script would generate. A published library can also contain code that its build copies from development dependencies. Choose **Full build** to scan the generated files.
@@ -189,6 +195,8 @@ For `next build`, the guest uses the project's Next.js package to resolve static
 ### Bundled JavaScript dependencies
 
 Choose **Full build** to scan the files a project generates. When **Fast scan** skips the project script, Bomscan scans its own source bundle. The two builds can include different packages. A library can ship code in its build tools that an application using the library leaves out.
+
+A package can import an optional peer inside `try` and work without it. Bomscan adds the peer to its source bundle if the lockfile provides it. In a project without a lockfile, Bomscan reads npm metadata to find the version that a Bun install places in the root `node_modules`. Development dependencies can provide it, even with `bun install --production`. For example, `debug` picks up the `supports-color` version that `mocha` installs. The import stays external when nothing provides the peer or the package excludes the build platform. If the lookup fails, the scan reports a coverage gap. This can happen with Git or URL dependencies, workspaces, overrides, more than 1,500 dependency requests or a registry failure.
 
 The browser keeps generated `.vite/license.md` and `.vite/license.json` reports alongside the JavaScript output. A report can help identify a version when the bundle also contains evidence for that package. A license entry alone does not add a component to the SBOM.
 

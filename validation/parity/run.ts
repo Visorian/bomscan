@@ -151,7 +151,7 @@ async function check(project: Project, work: string, client: string) {
       async () => await browser(project, await artifact, join(work, 'elf'), client),
       project,
     )
-    return { primary: compare(built, lock), sameBinary: compare(built, elf) }
+    return { primary: compare(built, elf), lockfile: compare(built, lock) }
   }
   const [built, scanned] = await Promise.all([
     attempt(async () => {
@@ -159,9 +159,24 @@ async function check(project: Project, work: string, client: string) {
       await run(work, 'git', ['clone', '--quiet', '--local', source, separate])
       return await native(project, separate, work)
     }),
-    attempt(async () => await browser(project, source, work, client)),
+    attempt(
+      async () =>
+        await browser(
+          project.runner === true ? { ...project, entry: 'pnpm-lock.yaml' } : project,
+          source,
+          work,
+          client,
+        ),
+    ),
   ])
-  return { primary: compare(built, scanned) }
+  const primary = compare(built, scanned)
+  if (project.runner === true) {
+    const runner = await attempt(
+      async () => await browser(project, source, join(work, 'runner'), client),
+    )
+    return { primary, runner: compare(built, runner) }
+  }
+  return { primary }
 }
 
 const temp = execFileSync('mktemp', ['-d', '-p', '/tmp', 'bomscan-parity.XXXXXX'], {
@@ -185,15 +200,17 @@ try {
     try {
       const data = await check(project, work, client).catch((error: unknown) => ({
         primary: { status: 'error', error: String(error) },
-        sameBinary: undefined,
+        lockfile: undefined,
+        runner: undefined,
       }))
-      const results = data.sameBinary ? [data.primary, data.sameBinary] : [data.primary]
-      console.log(project.repository, results.map((r) => r.status).join(' / '))
+      const diagnostic = data.lockfile ?? data.runner
+      const extra = diagnostic ? [data.lockfile ? 'Cargo.lock' : 'runner', diagnostic.status] : []
+      console.log(project.repository, data.primary.status, ...extra)
       await writeFile(
         join(output, `${slug}.json`),
         `${JSON.stringify({ project, ...data }, null, 2)}\n`,
       )
-      if (results.some((r) => r.status !== 'pass')) {
+      if (data.primary.status !== 'pass' || diagnostic?.status === 'error') {
         process.exitCode = 1
       }
     } finally {

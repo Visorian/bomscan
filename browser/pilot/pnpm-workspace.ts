@@ -181,10 +181,12 @@ export function workspacePins(
   return archives
 }
 
-/** The root package's runtime dependencies on the platform of the build guest. Undefined for a
+/** The root package's runtime dependencies. Defaults to the build guest platform. Undefined for a
  * lockfile that Bomscan cannot follow. */
 export function libraryPins(
   files: ReadonlyMap<string, Uint8Array>,
+  cpu = 'arm64',
+  libc = 'musl',
 ): Map<string, ProductionPackage> | undefined {
   const workspace = lockedWorkspace(files)
   // The build guest also rejects a lockfile with configuration dependencies.
@@ -211,5 +213,5 @@ export function libraryPins(
     }
     return peersOf(manifest)
   }
-  return workspacePins({ ...workspace, externalPeers }, '.', 'arm64', 'musl')
+  return workspacePins({ ...workspace, externalPeers }, '.', cpu, libc)
 }

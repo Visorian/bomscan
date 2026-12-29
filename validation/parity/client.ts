@@ -44,11 +44,8 @@ async function run(): Promise<Result> {
     throw new Error('Wrong workspace')
   }
   const target = await buildTarget('parity', result)
-  // Cargo.lock always reports partial coverage across targets and features.
+  // A gap keeps the comparison and makes the case partial, which fails the run.
   const gap = target.repository.imageError
-  if (gap !== null && !(request.entry === 'Cargo.lock' && gap === result.outputs[0]?.scope)) {
-    throw new Error(gap)
-  }
   const sboms = await Promise.all(
     result.outputs.map(async (output) => {
       if (!output.sbom) {
@@ -59,8 +56,35 @@ async function run(): Promise<Result> {
   )
   const response = await fetch('/offline', { method: 'POST', body: JSON.stringify(sboms) })
   const replay = fields(parse(await response.text()))
+  // The offline matcher also reports name-only hits for unversioned npm manifests.
+  // Replay these separately from exact versions, without issuing live queries.
+  const unversioned = new Set<string>()
+  for (const sbom of sboms) {
+    for (const entry of array(fields(sbom).get('components'))) {
+      const component = fields(entry)
+      if (
+        component.get('version') === 'UNKNOWN' &&
+        string(component.get('purl') ?? '').startsWith('pkg:npm/')
+      ) {
+        unversioned.add(string(component.get('name')))
+      }
+    }
+  }
+  const scope = new Set(result.outputs.map((output) => output.scope))
+  if (gap !== null) {
+    scope.add(gap)
+  }
+  if (unversioned.size > 0) {
+    scope.add(
+      'Name-only results for unversioned npm manifests use the offline fixture. The live browser does not submit these queries.',
+    )
+  }
+  const packages = [
+    ...target.packages,
+    ...Array.from(unversioned, (name) => ({ name, version: 'UNKNOWN', ecosystem: 'npm' })),
+  ]
   const records = new Map<string, unknown>()
-  const matches = await matchPackages(target.packages, signal, quiet, async (_, init) => {
+  const matches = await matchPackages(packages, signal, quiet, async (_, init) => {
     const queries = array(fields(parse(await new Response(init.body).text())).get('queries'))
     return Response.json({
       results: queries.map((query) => {
@@ -87,12 +111,7 @@ async function run(): Promise<Result> {
     throw new Error('Incomplete browser match')
   }
   return {
-    ...report(
-      result.outputs.map((o) => o.scope),
-      target.packages,
-      findings,
-      sboms,
-    ),
+    ...report([...scope], target.packages, findings, sboms),
     ...(input instanceof File
       ? { embedded: sboms.flatMap((sbom) => embeddedComponents(sbom)) }
       : {}),

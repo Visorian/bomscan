@@ -446,3 +446,21 @@ test('respects the Dockerfile script only for automatic builds', () => {
   assert.equal(targetFor(files, '', recipe).script, 'assemble:web')
   assert.equal(targetFor(files, 'manual.ts', recipe).script, undefined)
 })
+
+test('an explicit pnpm install reads workspace manifests and skips Docker and source files', async () => {
+  const project = await readLinks({}, './pnpm-lock.yaml', {
+    'package.json': '{"dependencies":{"lib":"workspace:*"}}',
+    'pnpm-workspace.yaml': 'packages: [libs/*]',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'",
+    'libs/lib/package.json': '{"name":"lib"}',
+    'node_modules/dev/package.json': '{}',
+    Dockerfile: 'FROM node:alpine',
+    'src/app.ts': '',
+  })
+  assert.deepEqual([...project.files.keys()].toSorted(), [
+    'libs/lib/package.json',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+  ])
+})

@@ -6,7 +6,7 @@ import { extractTarPackageJsons, packTar } from './tar-manifests.ts'
 
 const decoder = new TextDecoder()
 const pathCollator = new Intl.Collator('en')
-const DOWNLOAD_LIMIT = 192 * 1024 ** 2
+const MiB = 1024 ** 2
 
 export interface ProductionPackage {
   name: string
@@ -20,8 +20,10 @@ const VENDOR = /(?:^|\/)(?:_?libs|_?vendor|vendors)\/[^/]+$/u
 const DESCRIPTION =
   /(?:^|\/)(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|[^/]*(?:licen|third-party)[^/]*\.(?:json|md|txt)(?:\.gz)?)$/iu
 
+const BINARY = /\.(?:node|exe|dll|jar|ear|war|jpi|hpi|par|sar|nar)$/iu
+
 function packageEvidence(path: string) {
-  return path === 'package.json' || path.endsWith('/package.json') || path.endsWith('.node')
+  return path === 'package.json' || path.endsWith('/package.json') || BINARY.test(path)
 }
 
 // Only keep siblings that were listed as regular files. A source map alone
@@ -54,11 +56,16 @@ function bundleFiles(files: ReadonlyMap<string, Uint8Array>) {
 
 export async function productionFiles(
   groups: ReadonlyMap<string, ProductionPackage>,
-  manager: 'Yarn' | 'pnpm',
+  mode: 'Yarn' | 'pnpm' | 'pnpm-lock.yaml',
   log: BuildLog,
   rootManifest?: { path: string; bytes: Uint8Array },
   fetchArchive = download,
 ): Promise<{ bytes: Uint8Array<ArrayBuffer>; warnings: string[] }> {
+  // An explicit root install may include large compiler addons and framework bundles.
+  const root = mode === 'pnpm-lock.yaml'
+  const manager = root ? 'pnpm' : mode
+  const downloadMiB = root ? 256 : 192
+  const archiveMiB = root ? 384 : 128
   const directPaths = new Set<string>()
   for (const pkg of groups.values()) {
     for (const dir of pkg.dirs) {
@@ -88,7 +95,7 @@ export async function productionFiles(
     if (manager === 'Yarn') {
       return await extractTarPackageJsons(tgz)
     }
-    const maxFileBytes = 64 * 1024 ** 2
+    const limits = { maxFileBytes: (root ? 128 : 64) * MiB, maxBytes: (root ? 192 : 128) * MiB }
     if (warnings.length === 0) {
       try {
         return await extractTarPackageJsons(tgz, {
@@ -97,7 +104,7 @@ export async function productionFiles(
             SCRIPT.test(path) ||
             SOURCE_MAP.test(path) ||
             DESCRIPTION.test(path),
-          maxFileBytes,
+          ...limits,
         })
       } catch (error) {
         if (!(error instanceof RangeError)) {
@@ -106,7 +113,7 @@ export async function productionFiles(
         omitBundles()
       }
     }
-    return await extractTarPackageJsons(tgz, { filter: packageEvidence, maxFileBytes })
+    return await extractTarPackageJsons(tgz, { filter: packageEvidence, ...limits })
   }
 
   async function worker(): Promise<void> {
@@ -114,8 +121,8 @@ export async function productionFiles(
       // oxlint-disable-next-line no-await-in-loop -- bound concurrent tarball downloads and memory.
       const tgz = await fetchArchive(pkg.pin)
       totalBytes += tgz.length
-      if (totalBytes > DOWNLOAD_LIMIT) {
-        throw new Error(`${manager} downloads exceed 192 MiB.`)
+      if (totalBytes > downloadMiB * MiB) {
+        throw new Error(`${manager} downloads exceed ${String(downloadMiB)} MiB.`)
       }
       // oxlint-disable-next-line no-await-in-loop -- stream and extract manifests sequentially per worker.
       const files = await extract(tgz)
@@ -148,13 +155,15 @@ export async function productionFiles(
             extraBytes += bytes.length
             bundles.set(fullPath, bytes)
           }
-          if (outputs.size > 10_000 || kept > 128 * 1024 ** 2) {
-            throw new Error('Production package files exceed 10,000 files or 128 MiB.')
+          if (outputs.size > 10_000 || kept > archiveMiB * MiB) {
+            throw new Error(
+              `Production package files exceed 10,000 files or ${String(archiveMiB)} MiB.`,
+            )
           }
           // Preserve the complete manifest inventory regardless of download order.
           if (
             warnings.length === 0 &&
-            (outputs.size + bundles.size > 10_000 || kept + extraBytes > 128 * 1024 ** 2)
+            (outputs.size + bundles.size > 10_000 || kept + extraBytes > archiveMiB * MiB)
           ) {
             omitBundles()
           }
@@ -170,7 +179,7 @@ export async function productionFiles(
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(groups.size, 6) }, worker))
+  await Promise.all(Array.from({ length: Math.min(groups.size, root ? 3 : 6) }, worker))
   if (rootManifest) {
     outputs.set(rootManifest.path, rootManifest.bytes)
   }

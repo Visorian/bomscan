@@ -7,6 +7,7 @@ import { download } from './inputs.ts'
 import { defaultEntries, WORKSPACE } from './javascript-entries.ts'
 import { declaredRootEntry, nextRoutes } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
+import { pnpmPath } from './pnpm-lock.ts'
 import { workspacePlan } from './pnpm-workspace.ts'
 import type { WorkspacePlan } from './pnpm-workspace.ts'
 
@@ -76,6 +77,10 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   const input = 'entry' in request ? dependencyInput(project, request) : undefined
   // Read only manifests first for an ambiguous workspace root. Applications
   // with their own entry or build recipe still get their complete checkout.
+  const rootInstall = 'entry' in request && request.entry.replaceAll(SLASH, '') === 'pnpm-lock.yaml'
+  if (rootInstall && !project.has('pnpm-lock.yaml')) {
+    throw new Error('Missing pnpm-lock.yaml. Check the project directory and revision.')
+  }
   const automaticWorkspace =
     'entry' in request &&
     !request.entry &&
@@ -88,7 +93,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
     )
   const probe =
     automaticWorkspace && [...project.keys()].filter((path) => WORKSPACE.test(path)).length > 1
-  let limit = input || probe ? METADATA_MIB : 192
+  let limit = input || probe || rootInstall ? METADATA_MIB : 192
   const list: BlobEntry[] = []
   let total = 0
   function include(path: string) {
@@ -117,11 +122,11 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   }
   for (const path of project.keys()) {
     if (
-      probe
+      probe || rootInstall
         ? path === 'package.json' ||
           path === 'pnpm-lock.yaml' ||
           path === 'pnpm-workspace.yaml' ||
-          WORKSPACE.test(path)
+          (rootInstall ? path.endsWith('/package.json') && pnpmPath(path) : WORKSPACE.test(path))
         : !input || needsInput(input, path)
     ) {
       include(path)
@@ -139,7 +144,7 @@ function entries(tree: ReadonlyMap<string, unknown>, prefix: string, request: Ch
   if (!probe && !list.some((item) => item.mode === '120000')) {
     project.clear()
   }
-  return { list, input, include, probe, remaining, automaticWorkspace }
+  return { list, input, include, probe, remaining, automaticWorkspace, rootInstall }
 }
 
 // Resolve symlinks to regular files within the selected tree. Never create links in the guest.
@@ -253,6 +258,7 @@ export async function checkout(
   time: string
   input: DependencyInput | undefined
   workspace?: WorkspacePlan
+  rootInstall?: boolean
 }> {
   const [repo] = publicRepositoryNames([request.repository])
   if (repo === undefined) {
@@ -272,7 +278,7 @@ export async function checkout(
   const tree = hash(fields(details.get('tree')).get('sha'))
   const date = string(fields(details.get('committer')).get('date'))
   const time = new Date(date).toISOString().replace('.000Z', 'Z')
-  const { list, input, include, probe, remaining, automaticWorkspace } = entries(
+  const { list, input, include, probe, remaining, automaticWorkspace, rootInstall } = entries(
     await github(`${api}/git/trees/${tree}?recursive=1`, true),
     prefix,
     request,
@@ -325,6 +331,12 @@ export async function checkout(
   const fetchBatch = async () =>
     await Promise.all(Array.from({ length: Math.min(list.length - next, 64) }, fetchFiles))
   await fetchBatch()
+  if (rootInstall) {
+    if (links.size > 0) {
+      throw new Error('A pnpm production install needs regular manifests and lockfiles.')
+    }
+    return { files, executables, name, sha, time, input, rootInstall }
+  }
   if (probe) {
     const workspace = links.size === 0 ? workspacePlan(files) : undefined
     if (workspace) {

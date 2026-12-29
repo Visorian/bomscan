@@ -13,7 +13,7 @@ import { librarySource, lockedLibrary, sourceFirst } from './library-source.ts'
 import { ROOT_BUILD } from './messages.ts'
 import type { BuildMessage, Inventory } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
-import { workspacePins } from './pnpm-workspace.ts'
+import { libraryPins, workspacePins } from './pnpm-workspace.ts'
 import type { WorkspaceOption } from './pnpm-workspace.ts'
 import { productionFiles } from './production-files.ts'
 import {
@@ -285,24 +285,34 @@ async function run(request: BuildRequest): Promise<void> {
   }
   let target = targetFor(files, request.entry, recipe)
   const rootEntry = selected?.path === '.' ? rootSource(files) : undefined
-  if (workspace && selected && rootEntry === undefined) {
-    log(`Following production dependencies of ${selected.name} in pnpm-lock.yaml`, 32)
-    const pins = workspacePins(workspace, selected.path)
-    const { bytes, warnings } = await productionFiles(pins, 'pnpm', log)
-    const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified manifests and native Node addons.${warnings.length > 0 ? '' : ' Checked dependencies for bundled JavaScript.'} Excludes workspace source, build output and lifecycle scripts.`
+  if (project.rootInstall === true || (workspace && selected && rootEntry === undefined)) {
+    const choice = selected ?? { name, path: '.' }
+    log(`Following production dependencies of ${choice.name} in pnpm-lock.yaml`, 32)
+    const pins = workspace
+      ? workspacePins(workspace, choice.path)
+      : libraryPins(files, 'x64', 'glibc')
+    if (!pins) {
+      throw new Error('Expected a supported pnpm v9 production lockfile.')
+    }
+    const { bytes, warnings } = await productionFiles(
+      pins,
+      project.rootInstall === true ? 'pnpm-lock.yaml' : 'pnpm',
+      log,
+    )
+    const scope = `Production dependencies of ${choice.name} (${choice.path}) for Linux x64 with glibc. Scanned verified manifests, native Node addons, Windows binaries and Java archives.${warnings.length > 0 ? '' : ' Checked dependencies for bundled JavaScript.'} Excludes workspace source, build output and lifecycle scripts.`
     const scan = await inventory(
       bytes,
-      selected.path === '.' ? `${name}.tar` : `${name}-${selected.path.replaceAll('/', '-')}.tar`,
+      choice.path === '.' ? `${name}.tar` : `${name}-${choice.path.replaceAll('/', '-')}.tar`,
       scope,
       'tar',
     )
-    const manifest = selected.path === '.' ? 'package.json' : `${selected.path}/package.json`
+    const manifest = choice.path === '.' ? 'package.json' : `${choice.path}/package.json`
     postMessage({
       outputs: [{ ...scan, kind: 'dependencies' }],
       warnings,
       script: declaresBuild(files, 'build', manifest) ? 'skipped' : 'none',
       sha,
-      workspace: selected.path,
+      ...(selected ? { workspace: selected.path } : {}),
     })
     return
   }
