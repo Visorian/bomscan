@@ -54,7 +54,7 @@ function mirror(project: Project, source: string) {
 // archives pinned by this checkout. The worker's Go SDK still verifies go.sum.
 function goArchives(source: string) {
   const sums = execFileSync('git', ['show', 'HEAD:go.sum'], { cwd: source, encoding: 'utf8' })
-  const paths = new Set<string>()
+  const archives = new Map<string, URL>()
   for (const line of sums.split('\n')) {
     const [name, version, digest] = line.split(' ')
     if (
@@ -64,10 +64,12 @@ function goArchives(source: string) {
       digest?.startsWith('h1:') === true
     ) {
       const path = `/${name}/@v/${version}.zip`
-      paths.add(path.replaceAll(/[A-Z]/gu, (letter) => `!${letter.toLowerCase()}`))
+      const archive = new URL('https://proxy.golang.org')
+      archive.pathname = path.replaceAll(/[A-Z]/gu, (letter) => `!${letter.toLowerCase()}`)
+      archives.set(archive.pathname, archive)
     }
   }
-  return paths
+  return archives
 }
 
 function redirect(repository: string) {
@@ -113,12 +115,12 @@ export async function browser(
       } else if (path === '/binary' && project.store !== undefined) {
         res.end(await readFile(source))
       } else if (path.startsWith('/modules/') && archives) {
-        const archive = path.slice('/modules'.length)
-        if (!archives.has(decodeURIComponent(archive))) {
+        const archive = archives.get(decodeURIComponent(path.slice('/modules'.length)))
+        if (archive === undefined) {
           res.writeHead(404).end()
           return
         }
-        const response = await fetch(`https://proxy.golang.org${archive}`)
+        const response = await fetch(archive)
         res.writeHead(response.status)
         if (response.body) {
           await pipeline(response.body, res)
