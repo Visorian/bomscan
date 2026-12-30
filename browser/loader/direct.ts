@@ -237,7 +237,7 @@ async function buildName(request: BuildRequest, workspace: string | undefined): 
     throw new Error('Enter a public GitHub repository.')
   }
   let name = repo.replaceAll(/\.{2,}/gu, '-')
-  if (workspace !== undefined) {
+  if (workspace !== undefined && workspace !== '.') {
     const path = workspace.toLowerCase().replaceAll(/[^a-z0-9_/-]/gu, '-')
     const full = `${name}/${path}`
     // A digest keeps paths apart that the storage name cannot hold unchanged.
@@ -278,6 +278,7 @@ export async function saveBuild(
       build: {
         request: source,
         sha: build.sha,
+        ...(build.script === undefined ? {} : { script: build.script }),
         ...(build.workspace === undefined ? {} : { workspace: build.workspace }),
       },
     }

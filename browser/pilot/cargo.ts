@@ -48,12 +48,13 @@ function declaration(value: unknown): Table {
   return typeof value === 'string' ? new Map([['version', value]]) : fields(value)
 }
 
-// Only exclude a dev/build edge when no normal declaration could use it.
+// Only exclude a dev edge when no other declaration could use it. Build scripts
+// run during a release build, and cargo-auditable records their dependencies.
 // Cargo treats bare version requirements as caret ranges. Keep both versions
 // for ambiguous aliases or requirements outside this simple subset.
 function production(manifest: Table, inherited: ReadonlyMap<string, Table>) {
-  const tools = new Set<string>()
-  const normal = new Map<string, string | null>()
+  const dev = new Set<string>()
+  const shipped = new Map<string, string | null>()
   for (const target of [
     manifest,
     ...Array.from(fields(manifest.get('target') ?? {}).values(), fields),
@@ -72,20 +73,20 @@ function production(manifest: Table, inherited: ReadonlyMap<string, Table>) {
           return null
         }
         const name = string(spec.get('package') ?? alias)
-        if (section === 'dependencies') {
-          const version = optional(spec.get('version'), string)
-          normal.set(name, normal.has(name) ? null : version)
+        if (section.startsWith('dev')) {
+          dev.add(name)
         } else {
-          tools.add(name)
+          const version = optional(spec.get('version'), string)
+          shipped.set(name, shipped.has(name) ? null : version)
         }
       }
     }
   }
   return ({ name, version }: Crate) => {
-    if (!tools.has(name)) {
+    if (!dev.has(name)) {
       return true
     }
-    const requirement = normal.get(name)
+    const requirement = shipped.get(name)
     if (requirement === undefined) {
       return false
     }
@@ -175,7 +176,7 @@ export function cargoPackages(lock: unknown, manifests: ReadonlyMap<string, unkn
     }
   }
   result.coverage = broad
-    ? 'Partial crates.io inventory. Missing or ambiguous Cargo.toml files can leave dev and build dependencies in scope.'
+    ? 'Partial crates.io inventory. Missing or ambiguous Cargo.toml files can leave dev dependencies in scope.'
     : 'Partial crates.io inventory across targets and features. Scan a local Rust binary to see its embedded packages.'
   return result
 }

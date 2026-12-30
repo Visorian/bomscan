@@ -1,9 +1,11 @@
 import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import type { ComputedRef, Ref, ShallowRef } from 'vue'
 
+import { ROOT_BUILD } from '../../browser/pilot/messages.ts'
 import type { WorkspaceOption } from '../../browser/pilot/pnpm-workspace.ts'
-import type { BuildRequest, RepositoryBuild } from '../../shared/findings-model.ts'
+import type { ArtifactKind, BuildRequest, RepositoryBuild } from '../../shared/findings-model.ts'
 import { importTargetName } from '../../shared/import-keys.ts'
+import { buildLabel } from '../utils/build-scans.ts'
 
 interface Download {
   readonly name: string
@@ -12,6 +14,7 @@ interface Download {
   readonly filename: string | undefined
   readonly components: number | undefined
   readonly scope: string
+  readonly kind: ArtifactKind | undefined
 }
 
 interface BuildState {
@@ -105,7 +108,7 @@ export function useBuild(): BuildState {
         (options, respond) => {
           if (chosen !== undefined) {
             // Another package would be saved beside this one, which every refresh then repeats.
-            if (options.some((option) => option.path === chosen)) {
+            if (chosen === ROOT_BUILD || options.some((option) => option.path === chosen)) {
               respond(chosen)
             } else {
               gone.abort()
@@ -115,7 +118,7 @@ export function useBuild(): BuildState {
           workspace.value = {
             choose: (path) => {
               workspace.value = undefined
-              report(`Reading packages for ${path}`)
+              report(path === ROOT_BUILD ? 'Reading the project' : `Reading packages for ${path}`)
               respond(path)
             },
             options,
@@ -124,10 +127,11 @@ export function useBuild(): BuildState {
       )
       results.value = [
         ...results.value,
-        ...built.outputs.map(({ artifact, sbom, components, scope }) => ({
+        ...built.outputs.map(({ artifact, sbom, components, kind, scope }) => ({
           artifact: local ? null : URL.createObjectURL(artifact),
           components,
           filename: sbom?.name,
+          kind,
           name: artifact.name,
           sbom: sbom ? URL.createObjectURL(sbom) : null,
           scope,
@@ -139,7 +143,7 @@ export function useBuild(): BuildState {
       )
       const key = await saveBuild(source, built, signal, report)
       progress.value = 100
-      status.value = `Saved ${importTargetName(key)}`
+      status.value = `Saved ${local ? importTargetName(key) : buildLabel({ ...built, request: source })}`
       return key
     } catch (error) {
       if (!signal.aborted) {
@@ -185,13 +189,14 @@ export function useBuild(): BuildState {
   /** Whether a saved build was repeated because its branch, tag or commit moved. */
   async function repeat(saved: RepositoryBuild, signal: AbortSignal): Promise<boolean> {
     const { repository } = saved.request
+    // A saved full build without a package ran the root script.
+    const chosen = saved.workspace ?? (saved.request.scripts === 'run' ? ROOT_BUILD : undefined)
     name.value = repository
     report('Checking for new commits')
     const { buildChanged } = await import('../../browser/loader/direct.ts')
     try {
       return (
-        (await buildChanged(saved, signal)) &&
-        (await build(saved.request, signal, saved.workspace)) !== null
+        (await buildChanged(saved, signal)) && (await build(saved.request, signal, chosen)) !== null
       )
     } catch (error) {
       if (!signal.aborted) {

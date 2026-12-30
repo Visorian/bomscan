@@ -88,6 +88,7 @@ export function lockInventory(
       type: 'application/json',
     }),
     components: components.length,
+    kind: 'lockfile',
     declarations,
     skipped,
     scope,

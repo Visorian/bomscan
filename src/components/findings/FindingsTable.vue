@@ -9,8 +9,8 @@ import type { Row, SortFn } from '@tanstack/vue-table'
 import { computed, watch } from 'vue'
 
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { computedServices, severityRank, tierRank } from '../../utils/findings-order.ts'
-import { nextSort, sortKeys } from '../../utils/findings-sort.ts'
+import { sourceLabels, computedServices, severityRank } from '../../utils/findings-order.ts'
+import { sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import {
   branchLabel,
@@ -22,6 +22,7 @@ import {
   wrapSegments,
 } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
+import FindingsSortButton from './FindingsSort.vue'
 
 const { rows, sort } = defineProps<{
   readonly rows: readonly FindingRow[]
@@ -44,45 +45,33 @@ const byNumber =
 const columns = [
   {
     accessorFn: (row: FindingRow) => row.finding.severity,
-    header: 'Severity',
     id: 'severity',
     // Ascending is least severe first, as in findings-sort.ts.
     sortFn: byNumber((row) => -severityRank[row.finding.severity]),
   },
   {
     accessorFn: (row: FindingRow) => row.finding.name,
-    header: 'Package',
     id: 'package',
     sortFn: byText((row) => row.finding.name),
   },
   {
     accessorFn: (row: FindingRow) => row.finding.advisory,
-    enableSorting: false,
-    header: 'Advisory',
+    sortFn: byText((row) => row.finding.advisory),
     id: 'advisory',
   },
   {
-    accessorFn: (row: FindingRow) => row.exposure.tier,
-    header: 'Where',
-    id: 'where',
-    sortFn: byNumber((row) => tierRank[row.exposure.tier]),
-  },
-  {
     accessorFn: (row: FindingRow) => row.finding.remediation.state,
-    header: 'Remediation',
     id: 'fix',
     sortFn: byNumber((row) => remediationRank[row.finding.remediation.state]),
   },
   {
     accessorFn: (row: FindingRow) => repositoryLabel(row.finding.repository),
-    header: 'Repository',
     id: 'repository',
     sortFn: byText((row) => repositoryLabel(row.finding.repository)),
   },
 ]
 const data = computed(() => [...rows])
 const table = useTable({ columns, data, features, getRowId: (row: FindingRow) => row.key })
-const sortable = new Set<string>(sortKeys.advisories)
 
 watch(
   () => sort,
@@ -96,26 +85,6 @@ watch(
   { immediate: true },
 )
 
-function sortBy(id: string): void {
-  const key = sortKeys.advisories.find((candidate) => candidate === id)
-  if (key !== undefined) {
-    emit('sort', nextSort(sort, key))
-  }
-}
-
-const sortLabels = { asc: 'ascending', desc: 'descending' } as const
-
-function ariaSort(sorted: false | 'asc' | 'desc'): 'ascending' | 'descending' | undefined {
-  return sorted === false ? undefined : sortLabels[sorted]
-}
-
-function mark(sorted: false | 'asc' | 'desc'): string {
-  if (sorted === false) {
-    return ''
-  }
-  return sorted === 'asc' ? ' ↑' : ' ↓'
-}
-
 function where(row: FindingRow): string {
   const { locations } = row.finding
   const rebuilt = computedServices(row.repository)
@@ -127,43 +96,24 @@ function where(row: FindingRow): string {
     .map((place) => `${place.path} (${dependencyLabel(place)})`)
   return [...images, ...lockfiles].join(', ')
 }
-
-const tierLabels = { dev: 'Dev only', image: 'In an image', runtime: 'Runtime' } as const
-const observationLabels = {
-  'not-observed': 'not seen in an image',
-  observed: '',
-  unknown: 'images unknown',
-} as const
 </script>
 
 <template>
   <div class="findings-table-wrap">
     <table class="findings-table">
       <caption class="visually-hidden">
-        Findings, in images first, then runtime, then dev only, each by severity. Column headers
-        sort.
+        Findings sorted by severity by default. Select a column heading to change the order.
       </caption>
       <thead>
-        <tr v-for="group in table.getHeaderGroups()" :key="group.id">
+        <tr>
           <th
-            v-for="header in group.headers"
-            :key="header.id"
+            v-for="column in sortKeys.advisories"
+            :key="column"
             scope="col"
-            :class="`col-${header.id}`"
-            :aria-sort="ariaSort(header.column.getIsSorted())"
+            :class="`col-${column}`"
+            :aria-sort="sort?.key === column ? (sort.desc ? 'descending' : 'ascending') : undefined"
           >
-            <button
-              v-if="sortable.has(header.id)"
-              type="button"
-              class="sort-button"
-              @click="sortBy(header.id)"
-            >
-              {{ header.column.columnDef.header
-              }}<span class="sort-mark" aria-hidden="true">{{
-                mark(header.column.getIsSorted())
-              }}</span>
-            </button>
-            <template v-else>{{ header.column.columnDef.header }}</template>
+            <FindingsSortButton :column="column" :sort="sort" @sort="emit('sort', $event)" />
           </th>
         </tr>
       </thead>
@@ -192,9 +142,10 @@ const observationLabels = {
                 ></span
               >
             </button>
-            <span class="finding-sub">{{
-              row.original.finding.ecosystem || 'Unknown ecosystem'
-            }}</span>
+            <span class="finding-sub finding-where"
+              >{{ row.original.finding.ecosystem || 'Unknown ecosystem' }} ·
+              {{ sourceLabels[row.original.exposure.tier] }} · {{ where(row.original) }}</span
+            >
           </td>
           <td class="col-advisory">
             <span class="finding-id"
@@ -213,15 +164,6 @@ const observationLabels = {
             <span v-if="row.original.finding.ignored" class="finding-sub finding-ignore-note"
               >Ignored in CI</span
             >
-          </td>
-          <td class="col-where">
-            <span
-              >{{ tierLabels[row.original.exposure.tier]
-              }}<template v-if="observationLabels[row.original.exposure.observation]"
-                >, {{ observationLabels[row.original.exposure.observation] }}</template
-              ></span
-            >
-            <span class="finding-sub finding-where">{{ where(row.original) }}</span>
           </td>
           <td class="col-fix">
             <span class="remediation-state" :data-state="row.original.finding.remediation.state">{{

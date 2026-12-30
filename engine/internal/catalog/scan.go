@@ -100,7 +100,7 @@ func classifyPath(rel string, mode fs.FileMode, size int64) fileKind {
 	case ".jar", ".war", ".ear":
 		return kindJavaArchive
 	}
-	if size >= 64 && isPotentialELFPath(clean, base, mode) {
+	if size >= 64 && (strings.EqualFold(path.Ext(base), ".exe") || isPotentialELFPath(clean, base, mode)) {
 		return kindPotentialELF
 	}
 	return kindNone
@@ -141,7 +141,7 @@ func detectUnsupportedMarker(rel string, mode fs.FileMode) (UnsupportedMarker, b
 	case ".jar", ".war", ".ear", ".jpi", ".hpi", ".par", ".sar", ".nar":
 		return UnsupportedMarker{Path: leading, Reason: "java-archive"}, true
 	case ".exe", ".dll":
-		return UnsupportedMarker{Path: leading, Reason: "pe-dotnet-binary"}, true
+		return UnsupportedMarker{Path: leading, Reason: peReason}, true
 	case ".spdx":
 		return UnsupportedMarker{Path: leading, Reason: "bitnami-spdx"}, true
 	case ".rockspec":
@@ -461,6 +461,17 @@ func scanLayerEntries(ctx context.Context, tr LayerEntries, replayable bool) (*L
 			var magic [4]byte
 			if _, err := io.ReadFull(tr, magic[:]); err != nil {
 				return nil, err
+			}
+			if string(magic[:2]) == "MZ" {
+				found, err := inspectPE(leadingPath, io.MultiReader(bytes.NewReader(magic[:]), tr), h.Size)
+				if err != nil {
+					return nil, err
+				}
+				if last := len(summary.Unsupported) - 1; found != nil && summary.Unsupported[last].Reason == peReason {
+					summary.Unsupported = summary.Unsupported[:last]
+				}
+				summary.Findings = append(summary.Findings, found...)
+				continue
 			}
 			if string(magic[:]) != "\x7fELF" {
 				// Executable scripts need the same evidence checks as plain files.

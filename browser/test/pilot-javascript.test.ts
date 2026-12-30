@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { lockedPackages, resolvePackage } from '../pilot/javascript-npm.ts'
+import { lockedPackages, resolvePackage, rootPackages } from '../pilot/javascript-npm.ts'
 import {
   buildJS,
   javascriptPlan,
@@ -498,4 +498,198 @@ test('keeps usable package exports and non-wrapper JavaScript entries', () => {
   assert.deepEqual(javascriptPlan(project, 'src/index.ts').aliases, [
     '--alias:lib=./packages/lib/index.js',
   ])
+})
+
+const missingBunPin = /Missing Bun registry pin/u
+
+test('resolves guarded imports from Bun registry pins in the issuing package', async () => {
+  const project = files({
+    'package.json': '{"peerDependencies":{"decoder":">=1","unused":"*"}}',
+    'bun.lock': `{
+      "lockfileVersion": 1,
+      "workspaces": {"packages/app":{"name":"@org/parent"}},
+      "packages": {
+        "foreign": ["foreign@2.0.0", "https://example.invalid/foreign.tgz", {}, "sha512-${hash}"],
+        "decoder": ["decoder@1.2.0", "", {}, "sha512-${hash}"],
+        "@org/parent": ["@org/parent@1.2.0", "", {"dependencies":{"decoder":"*"}}, "sha512-${hash}"],
+        "@org/parent/decoder": ["decoder@1.8.0", "", {}, "sha512-${hash}"],
+        "other/decoder": ["decoder@1.9.0", "", {}, "sha512-${hash}"],
+        "unused": ["unused@1.0.0", "", {}, "sha512-${hash}"],
+      },
+    }`,
+    'index.ts': '',
+  })
+  const locked = lockedPackages(project)
+  const { manifests } = javascriptPlan(project, 'index.ts')
+  const imports = [{ path: 'decoder/read', external: true }]
+  const meta = {
+    inputs: { 'index.ts': { imports: [...imports, { path: 'unused', external: true }] } },
+    outputs: { 'index.mjs': { imports } },
+  }
+  const packages = missingPackages('', manifests, new Set(), { meta, locked, contexts: new Map() })
+  assert.deepEqual([...packages.keys()], ['node_modules/decoder'])
+  assert.equal(packages.get('node_modules/decoder')?.pin?.version, '1.2.0')
+  const nested = await resolvePackage(locked, 'decoder', '^1', '', '@org/parent')
+  assert.equal(nested.version, '1.8.0')
+  assert.deepEqual(await resolvePackage(locked, 'decoder', '^1', 'packages/app'), nested)
+  await assert.rejects(resolvePackage(locked, 'foreign', '*'), missingBunPin)
+  await assert.rejects(resolvePackage(locked, 'unused', '*', '', '@org/parent'), missingBunPin)
+})
+
+test('only bundles guarded Bun dependencies available on the Linux arm64 guest', () => {
+  const constraints = {
+    watcher: { os: 'darwin' },
+    desktop: { cpu: ['x64', 'ia32'] },
+    excluded: { os: ['!linux'] },
+    supported: { os: ['linux', 'darwin'], cpu: 'arm64' },
+    portable: { cpu: ['!x64'] },
+  }
+  const names = Object.keys(constraints)
+  const project = files({
+    'package.json': JSON.stringify({
+      optionalDependencies: Object.fromEntries(names.map((name) => [name, '*'])),
+    }),
+    'bun.lock': JSON.stringify({
+      packages: Object.fromEntries(
+        Object.entries(constraints).map(([name, platform]) => [
+          name,
+          [`${name}@1.0.0`, '', platform, `sha512-${hash}`],
+        ]),
+      ),
+    }),
+    'index.ts': '',
+  })
+  const { manifests } = javascriptPlan(project, 'index.ts')
+  const imports = names.map((path) => ({ path, external: true }))
+  const meta = { inputs: { 'index.ts': { imports } }, outputs: { 'index.mjs': { imports } } }
+  const packages = missingPackages('', manifests, new Set(), {
+    meta,
+    locked: lockedPackages(project),
+    contexts: new Map(),
+  })
+  assert.deepEqual([...packages.keys()], ['node_modules/supported', 'node_modules/portable'])
+})
+
+test('follows guarded imports without a lockfile only where a production install links them', () => {
+  const project = files({
+    'package.json': JSON.stringify({
+      optionalDependencies: { native: '^1' },
+      devDependencies: { linter: '*', tool: '*' },
+      peerDependenciesMeta: { color: { optional: true }, tool: { optional: true } },
+    }),
+    'index.js': '',
+  })
+  const { manifests } = javascriptPlan(project, 'index.js')
+  const store = '../../node_modules/.bun/debug@4.0.0/node_modules/debug/'
+  // A published manifest keeps development dependencies that nobody installs.
+  const peer = {
+    peerDependenciesMeta: { color: { optional: true } },
+    devDependencies: { color: '*' },
+  }
+  manifests.set(store, new Map(Object.entries(peer)))
+  const imports = ['native', 'color', 'linter', 'tool', 'undeclared', 'fs'].map((path) => ({
+    path,
+    external: true,
+  }))
+  const meta = {
+    inputs: { 'index.js': { imports }, [`${store}node.js`]: { imports } },
+    outputs: { 'index.cjs': { imports } },
+  }
+  const paths = () => [
+    ...missingPackages('', manifests, new Set(), {
+      meta,
+      locked: lockedPackages(project),
+      contexts: new Map(),
+    }).keys(),
+  ]
+  assert.deepEqual(paths(), [
+    'node_modules/native',
+    'node_modules/color',
+    `${store}node_modules/color`,
+  ])
+  // The lockfile has the real selection, even if it cannot be read here.
+  project.set('bun.lockb', new Uint8Array())
+  assert.deepEqual(paths(), [])
+})
+
+const unprovided = /No dependency of the project installs it/u
+const wrongPlatform = /runs in the build guest/u
+const needsLock = /need a lockfile/u
+test('selects the version that the first request puts in the root node_modules', async () => {
+  const published: Record<string, Record<string, Record<string, unknown>>> = {
+    alpha: { '1.0.0': { dependencies: { nested: '1' } } },
+    beta: {
+      '1.0.0': {
+        dependencies: { color: '^5.0.0' },
+        peerDependencies: { color: '^6.0.0', host: '1' },
+        peerDependenciesMeta: { ghost: { optional: true } },
+      },
+    },
+    color: { '5.4.0': {}, '6.0.0': {}, '7.2.0': {} },
+    gamma: { '1.0.0': { dependencies: { color: '^7.0.0' } } },
+    host: { '1.0.0': {} },
+    mac: { '1.0.0': { os: ['darwin'] } },
+    nested: { '1.0.0': { dependencies: { color: '^6.0.0', mac: '1' } } },
+  }
+  const original = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    assert.ok(typeof input === 'string')
+    const name = input.slice('https://registry.npmjs.org/'.length)
+    const versions: Record<string, unknown> = {}
+    for (const [version, manifest] of Object.entries(published[name] ?? {})) {
+      versions[version] = { version, dist: { integrity: `sha512-${hash}` }, ...manifest }
+    }
+    return await Promise.resolve(Response.json({ versions }))
+  }
+  try {
+    const root = { dependencies: { alpha: '1' }, devDependencies: { gamma: '1', beta: '1' } }
+    const find = rootPackages(new Map(Object.entries(root)))
+    // Development siblings come first, by name. The nested and newer requests come later.
+    const [color, host] = await Promise.all([find('color'), find('host')])
+    assert.equal(color.version, '5.4.0')
+    assert.equal(host.version, '1.0.0')
+    await assert.rejects(find('mac'), wrongPlatform)
+    await assert.rejects(find('ghost'), unprovided)
+    const overridden = rootPackages(new Map(Object.entries({ ...root, overrides: { color: '6' } })))
+    await assert.rejects(overridden('color'), needsLock)
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+test('the peer walk validates dependency and alias names before reading npm metadata', async () => {
+  const original = globalThis.fetch
+  const requests: string[] = []
+  globalThis.fetch = async (input) => {
+    requests.push(input instanceof Request ? input.url : input.toString())
+    return await Promise.resolve(Response.json({ versions: {} }))
+  }
+  try {
+    for (const dependencies of [{ 'not a name': '1' }, { alias: 'npm:bad alias@1' }]) {
+      const find = rootPackages(new Map([['dependencies', dependencies]]))
+      // oxlint-disable-next-line no-await-in-loop -- exercise each walk separately.
+      await assert.rejects(find('peer'))
+    }
+    assert.deepEqual(requests, [])
+  } finally {
+    globalThis.fetch = original
+  }
+})
+
+const unavailablePeer = /registry returned 503 for tool/u
+test('a failed peer walk cannot turn the next lookup into a missing dependency', async () => {
+  const saved = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    return new Response(null, { status: 503 })
+  }
+  try {
+    const find = rootPackages(new Map([['dependencies', { tool: '1' }]]))
+    await assert.rejects(find('peer'), unavailablePeer)
+    await assert.rejects(find('another'), unavailablePeer)
+    assert.equal(calls, 1)
+  } finally {
+    globalThis.fetch = saved
+  }
 })

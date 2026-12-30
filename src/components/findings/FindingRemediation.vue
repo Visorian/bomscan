@@ -30,7 +30,7 @@ function date(value: number): string {
       class="remediation-step"
     >
       <p v-if="several" class="remediation-place">
-        <code>{{ step.lockfile ?? 'Image' }}</code>
+        <code>{{ step.lockfile ?? 'Inventory' }}</code>
         ·
         <span class="remediation-state" :data-state="step.state">{{
           remediationLabels[step.state]
@@ -47,7 +47,7 @@ function date(value: number): string {
         <pre><code>{{ step.command }}</code></pre>
         <CopyPrompt
           label="Copy command"
-          :description="`Copy the command for ${step.lockfile ?? 'the image'}: ${step.command}`"
+          :description="`Copy the command for ${step.lockfile ?? 'the inventory'}: ${step.command}`"
           :text="step.command"
         />
       </div>
@@ -55,7 +55,7 @@ function date(value: number): string {
         <pre><code>{{ step.snippet }}</code></pre>
         <CopyPrompt
           label="Copy snippet"
-          :description="`Copy the package.json snippet for ${step.lockfile ?? 'the image'}`"
+          :description="`Copy the package.json snippet for ${step.lockfile ?? 'the inventory'}`"
           :text="step.snippet"
         />
       </div>

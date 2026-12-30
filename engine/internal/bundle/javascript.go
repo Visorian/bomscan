@@ -6,18 +6,19 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path"
 	"strings"
 )
 
-var bunMarker = []byte("node_modules/.bun/")
+var moduleMarker = []byte(nodeModulesSuffix)
 
-// scanJavaScriptFile pre-filters JavaScript files for the Bun package store
-// marker across chunk boundaries with bounded memory before running the lexer.
+// scanJavaScriptFile pre-filters JavaScript files for an installed package's
+// path across chunk boundaries with bounded memory before running the lexer.
 func scanJavaScriptFile(ctx context.Context, input io.ReadSeeker, buf []byte, found func(string, int)) error {
-	if len(buf) < len(bunMarker)*2 {
+	if len(buf) < len(moduleMarker)*2 {
 		buf = make([]byte, 64<<10)
 	}
-	overlap := len(bunMarker) - 1
+	overlap := len(moduleMarker) - 1
 	carry := 0
 	for {
 		if err := ctx.Err(); err != nil {
@@ -26,7 +27,7 @@ func scanJavaScriptFile(ctx context.Context, input io.ReadSeeker, buf []byte, fo
 		n, err := input.Read(buf[carry:])
 		if n > 0 {
 			window := buf[:carry+n]
-			if bytes.Contains(window, bunMarker) {
+			if bytes.Contains(window, moduleMarker) {
 				if _, seekErr := input.Seek(0, io.SeekStart); seekErr != nil {
 					return seekErr
 				}
@@ -50,7 +51,20 @@ type lexicalFrame struct {
 	braces int
 }
 
-// Bun boundaries are line comments in code, never text inside strings/templates.
+// boundary accepts a comment that consists of a module's path.
+func boundary(source string) bool {
+	if strings.ContainsAny(source, " \t\r") {
+		return false
+	}
+	if _, ok := locator(source); ok {
+		return true
+	}
+	_, ok := packageOf(source)
+	return ok && path.Ext(source) != ""
+}
+
+// Bun, esbuild and Rolldown mark each module with a line comment in code, never
+// with text inside strings or templates.
 func scanJavaScript(ctx context.Context, input io.Reader, found func(string, int)) error {
 	reader := bufio.NewReaderSize(&contextReader{ctx: ctx, reader: input}, 64<<10)
 	return scanJavaScriptReader(reader, found)
@@ -149,11 +163,13 @@ func scanJavaScriptReader(reader *bufio.Reader, found func(string, int)) error {
 						comment = append(comment, ch)
 					}
 				}
-				if atStart && bytes.Contains(comment, bunMarker) {
-					source := strings.TrimSpace(string(comment))
-					if _, ok := locator(source); ok && !strings.ContainsAny(source, " \t\r") {
+				if atStart && bytes.Contains(comment, moduleMarker) {
+					source := strings.TrimSpace(strings.TrimPrefix(string(comment), "#region "))
+					if boundary(source) {
 						pending, pendingLine = source, commentLine
 					}
+				} else if atStart && bytes.HasPrefix(comment, []byte("#endregion")) {
+					pending = ""
 				}
 			} else if next[0] == '*' {
 				_, _ = read()

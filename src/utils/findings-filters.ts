@@ -4,8 +4,9 @@ import type { FindingLocation, Severity } from '../../packages/matching/src/osv-
  * order and stay visible even when their count drops to zero.
  */
 import type { FeedFinding, FeedRepository, FindingsFeed } from '../../shared/findings-model.ts'
-import { storageKeyLabel } from '../../shared/import-keys.ts'
-import { releasedFix, severities } from './findings-order.ts'
+import { scanLabel } from './build-scans.ts'
+import type { Category } from './findings-order.ts'
+import { categories, sourceLabels, tierOf, releasedFix, severities } from './findings-order.ts'
 
 /**
  * The types overlap. A package can be a dev dependency, satisfy a peer and ship in an image.
@@ -33,6 +34,7 @@ interface Picks {
   readonly repository: string | null
   readonly service: string | null
   readonly severity: Severity | null
+  readonly category: Category | null
   readonly ecosystem: string | null
   readonly scope: ScopeState | null
   readonly fix: FixState | null
@@ -42,6 +44,7 @@ type Facet = keyof Picks
 const text = new Intl.Collator('en')
 
 const noPicks: Picks = {
+  category: null,
   ecosystem: null,
   fix: null,
   repository: null,
@@ -61,6 +64,7 @@ interface Facets {
   readonly repositories: readonly Option<string, number | null>[]
   readonly services: readonly Option<string>[]
   readonly severities: readonly Option<Severity>[]
+  readonly categories: readonly Option<Category>[]
   readonly ecosystems: readonly Option<string>[]
   readonly scopes: readonly Option<ScopeState>[]
   readonly fixes: readonly Option<FixState>[]
@@ -121,32 +125,11 @@ const facetNames: readonly Facet[] = [
   'repository',
   'service',
   'severity',
+  'category',
   'ecosystem',
   'scope',
   'fix',
 ]
-
-/** The values a finding has for each facet; a finding ships in any number of services. */
-const facetValues: Readonly<Record<Facet, (finding: FeedFinding) => readonly string[]>> = {
-  ecosystem: (finding) => [ecosystemOf(finding)],
-  fix: (finding) => [fixState(finding)],
-  repository: (finding) => [finding.repository],
-  scope: (finding) => scopesOf(finding),
-  service: (finding) => serviceKeys(finding),
-  severity: (finding) => [finding.severity],
-}
-
-function valuesOf(finding: FeedFinding, facet: Facet): readonly string[] {
-  return facetValues[facet](finding)
-}
-
-/** Whether the picks, all but `except`, allow a finding. */
-function allows(finding: FeedFinding, picks: Picks, except: Facet | null): boolean {
-  return facetNames.every((facet) => {
-    const value = picks[facet]
-    return facet === except || value === null || valuesOf(finding, facet).includes(value)
-  })
-}
 
 function byCount<Value>(values: readonly Value[], of: (value: Value) => string): string[] {
   const counts = new Map<string, number>()
@@ -173,7 +156,7 @@ function serviceOptions(
   )
   return all.map((entry) => ({
     label: shared.has(entry.service)
-      ? `${entry.service} (${storageKeyLabel(entry.repository)})`
+      ? `${entry.service} (${scanLabel(entry.repository)})`
       : entry.service,
     value: serviceKey(entry.repository, entry.service),
   }))
@@ -197,6 +180,19 @@ function findingFacets(
   requested: Picks,
 ): Facets {
   const services = serviceOptions(repositories)
+  const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
+  const values: Readonly<Record<Facet, (finding: FeedFinding) => readonly string[]>> = {
+    category: (finding) => [sourceLabels[tierOf(finding, byName.get(finding.repository))]],
+    ecosystem: (finding) => [ecosystemOf(finding)],
+    fix: (finding) => [fixState(finding)],
+    repository: (finding) => [finding.repository],
+    scope: (finding) =>
+      scopesOf(finding).filter(
+        (value) => value !== 'image' || tierOf(finding, byName.get(finding.repository)) === 'image',
+      ),
+    service: serviceKeys,
+    severity: (finding) => [finding.severity],
+  }
   const scope = {
     ecosystem: byCount(findings, ecosystemOf),
     fix: fixStates.filter((state) => findings.some((finding) => fixState(finding) === state)),
@@ -206,6 +202,7 @@ function findingFacets(
     severity: severities.filter((level) => findings.some((finding) => finding.severity === level)),
   }
   const picks: Picks = {
+    category: hold(categories, requested.category),
     ecosystem: hold(scope.ecosystem, requested.ecosystem),
     fix: hold(scope.fix, requested.fix),
     repository: hold(scope.repository, requested.repository),
@@ -213,27 +210,35 @@ function findingFacets(
     service: hold(scope.service, requested.service),
     severity: hold(scope.severity, requested.severity),
   }
+  function allows(finding: FeedFinding, except: Facet | null): boolean {
+    return facetNames.every((facet) => {
+      const value = picks[facet]
+      return facet === except || value === null || values[facet](finding).includes(value)
+    })
+  }
+
   function optionsOf<Value extends string>(
     facet: Facet,
-    values: readonly { readonly value: Value; readonly label: string }[],
+    options: readonly { readonly value: Value; readonly label: string }[],
   ): Option<Value>[] {
-    const allowed = findings.filter((finding) => allows(finding, picks, facet))
-    return values.map(({ label, value }) => ({
-      count: allowed.filter((finding) => valuesOf(finding, facet).includes(value)).length,
+    const allowed = findings.filter((finding) => allows(finding, facet))
+    return options.map(({ label, value }) => ({
+      count: allowed.filter((finding) => values[facet](finding).includes(value)).length,
       label,
       picked: picks[facet] === value,
       value,
     }))
   }
   return {
+    categories: optionsOf('category', named(categories)),
     ecosystems: optionsOf('ecosystem', named(scope.ecosystem)),
-    findings: findings.filter((finding) => allows(finding, picks, null)),
+    findings: findings.filter((finding) => allows(finding, null)),
     fixes: optionsOf(
       'fix',
       named(scope.fix, (state) => fixLabels[state]),
     ),
     picks,
-    repositories: optionsOf('repository', named(scope.repository, storageKeyLabel)).map(
+    repositories: optionsOf('repository', named(scope.repository, scanLabel)).map(
       ({ value, label, picked, count }, index) => ({
         value,
         label,

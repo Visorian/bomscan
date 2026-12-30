@@ -53,11 +53,6 @@ export function dependencyInput(
       'Found both Rust and Python dependencies. Set Entry point to the file you want to scan.',
     )
   }
-  if (request.scripts === 'run') {
-    throw new Error(
-      'Python and Rust scans read pinned dependencies. Choose Automatic or Skip project scripts.',
-    )
-  }
   return file
 }
 

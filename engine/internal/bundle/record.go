@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"runtime"
@@ -28,6 +29,7 @@ const (
 	workPackageJSON workKind = iota + 1
 	workJS
 	workSourceMap
+	workMetadata
 )
 
 type workItem struct {
@@ -57,7 +59,7 @@ func CollectDocument(ctx context.Context, directory string) ([]byte, error) {
 	return collectFromFS(ctx, root)
 }
 
-// Record supplements package manifests with retained Bun module boundaries and
+// Record supplements package manifests with retained module boundaries and
 // source-map content or source indexes mapped into a shipped generated file.
 // A source list without content or mappings is not evidence of retained code.
 func Record(ctx context.Context, directory string) error {
@@ -119,6 +121,8 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 			items = append(items, workItem{kind: workJS, name: name})
 		case strings.HasSuffix(name, ".map") && javascript(strings.TrimSuffix(name, ".map")):
 			items = append(items, workItem{kind: workSourceMap, name: name})
+		case metadataFile(name):
+			items = append(items, workItem{kind: workMetadata, name: name})
 		}
 		return nil
 	})
@@ -131,6 +135,11 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 
 	packages := make(map[identity]map[evidence]struct{})
 	represented := make(map[identity]bool)
+	files := make(map[string]*Artifact)
+	scripts := make(map[string]bool)
+	for _, item := range items {
+		scripts[item.name] = item.kind == workJS
+	}
 
 	processOne := func(r *recorder, item workItem) error {
 		switch item.kind {
@@ -154,11 +163,24 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 				return err
 			}
 			defer file.Close()
-			return scanJavaScriptFile(r.ctx, file, r.scanBuf, func(source string, line int) {
-				if pkg, ok := locator(source); ok {
-					r.add(pkg, evidence{Path: "/" + item.name, Kind: "bun-module-boundary", Source: source, Line: line})
+			if vendorParts(item.name) != nil {
+				if err := r.describe(item.name, file); err != nil {
+					return err
 				}
+				if _, err := file.Seek(0, io.SeekStart); err != nil {
+					return err
+				}
+			}
+			return scanJavaScriptFile(r.ctx, file, r.scanBuf, func(source string, line int) {
+				r.addBoundary(item.name, boundaryFact{Source: source, Line: line})
 			})
+		case workMetadata:
+			file, err := r.root.Open(item.name)
+			if err != nil {
+				return err
+			}
+			defer file.Close()
+			return r.describe(item.name, file)
 		case workSourceMap:
 			return r.sourceMap(item.name)
 		}
@@ -168,7 +190,7 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 	if len(items) <= 8 || runtime.NumCPU() <= 1 {
 		r := &recorder{
 			ctx: ctx, root: root.Root,
-			packages: packages, represented: represented,
+			packages: packages, represented: represented, files: files,
 			scanBuf:   make([]byte, 64<<10),
 			mapReader: bufio.NewReaderSize(nil, 64<<10),
 			mapDecode: make([]byte, 4096),
@@ -191,6 +213,7 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 				ctx: gctx, root: root.Root,
 				packages:    make(map[identity]map[evidence]struct{}),
 				represented: make(map[identity]bool),
+				files:       make(map[string]*Artifact),
 				scanBuf:     make([]byte, 64<<10),
 				mapReader:   bufio.NewReaderSize(nil, 64<<10),
 				mapDecode:   make([]byte, 4096),
@@ -223,6 +246,7 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 			for id := range local.represented {
 				represented[id] = true
 			}
+			maps.Copy(files, local.files)
 			for id, evs := range local.packages {
 				if packages[id] == nil {
 					packages[id] = make(map[evidence]struct{}, len(evs))
@@ -234,5 +258,28 @@ func collectFromFS(ctx context.Context, root *rootfs.FS) ([]byte, error) {
 		}
 	}
 
+	resolve(packages, files, Build{}, func(name string) (int64, bool) {
+		if !scripts[name] {
+			return 0, false
+		}
+		info, err := root.Root.Lstat(name)
+		if err != nil {
+			return 0, false
+		}
+		return info.Size(), true
+	})
 	return encodeDocument(ctx, packages, represented)
+}
+
+// describe keeps what a file says about its bundle for the final resolution.
+func (r *recorder) describe(name string, file *os.File) error {
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	a, err := r.scanner.Scan(r.ctx, name, info.Size(), file)
+	if a != nil {
+		r.files[name] = a
+	}
+	return err
 }

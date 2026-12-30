@@ -3,6 +3,7 @@
 package catalog
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -234,6 +235,9 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 				}
 			}
 			unsupported = append(unsupported, marker)
+			if marker.SHA256 == ssh2HelperSHA256 {
+				return nil // Compose identifies it once the npm manifests are known.
+			}
 		}
 		k := classifyPath(relSlash, info.Mode(), info.Size())
 		if k != kindNone {
@@ -361,8 +365,17 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 			}
 		case kindPotentialELF:
 			var magic [4]byte
-			if _, err := io.ReadFull(f, magic[:]); err == nil && string(magic[:]) == "\x7fELF" {
+			if _, err := io.ReadFull(f, magic[:]); err != nil {
+				return nil
+			}
+			if string(magic[:]) == "\x7fELF" {
 				results[idx].findings = inspectELF(t.relPath, f, t.size, t.isExec)
+			} else if string(magic[:2]) == "MZ" {
+				found, err := inspectPE(t.relPath, io.MultiReader(bytes.NewReader(magic[:]), f), t.size)
+				if err != nil {
+					return err
+				}
+				results[idx].findings = found
 			}
 		}
 		return nil
@@ -404,6 +417,7 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 		}
 	}
 
+	programs := make(map[string]bool)
 	for _, res := range results {
 		if res.osInfo != nil {
 			// Prefer /etc/os-release over /usr/lib/os-release within the same layer.
@@ -418,9 +432,15 @@ func ScanLayerDir(ctx context.Context, dir string, trackOverlayMarkers bool) (*L
 			summary.OwnedFiles = append(summary.OwnedFiles, *res.ownedFiles)
 		}
 		if len(res.findings) > 0 {
+			if res.findings[0].FoundBy == peCataloger {
+				programs[res.findings[0].Path] = true
+			}
 			summary.Findings = append(summary.Findings, res.findings...)
 		}
 	}
+	summary.Unsupported = slices.DeleteFunc(summary.Unsupported, func(m UnsupportedMarker) bool {
+		return m.Reason == peReason && programs[m.Path]
+	})
 	slices.Sort(summary.ShadowPaths)
 	slices.Sort(summary.Whiteouts)
 	slices.Sort(summary.OpaqueDirs)

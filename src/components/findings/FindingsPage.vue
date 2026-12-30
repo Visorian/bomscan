@@ -12,6 +12,7 @@ import { canBuild, chooseMode, pages } from '../../composables/engine.ts'
 import { useBuild } from '../../composables/use-build.ts'
 import { useFindings } from '../../composables/use-findings.ts'
 import { useSettingsSession } from '../../composables/use-settings.ts'
+import { skippedScript } from '../../utils/build-scans.ts'
 import { groupFindings, groupKey } from '../../utils/finding-groups.ts'
 import { investigationPrompt } from '../../utils/finding-prompt.ts'
 import {
@@ -23,8 +24,8 @@ import {
 } from '../../utils/findings-filters.ts'
 import type { Facet, Picks } from '../../utils/findings-filters.ts'
 import { orderFindings, plural } from '../../utils/findings-order.ts'
-import { sortIn, sortPhrase } from '../../utils/findings-sort.ts'
-import type { FindingsSort as Sort, FindingsView } from '../../utils/findings-sort.ts'
+import { sortIn } from '../../utils/findings-sort.ts'
+import type { FindingsSort, FindingsView } from '../../utils/findings-sort.ts'
 import {
   isRateLimit,
   localProblem,
@@ -35,13 +36,13 @@ import {
 import { lockfileIssue } from '../../utils/repository-status.ts'
 import AppIcon from '../app/AppIcon.vue'
 import LockfileCoverage from '../app/LockfileCoverage.vue'
+import BuildCoverage from './BuildCoverage.vue'
 import CopyPrompt from './CopyPrompt.vue'
 import { findingRows, repositoryLabel } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
 import FindingDetail from './FindingDetail.vue'
 import FindingGroups from './FindingGroups.vue'
 import FindingsFilters from './FindingsFilters.vue'
-import FindingsSort from './FindingsSort.vue'
 import FindingsSummary from './FindingsSummary.vue'
 import FindingsTable from './FindingsTable.vue'
 import NoFindings from './NoFindings.vue'
@@ -81,11 +82,11 @@ const removeError = shallowRef('')
 const picks = shallowRef<Picks>(noPicks)
 const opened = shallowRef<FindingRow | null>(null)
 const search = shallowRef('')
-const filtersOpen = shallowRef(false)
+const filtersOpen = shallowRef(true)
 /** Grouped by package version or one row per advisory. */
 const view = shallowRef<FindingsView>('groups')
 /** One sort for both views; a key the view lacks leaves it in the page's order. */
-const sort = shallowRef<Sort | null>(null)
+const sort = shallowRef<FindingsSort | null>(null)
 const applied = computed(() => sortIn(view.value, sort.value))
 const ids = useId()
 
@@ -125,7 +126,7 @@ const targetSummary = computed(() => targetList(targets.value))
 const refreshTarget = computed(() =>
   refresh.value.repository === null ? null : repositoryLabel(refresh.value.repository),
 )
-const ordered = computed(() => orderFindings(feed.value?.findings ?? [], repositories.value))
+const ordered = computed(() => orderFindings(feed.value?.findings ?? []))
 const searched = computed(() => searchFindings(ordered.value, search.value.trim()))
 const facets = computed(() => findingFacets(searched.value, repositories.value, picks.value))
 const rows = computed(() => findingRows(facets.value.findings, repositories.value))
@@ -166,8 +167,17 @@ const scopeLabel = computed(() =>
     ? `across ${plural(checkedCount.value, 'repository', 'repositories')}`
     : `in ${repositoryLabel(facets.value.picks.repository)}`,
 )
+const scopeTotal = computed(() => {
+  const repository = facets.value.picks.repository
+  return repository === null
+    ? ordered.value.length
+    : ordered.value.filter((finding) => finding.repository === repository).length
+})
 const picked = computed(
-  () => Object.values(facets.value.picks).filter((value) => value !== null).length,
+  () =>
+    Object.entries(facets.value.picks).filter(
+      ([facet, value]) => facet !== 'repository' && value !== null,
+    ).length,
 )
 const prompt = computed(() =>
   investigationPrompt(
@@ -235,6 +245,12 @@ const incompleteImports = computed(() =>
 )
 const shownRepositories = computed(() =>
   selectedRepository.value ? [selectedRepository.value] : repositories.value,
+)
+// A selected build states this in its own coverage.
+const skippedBuilds = computed(() =>
+  selectedRepository.value
+    ? []
+    : repositories.value.filter((entry) => entry.build && skippedScript(entry.build) !== null),
 )
 const incompleteInventories = computed(() =>
   shownRepositories.value
@@ -319,13 +335,13 @@ async function buildSource(source: BuildRequest | File): Promise<void> {
     return
   }
   await load()
-  clear()
-  pick('repository', key)
+  picks.value = { ...noPicks, category: 'Resolved', repository: key }
+  search.value = ''
   emit('scanned')
 }
 
 function clear(): void {
-  picks.value = noPicks
+  picks.value = { ...noPicks, repository: facets.value.picks.repository }
   search.value = ''
 }
 
@@ -350,7 +366,7 @@ function refreshed(value: number): string {
       <div>
         <h1 id="findings-heading">Findings</h1>
         <details v-if="targets.length" class="refresh-targets">
-          <summary>Refresh all checks {{ targetSummary }}</summary>
+          <summary :title="targetSummary">Refresh all checks {{ targetSummary }}</summary>
           <ul v-if="targets.length > visibleTargets">
             <li v-for="name in targets" :key="name">{{ name }}</li>
           </ul>
@@ -368,20 +384,23 @@ function refreshed(value: number): string {
         </details>
         <p v-else>Known vulnerabilities in the dependencies your repositories declare and ship.</p>
       </div>
-      <div v-if="targets.length" class="page-actions">
+      <div class="page-actions">
         <span role="status" class="page-actions-state">
           <template v-if="refresh.running && refreshTarget"
-            >Refreshing {{ refreshTarget }}…</template
+            >Refreshing<span class="refresh-name"> {{ refreshTarget }}</span>…</template
           >
-          <template v-else-if="!refresh.running && refresh.finishedAt !== null">
-            {{
-              limits.length || failedRefresh
-                ? 'Last attempt'
-                : refreshTarget
-                  ? `Refreshed ${refreshTarget}`
-                  : 'Refreshed all'
-            }}
-            at
+          <template v-else-if="refresh.running">Refreshing all…</template>
+          <template v-else-if="refresh.finishedAt !== null">
+            <span class="refresh-description">
+              {{
+                limits.length || failedRefresh
+                  ? 'Last attempt'
+                  : refreshTarget
+                    ? `Refreshed ${refreshTarget}`
+                    : 'Refreshed all'
+              }}
+              at
+            </span>
             <time
               :datetime="new Date(refresh.finishedAt).toISOString()"
               :title="time(refresh.finishedAt)"
@@ -389,9 +408,15 @@ function refreshed(value: number): string {
             >
           </template>
         </span>
-        <button type="button" class="button" :aria-disabled="busy" @click="refreshOne()">
+        <button
+          type="button"
+          class="button"
+          :disabled="!targets.length"
+          :aria-disabled="busy || !targets.length"
+          @click="refreshOne()"
+        >
           <AppIcon name="refresh" :class="{ spinning: refresh.running && !refreshTarget }" />
-          {{ refresh.running && !refreshTarget ? 'Refreshing all…' : 'Refresh all' }}
+          Refresh all
         </button>
       </div>
     </div>
@@ -404,6 +429,7 @@ function refreshed(value: number): string {
     />
     <ScanStatus
       v-if="refresh.scanner"
+      :build="builds"
       :refresh="refresh"
       :repositories="repositories"
       :previous-limits="rateLimits.previous"
@@ -462,8 +488,7 @@ function refreshed(value: number): string {
       Loading findings…
     </p>
     <PendingScans
-      v-if="pending.length"
-      :class="{ 'pending-inline': repositories.length }"
+      v-if="pending.length && !repositories.length"
       :names="pending"
       :refresh="refresh"
       @scan="refreshOne($event)"
@@ -484,7 +509,8 @@ function refreshed(value: number): string {
           incomplete.length ||
           failedReads.length ||
           incompleteImports.length ||
-          incompleteInventories.length
+          incompleteInventories.length ||
+          skippedBuilds.length
         "
         class="findings-notices"
       >
@@ -515,6 +541,14 @@ function refreshed(value: number): string {
             </button>
           </div>
         </div>
+        <p v-if="skippedBuilds.length" class="notice" role="status">
+          <AppIcon name="warning" />
+          <span
+            >The build script did not run for
+            {{ targetList(skippedBuilds.map((entry) => repositoryLabel(entry.repository))) }}. Some
+            findings may be missing.</span
+          >
+        </p>
         <p v-for="entry in incompleteImports" :key="entry.repository" class="notice" role="status">
           <AppIcon name="warning" />
           <span>{{ repositoryLabel(entry.repository) }}: {{ entry.imageError }}</span>
@@ -565,6 +599,12 @@ function refreshed(value: number): string {
           />
         </details>
       </div>
+      <BuildCoverage
+        v-if="selectedRepository?.build"
+        :build="selectedRepository.build"
+        :images="selectedRepository.images"
+        :lockfiles="selectedRepository.lockfiles.lockfiles.map((file) => file.path)"
+      />
       <FindingsSummary
         v-if="hasResults"
         :counts="scoped.counts"
@@ -588,16 +628,6 @@ function refreshed(value: number): string {
                 ><AppIcon name="add"
               /></a>
             </div>
-            <PendingScans
-              v-if="pending.length"
-              :names="pending"
-              :refresh="refresh"
-              @scan="
-                refreshOne($event);
-                leaveMenu()
-              "
-              @remove="remove"
-            />
             <RepositoryList
               :counts="counts"
               :picked="facets.picks.repository"
@@ -615,6 +645,16 @@ function refreshed(value: number): string {
                 pick('repository', $event);
                 leaveMenu()
               "
+            />
+            <PendingScans
+              v-if="pending.length"
+              :names="pending"
+              :refresh="refresh"
+              @scan="
+                refreshOne($event);
+                leaveMenu()
+              "
+              @remove="remove"
             />
           </aside>
         </Teleport>
@@ -677,40 +717,6 @@ function refreshed(value: number): string {
                   By advisory
                 </button>
               </div>
-              <FindingsSort class="filters-sort" :sort="sort" :view="view" @sort="sort = $event" />
-            </template>
-            <template #trail>
-              <div class="filters-repositories">
-                <div class="findings-rail-top">
-                  <h3>Repositories</h3>
-                  <a
-                    class="button button-icon"
-                    href="#findings-add"
-                    aria-label="Add repository"
-                    title="Add repository"
-                    ><AppIcon name="add"
-                  /></a>
-                </div>
-                <PendingScans
-                  v-if="pending.length"
-                  :names="pending"
-                  :refresh="refresh"
-                  @scan="refreshOne($event)"
-                  @remove="remove"
-                />
-                <RepositoryList
-                  :counts="counts"
-                  :picked="facets.picks.repository"
-                  :owners="feed.selection.owners"
-                  :repositories="repositories"
-                  :refreshing="busy"
-                  :refresh-target="refresh.repository ?? refresh.activity?.repository ?? null"
-                  @refresh="refreshOne($event)"
-                  @reset="resetRepository"
-                  @remove="remove"
-                  @repository="pick('repository', $event)"
-                />
-              </div>
             </template>
           </FindingsFilters>
           <div v-if="hasResults" class="findings-selection">
@@ -720,20 +726,10 @@ function refreshed(value: number): string {
                 {{ versions === 1 ? 'version' : 'versions' }},
                 {{ plural(rows.length, 'advisory', 'advisories') }}</template
               ><template v-else>{{ plural(rows.length, 'advisory', 'advisories') }}</template
-              ><template v-if="rows.length !== ordered.length"> of {{ ordered.length }}</template
-              ><span v-if="applied" class="findings-selection-sort"
-                >, {{ sortPhrase(applied) }}</span
-              >
+              ><template v-if="rows.length !== scopeTotal"> of {{ scopeTotal }}</template>
             </p>
-            <FindingsSort
-              v-if="rows.length"
-              class="selection-sort"
-              :sort="sort"
-              :view="view"
-              @sort="sort = $event"
-            />
             <CopyPrompt
-              v-if="rows.length"
+              :class="{ 'copy-label-hidden': !rows.length }"
               label="Copy prompt for these"
               :description="`Copy the investigation prompt for the ${plural(rows.length, 'finding')} shown`"
               :text="prompt"
@@ -746,6 +742,7 @@ function refreshed(value: number): string {
               :repositories="repositories"
               :sort="applied"
               @open="opened = $event"
+              @sort="sort = $event"
             />
             <FindingsTable
               v-else
@@ -786,11 +783,9 @@ function refreshed(value: number): string {
               All repositories
             </button>
           </div>
-          <div v-else-if="ordered.length" class="empty-state findings-empty">
+          <div v-else-if="scopeTotal" class="empty-state findings-empty">
             <h2>No finding matches</h2>
-            <p>
-              Nothing in {{ plural(ordered.length, 'finding') }} matches the search and filters.
-            </p>
+            <p>Nothing in {{ plural(scopeTotal, 'finding') }} matches the search and filters.</p>
             <button type="button" class="button" @click="clear">Clear search and filters</button>
           </div>
           <NoFindings
@@ -800,7 +795,9 @@ function refreshed(value: number): string {
               matchErrors.length > 0 ||
               incomplete.length > 0 ||
               limits.length > 0 ||
-              failedReads.length > 0
+              failedReads.length > 0 ||
+              incompleteImports.length > 0 ||
+              shownRepositories.some((entry) => entry.build && skippedScript(entry.build) !== null)
             "
             :repositories="shownRepositories"
           />

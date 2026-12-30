@@ -6,14 +6,23 @@ import { buildTarget } from '../loader/direct-target.ts'
 import { matchPackages } from '../loader/scan.ts'
 import { dependencyBuild } from '../pilot/dependency-build.ts'
 import type { DependencyInput } from '../pilot/dependency-input.ts'
+import { sha256 } from '../pilot/inputs.ts'
 
 const sha = 'a'.repeat(40)
 const text = new TextEncoder()
 const noPins = /No supported pinned packages/u
+const savedGaps = /pe-dotnet-binary.*Skipped 1 unsupported entry/u
 const invalidJSON = /Check the JSON syntax/u
 
+async function scanLock(file: DependencyInput, files: ReadonlyMap<string, Uint8Array>) {
+  const { outputs } = await dependencyBuild(file, files, 'app', sha, () => {})
+  const [output] = outputs
+  assert.ok(output && outputs.length === 1)
+  return output
+}
+
 async function build(file: DependencyInput, data: string) {
-  return await dependencyBuild(file, new Map([[file, text.encode(data)]]), 'app', sha, () => {})
+  return await scanLock(file, new Map([[file, text.encode(data)]]))
 }
 
 test('only exact public dependencies reach OSV and the SBOM retains coverage at the commit', async () => {
@@ -44,7 +53,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 `),
     ],
   ])
-  const rust = await dependencyBuild('Cargo.lock', cargo, 'app', sha, () => {})
+  const rust = await scanLock('Cargo.lock', cargo)
   assert.ok(rust.scope.includes('Partial'))
   const queries = await Promise.all(
     [python, rust].map(async (output) => {
@@ -101,7 +110,7 @@ source = { registry = "https://pypi.org/simple" }
 `),
     ],
   ])
-  const uv = await dependencyBuild('uv.lock', files, 'app', sha, () => {})
+  const uv = await scanLock('uv.lock', files)
   const poetry = await build(
     'poetry.lock',
     `[[package]]
@@ -116,6 +125,77 @@ groups = ["dev"]
   )
   for (const inventory of [uv, poetry]) {
     assert.deepEqual(Array.from(inventory.declarations?.keys() ?? []), ['pkg:pypi/httpx@0.28.1'])
+  }
+})
+
+function component(name: string, version: string) {
+  return { type: 'library', name, version, purl: `pkg:pypi/${name}@${version}` }
+}
+
+test('verified wheels add their vendored packages and keep gaps in the saved scan', async () => {
+  const bytes = text.encode('wheel')
+  const digest = await sha256(bytes)
+  const lock = `[[package]]
+name = "tool"
+version = "1.0"
+groups = ["main"]
+files = [{file = "tool-1.0-py3-none-any.whl", hash = "sha256:${digest}"}]
+[[package]]
+name = "private"
+version = "2"
+groups = ["main"]
+[package.source]
+type = "legacy"
+url = "https://example.org/simple"
+`
+  const url = 'https://files.pythonhosted.org/packages/tool-1.0-py3-none-any.whl'
+  const saved = globalThis.fetch
+  try {
+    globalThis.fetch = async (input) =>
+      (input instanceof Request ? input.url : String(input)) === url
+        ? new Response(bytes)
+        : Response.json({
+            urls: [
+              {
+                packagetype: 'bdist_wheel',
+                filename: 'tool-1.0-py3-none-any.whl',
+                url,
+                size: bytes.length,
+                digests: { sha256: digest },
+              },
+            ],
+          })
+    const result = await dependencyBuild(
+      'poetry.lock',
+      new Map([['poetry.lock', text.encode(lock)]]),
+      'app',
+      sha,
+      () => {},
+      '3.14',
+      async () =>
+        text.encode(
+          JSON.stringify({
+            sbom: {
+              bomFormat: 'CycloneDX',
+              specVersion: '1.6',
+              components: [component('tool', '1.0'), component('vendored', '3')],
+            },
+            coverage: {
+              complete: false,
+              gaps: [{ code: 'unsupported-ecosystem', ecosystem: 'pe-dotnet-binary' }],
+            },
+          }),
+        ),
+    )
+    const { packages, repository } = await buildTarget('org/app', { ...result, sha })
+    assert.deepEqual(packages.map((pkg) => pkg.name).toSorted(), ['tool', 'vendored'])
+    // The lock declares only its own pins.
+    const declared = result.outputs.find((output) => output.declarations)
+    assert.deepEqual([...(declared?.declarations?.keys() ?? [])], ['pkg:pypi/tool@1.0'])
+    assert.match(repository.imageError ?? '', savedGaps)
+    assert.equal(repository.lockfiles.complete, false)
+  } finally {
+    globalThis.fetch = saved
   }
 })
 
@@ -142,7 +222,7 @@ test('requirements keep ASCII pins under non-UTF-8 comments and include resolved
         },
       })
     }
-    const result = await dependencyBuild(file, new Map([[file, bytes]]), 'app', sha, () => {})
+    const result = await scanLock(file, new Map([[file, bytes]]))
     assert.deepEqual(Array.from(result.declarations?.keys() ?? []), [
       'pkg:pypi/requests@2.32.3',
       'pkg:pypi/urllib3@2.6.1',

@@ -3,7 +3,14 @@ import assert from 'node:assert/strict'
 
 import { MemoryFs } from 'unkernel/web'
 
-import { generatedFiles, hasProjectBuild, stageFiles } from '../pilot/project-script.ts'
+import {
+  copiedScripts,
+  generatedFiles,
+  hasProjectBuild,
+  scriptMode,
+  stageFiles,
+  unrunScript,
+} from '../pilot/project-script.ts'
 import { targetFor } from '../pilot/target.ts'
 
 const encoder = new TextEncoder()
@@ -16,10 +23,55 @@ test('selects a project script only for an installable build', () => {
     encoder.encode(JSON.stringify({ ...manifest, devDependencies: { compiler: '^1' } })),
   )
   assert.equal(hasProjectBuild(project), false)
-  project.set('package-lock.json', encoder.encode('{}'))
+  project.set('package-lock.json', encoder.encode('{"lockfileVersion":3,"packages":{}}'))
   assert.ok(hasProjectBuild(project))
   project.set('package.json', encoder.encode('{"scripts":{"test":"node test.js"}}'))
   assert.equal(hasProjectBuild(project), false)
+})
+
+test('a full build runs every supported script and otherwise falls back to the automatic scan', () => {
+  const build = { directory: '', entry: '', ref: '', repository: 'org/app' }
+  const project = new Map([
+    ['package.json', encoder.encode('{"dependencies":{"a":"1"},"scripts":{"build":"tsc"}}')],
+    ['package-lock.json', encoder.encode('{"lockfileVersion":3,"packages":{}}')],
+  ])
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, hasProjectBuild(project)), 'run')
+  assert.equal(
+    scriptMode({ ...build, scripts: 'run', entry: 'a.js' }, hasProjectBuild(project)),
+    'auto',
+  )
+  assert.equal(scriptMode({ ...build, scripts: 'skip' }, hasProjectBuild(project)), 'skip')
+  assert.equal(scriptMode(build, hasProjectBuild(project)), 'auto')
+  assert.equal(unrunScript(project, 'build', true), 'skipped')
+  assert.equal(unrunScript(project, 'build', false), 'unsupported')
+  project.delete('package-lock.json')
+  assert.equal(scriptMode({ ...build, scripts: 'run' }, hasProjectBuild(project)), 'auto')
+  // The result still has to say that this script did not run.
+  assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  assert.equal(unrunScript(new Map(), 'build', true), 'none')
+})
+
+test('unsupported lockfiles never offer to run the project build', () => {
+  const manifest = { scripts: { build: 'tsc' }, packageManager: 'pnpm@10.0.0' }
+  const project = new Map([['package.json', encoder.encode(JSON.stringify(manifest))]])
+  for (const lock of [
+    { lockfileVersion: 1 },
+    { lockfileVersion: 3, packages: { '': { workspaces: ['apps/*'] } } },
+    { lockfileVersion: 2, packages: { 'node_modules/lib': { link: true } } },
+  ]) {
+    project.set('package-lock.json', encoder.encode(JSON.stringify(lock)))
+    assert.equal(hasProjectBuild(project), false)
+    assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  }
+  project.delete('package-lock.json')
+  for (const lock of [
+    "lockfileVersion: '6.0'",
+    "lockfileVersion: '9.0'\npatchedDependencies:\n  a: b",
+  ]) {
+    project.set('pnpm-lock.yaml', encoder.encode(lock))
+    assert.equal(hasProjectBuild(project), false)
+    assert.equal(unrunScript(project, 'build', true), 'unsupported')
+  }
 })
 
 const empty = /did not create/u
@@ -167,6 +219,39 @@ test('exports generated deployment trees only below paths copied from the build 
   )
 })
 
+test('exports Vite license reports without other private files or Go inputs', () => {
+  const src = new MemoryFs()
+  const files = new Map([['old/.vite/license.md', encoder.encode('unchanged')]])
+  for (const path of [
+    'dist/main.js',
+    'dist/.vite/license.md',
+    'packages/web/dist/.vite/license.json',
+    'dist/.vite/manifest.json',
+    'dist/.vite/deps/license.md',
+    'dist/.hidden/license.md',
+    'linked/.vite/cache.js',
+    'file/.vite',
+    '.vite/deps/dep.js',
+    '.site/.vite/license.md',
+    'node_modules/.vite/license.md',
+    'node_modules/lib/dist/.vite/license.md',
+  ]) {
+    src.writeFile(path, 'generated')
+  }
+  src.writeFile('old/.vite/license.md', 'unchanged')
+  src.writeFile('.site/server/app.js', 'bundle')
+  src.writeLink('linked/.vite/license.md', '../../dist/main.js')
+  src.writeLink('alias/.vite', '../dist/.vite')
+  const reports = ['dist/.vite/license.md', 'dist/main.js', 'packages/web/dist/.vite/license.json']
+  const js = generatedFiles(src, files, false)
+  assert.deepEqual([...js.files].toSorted(), reports)
+  assert.deepEqual(js.links, [])
+  const selected = generatedFiles(src, files, false, ['.site/server'])
+  assert.deepEqual([...selected.files].toSorted(), ['.site/server/app.js', ...reports])
+  assert.deepEqual(selected.links, [])
+  assert.deepEqual([...generatedFiles(src, files, true).files], ['dist/main.js'])
+})
+
 test('keeps relative links to exported files and directories within a new deployment tree', () => {
   const src = new MemoryFs()
   src.writeFile('.out/server/store/example/package.json', '{"name":"example","version":"1.0.0"}')
@@ -203,4 +288,46 @@ test('allows large script exports while keeping the Go input count bounded', () 
     src.writeFile(`dist/${String(index)}`, '')
   }
   assert.throws(() => generatedFiles(src, files, false), archiveFileLimit)
+})
+
+test('finds generated scripts and maps copied from the repository or installed packages by content', async () => {
+  const root = 'node_modules/.pnpm/'
+  const source = new MemoryFs()
+  const lib = `${root}0/node_modules/lib/dist`
+  source.writeFile(`${lib}/lib.umd.js`, 'prebuilt')
+  source.writeFile(`${lib}/lib.umd.js.map`, '{"version":3}')
+  source.writeFile(`${lib}/main.js`, 'original')
+  source.writeFile(`${lib}/edited.js`, 'before')
+  source.writeFile(`${lib}/style.css`, 'body{}')
+  source.writeFile(`${lib}/empty.js`, '')
+  const started = Date.now()
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5)
+  })
+  // The build edits a package and keeps its own output in a cache.
+  source.writeFile(`${lib}/edited.js`, 'edited')
+  source.writeFile(`${root}0/node_modules/tool/.cache/app.js`, 'compiled')
+  source.writeFile('node_modules/.cache/app.js', 'compiled')
+  const outputs = {
+    'dist/vendored.js': 'checked in',
+    'dist/vendor.js': 'prebuilt',
+    'public/renamed.mjs': 'prebuilt',
+    'dist/vendor.js.map': '{"version":3}',
+    'dist/main.js': 'modified',
+    'dist/edited.js': 'edited',
+    'dist/app.js': 'compiled',
+    'dist/style.css': 'body{}',
+    'dist/empty.js': '',
+  }
+  for (const [path, text] of Object.entries(outputs)) {
+    source.writeFile(path, text)
+  }
+  const inputs = new Map([['public/original.js', encoder.encode('checked in')]])
+  const copied = await copiedScripts(source, Object.keys(outputs), source, root, started, inputs)
+  assert.deepEqual(copied.toSorted(), [
+    'dist/vendor.js',
+    'dist/vendor.js.map',
+    'dist/vendored.js',
+    'public/renamed.mjs',
+  ])
 })

@@ -101,6 +101,24 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
       join(root, 'assets/main.js'),
       '// ../node_modules/.bun/demo@1.2.3/node_modules/demo/index.js\nvar bundled = true;\n',
     )
+    writeFileSync(join(root, 'assets/vendor.js'), 'const vendored = true;\n')
+    writeFileSync(
+      join(root, 'assets/vendor.js.map'),
+      JSON.stringify({
+        version: 3,
+        sources: ['../node_modules/.pnpm/something@1.2.3/node_modules/something/index.js'],
+        mappings: 'AAAA',
+      }),
+    )
+    // A license report can list packages that never reached the bundle.
+    mkdirSync(join(root, '.vite'))
+    writeFileSync(
+      join(root, '.vite/license.json'),
+      JSON.stringify([
+        { name: 'something', version: '1.2.3', identifier: 'MIT' },
+        { name: 'unshipped', version: '7.8.9', identifier: 'MIT' },
+      ]),
+    )
     writeFileSync(join(root, 'assets.txt'), 'a sibling after the directory\n')
     mkdirSync(join(root, 'assets-extra'))
     const manifest = JSON.stringify({ name: 'repeated', version: '4.5.6' })
@@ -117,6 +135,9 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
         './assets.txt',
         './assets/main.js',
         './assets/package.json',
+        './assets/vendor.js',
+        './assets/vendor.js.map',
+        './.vite/license.json',
       ],
       { cwd: root },
     )
@@ -168,6 +189,8 @@ async function check(module: WebAssembly.Module, fixture: 'tar' | 'executable' |
   } else if (fixture === 'tar') {
     assert.ok(expected.includes('pkg:npm/demo@1.2.3'))
     assert.ok(expected.includes('pkg:npm/repeated@4.5.6'))
+    assert.ok(expected.includes('pkg:npm/something@1.2.3'), 'Missing pnpm source map package')
+    assert.ok(!expected.includes('pkg:npm/unshipped'), 'License report counted as shipped code')
   } else {
     assert.ok(expected.includes('pkg:golang/'))
   }

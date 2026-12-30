@@ -334,18 +334,36 @@ dpkg-owned ELF file in a completed build stage. It omits packages already
 represented by the final package database. The stage's ownership record is
 evidence, not authentication of original distro bytes after a RUN modifies them.
 
-Dockerfile builds, registry scans (`fetch` and `sbom --scan-missing`) and the
-browser's Docker and OCI archive scanner all look for versioned Bun module
-boundaries and JavaScript source maps. Bomscan records a package when a map
-ships its source content or points to a valid position in the generated script.
-For layered images it checks the script and map after applying replacements and
-deletions, even when the files came from different layers. The layer cache keeps
+Dockerfile builds, registry scans, browser builds and local image imports
+share the JavaScript bundle scanner. It checks the files left after layer
+replacements and deletions. A source map can identify a package when it
+contains the source text or maps the source to a valid position in a shipped
+script. A list of source paths alone is insufficient. The layer cache keeps
 evidence and line widths without retaining the source text.
 
-The `bomscan:bundled-js` property identifies the evidence for each package.
-Source content proves that the image contains those bytes. It cannot prove the
-application runs that code. When minification strips the markers and no map
-survives, Bomscan leaves the package unidentified.
+Bomscan also reads module boundary comments and esbuild or Bun JSON
+metafiles. A metafile must name a script of the expected size and attribute
+bytes in that script to a package. A dependency that the bundler removed
+contributes no bytes.
+
+A versioned package path can identify the exact release. For an unversioned
+path, Bomscan checks nearby npm, pnpm, Yarn and Bun lockfiles and third-party
+license reports, including gzip files. If several versions fit, Bomscan
+leaves the package unresolved. A license report can also corroborate a named
+library chunk such as `vendor/defu.js`. A lockfile or license entry alone
+cannot establish that a bundle contains the package.
+
+Bomscan marks matches based on chunk names or versions inferred from a
+lockfile or installed packages as supporting evidence. A copied bundle
+can contain an older version than the one the application installed.
+In particular, an image scan has no build history to distinguish that
+copy from code compiled locally.
+
+Bomscan records how it identified a package in the CycloneDX
+`bomscan:bundled-js` property. A match describes the scanned files. For
+example, a library archive can contain a package in a CLI chunk that the
+deployed application never uses. Minified code without identifying metadata
+can still go unrecognized.
 
 For eligible Linux Go builds with `CGO_ENABLED=0`, the engine can use
 `go list -deps` to record module information without linking the executable.
@@ -436,7 +454,9 @@ The stub does not add the install to `.crates.toml` and `.crates2.json`.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.
-The native cataloger lists build dependencies, and Syft leaves them out. As with
+The native cataloger lists build dependencies, and Syft leaves them out. It gives
+only crates from crates.io a package URL. Local, Git and private registry crates
+keep their name and version, but advisory matching skips them. As with
 Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
 binary.
 
@@ -454,6 +474,12 @@ Explicit `--cataloger native` does not fail for an unsupported ecosystem. It rec
 the [gap](#coverage) instead.
 Use `--cataloger syft` for Syft's full component metadata, including CPEs and
 license information.
+
+The native and browser catalogers read Windows version resources in native
+`.exe` files up to 16 MiB, including launchers bundled in Python wheels. If
+metadata is absent, the inventory uses the filename and marks the version
+as unknown. Managed executables, DLLs and files the parser cannot identify
+still count as coverage gaps.
 
 Without Syft, `build` and `build-batch` in auto mode can identify the
 Windows helper shipped in `ssh2@1.17.0`. The engine checks its SHA-256

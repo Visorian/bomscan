@@ -412,20 +412,36 @@ func parseRustAuditable(filePath string, sec *elf.Section) []Finding {
 		Packages []struct {
 			Name    string `json:"name"`
 			Version string `json:"version"`
+			Source  string `json:"source"`
 		} `json:"packages"`
 	}
 	if json.Unmarshal(decompressed, &audit) != nil {
 		return nil
 	}
 	findings := make([]Finding, 0, len(audit.Packages))
+	index := make(map[[2]string]int, len(audit.Packages))
 	for _, pkg := range audit.Packages {
 		if pkg.Name == "" || pkg.Version == "" {
 			continue
 		}
+		// A purl without qualifiers means crates.io. The section does not record
+		// where a local, Git or private crate comes from.
+		ecosystem := "cargo"
+		if pkg.Source != "crates.io" {
+			ecosystem = "cargo-unregistered"
+		}
+		key := [2]string{pkg.Name, pkg.Version}
+		if i, ok := index[key]; ok {
+			if ecosystem == "cargo" {
+				findings[i].Ecosystem = ecosystem
+			}
+			continue
+		}
+		index[key] = len(findings)
 		findings = append(findings, Finding{
 			Path:        filePath,
 			Type:        "library",
-			Ecosystem:   "cargo",
+			Ecosystem:   ecosystem,
 			PackageType: "rust-crate",
 			FoundBy:     "rust-audit-binary-cataloger",
 			Name:        pkg.Name,

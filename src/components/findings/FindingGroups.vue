@@ -6,8 +6,8 @@ import { groupFindings } from '../../utils/finding-groups.ts'
 import type { FindingGroup } from '../../utils/finding-groups.ts'
 import { fillPrompt, findingsPrompt, promptFindings } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { plural, severities } from '../../utils/findings-order.ts'
-import { sortGroups } from '../../utils/findings-sort.ts'
+import { sourceLabels, plural, severities } from '../../utils/findings-order.ts'
+import { sortGroups, sortKeys } from '../../utils/findings-sort.ts'
 import type { FindingsSort } from '../../utils/findings-sort.ts'
 import { shortVersion, unreleasedName } from '../../utils/releases.ts'
 import AppIcon from '../app/AppIcon.vue'
@@ -20,13 +20,14 @@ import {
   wrapSegments,
 } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
+import FindingsSortButton from './FindingsSort.vue'
 
 const { rows, repositories, sort } = defineProps<{
   readonly rows: readonly FindingRow[]
   readonly repositories: readonly FeedRepository[]
   readonly sort: FindingsSort | null
 }>()
-const emit = defineEmits<{ open: [row: FindingRow] }>()
+const emit = defineEmits<{ open: [row: FindingRow]; sort: [sort: FindingsSort | null] }>()
 const ids = useId()
 
 const groups = computed(() =>
@@ -60,8 +61,8 @@ function open(key: string): void {
 /** Where the package version occurs, most exposed first. */
 function where(group: FindingGroup): string {
   const peer = group.lockfiles.some((place) => place.peer === true)
-  if (group.tier === 'image') {
-    return `ships in ${group.services.join(', ')}${peer ? ', peer dependency' : ''}`
+  if (group.tier === 'image' || group.tier === 'resolved') {
+    return `${group.services.join(', ')}${peer ? ', peer dependency' : ''}`
   }
   const [first] = group.lockfiles
   // Unknown scopes share the runtime sort tier, but don't establish runtime use.
@@ -147,11 +148,15 @@ function prompt(group: FindingGroup): string {
 
 <template>
   <div class="groups">
-    <div class="groups-head" aria-hidden="true">
-      <span>Package version</span>
-      <span>Advisories</span>
-      <span>Fix</span>
-      <span>Repository</span>
+    <div class="groups-head" role="group" aria-label="Sort package versions">
+      <FindingsSortButton
+        v-for="column in sortKeys.groups"
+        :key="column"
+        :column="column"
+        :label="column === 'fix' ? 'Fix' : null"
+        :sort="sort"
+        @sort="emit('sort', $event)"
+      />
     </div>
     <ul class="groups-list" aria-label="Findings by package version">
       <li
@@ -178,7 +183,8 @@ function prompt(group: FindingGroup): string {
               shortVersion(group.version)
             }}</span>
             <span class="group-where"
-              >{{ group.ecosystem || 'Unknown ecosystem' }}, {{ where(group) }}</span
+              >{{ group.ecosystem || 'Unknown ecosystem' }} · {{ sourceLabels[group.tier] }} ·
+              {{ where(group) }}</span
             >
           </span>
           <span class="group-advisories">
@@ -207,13 +213,18 @@ function prompt(group: FindingGroup): string {
           </span>
           <span class="group-repository"
             >{{ repositoryLabel(group.repository)
-            }}<span class="group-repository-where">, {{ where(group) }}</span></span
+            }}<span class="group-repository-where">
+              · {{ sourceLabels[group.tier] }} · {{ where(group) }}</span
+            ></span
           >
           <AppIcon name="chevron" class="group-chevron" />
         </button>
         <div v-if="expanded.has(group.key)" :id="`${ids}-${position}`" class="group-body">
           <div class="group-actions">
             <p>
+              <template v-if="group.tier === 'resolved'"
+                >This scan does not confirm that the package ships in an image.
+              </template>
               {{ remediationLabels[group.remediation] }}.
               <template v-if="group.ignored">CI ignores {{ group.ignored }} of them.</template>
               <template v-if="unreleasedNote(group)">{{ unreleasedNote(group) }}</template>

@@ -1,57 +1,44 @@
 <script setup lang="ts" vapor>
 import { computed } from 'vue'
 
-import {
-  directionNames,
-  sortIn,
-  sortKeys,
-  sortNames,
-  startsDescending,
-} from '../../utils/findings-sort.ts'
-import type { FindingsSort, FindingsView, SortKey } from '../../utils/findings-sort.ts'
+import { nextSort, sortNames } from '../../utils/findings-sort.ts'
+import type { FindingsSort, SortKey } from '../../utils/findings-sort.ts'
 import AppIcon from '../app/AppIcon.vue'
 
-const { sort, view } = defineProps<{
+const {
+  column,
+  sort,
+  label = null,
+} = defineProps<{
+  readonly column: SortKey
   readonly sort: FindingsSort | null
-  readonly view: FindingsView
+  readonly label?: string | null
 }>()
 const emit = defineEmits<{ sort: [sort: FindingsSort | null] }>()
-
-const applied = computed(() => sortIn(view, sort))
-
-function choose(event: Event): void {
-  const { target } = event
-  if (!(target instanceof HTMLSelectElement)) {
-    return
+const direction = computed(() => {
+  if (sort?.key !== column) {
+    return 'none'
   }
-  const key = sortKeys[view].find((candidate) => candidate === target.value)
-  emit('sort', key === undefined ? null : { desc: startsDescending[key], key })
-}
-
-function flip(key: SortKey, desc: boolean): void {
-  emit('sort', { desc: !desc, key })
+  return sort.desc ? 'descending' : 'ascending'
+})
+const icons = { none: 'sort', ascending: 'sort-up', descending: 'sort-down' } as const
+const actions = {
+  none: 'Sort ascending',
+  ascending: 'Sorted ascending. Sort descending',
+  descending: 'Sorted descending. Clear sort',
 }
 </script>
 
 <template>
-  <div class="findings-sort" role="group" aria-label="Sort findings">
-    <label class="findings-sort-key"
-      ><span>Sort</span
-      ><select class="input" :value="applied?.key ?? ''" @change="choose">
-        <option value="">Exposure first</option>
-        <option v-for="key in sortKeys[view]" :key="key" :value="key">
-          {{ sortNames[key] }}
-        </option>
-      </select></label
-    >
-    <button
-      v-if="applied"
-      type="button"
-      class="button findings-sort-direction"
-      :aria-label="`${directionNames[applied.key][applied.desc ? 'desc' : 'asc']}; reverse the order`"
-      @click="flip(applied.key, applied.desc)"
-    >
-      <AppIcon name="sort" />{{ directionNames[applied.key][applied.desc ? 'desc' : 'asc'] }}
-    </button>
-  </div>
+  <button
+    type="button"
+    class="sort-button"
+    :data-direction="direction"
+    :title="actions[direction]"
+    @click="emit('sort', nextSort(sort, column))"
+  >
+    {{ label ?? sortNames[column] }}
+    <AppIcon :name="icons[direction]" />
+    <span class="visually-hidden">, {{ actions[direction] }}</span>
+  </button>
 </template>

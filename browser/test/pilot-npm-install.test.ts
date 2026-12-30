@@ -1,7 +1,7 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
-import { npmInstall } from '../pilot/npm-install.ts'
+import { npmInstall, npmProduction } from '../pilot/npm-install.ts'
 
 function lock(packages: Record<string, unknown>, lockfileVersion = 3) {
   const contents = JSON.stringify({ lockfileVersion, packages })
@@ -65,6 +65,34 @@ test('assigns colliding commands once in stable package path order', () => {
   assert.deepEqual(
     plan.flatMap(({ bins }) => bins),
     [{ path: 'node_modules/.bin/tool', target: '../@app/tool/bin/tool' }],
+  )
+})
+
+test('lists each production package once without development tools', () => {
+  const project = lock({
+    '': { name: 'project', dependencies: { app: '^1' }, devDependencies: { tool: '^1' } },
+    'node_modules/mac': { ...pkg, os: ['darwin'] },
+    'node_modules/mac/node_modules/shared': pkg,
+    'node_modules/app': { ...pkg, bundleDependencies: ['inner'] },
+    'node_modules/app/node_modules/inner': { version: '2.0.0', inBundle: true },
+    'node_modules/app/node_modules/shared': pkg,
+    'node_modules/shared': { ...pkg, version: '3.0.0' },
+    'node_modules/tool': { ...pkg, dev: true },
+    'node_modules/tool/node_modules/shared': pkg,
+    // npm marks a development tool that an optional dependency also needs like this.
+    'node_modules/both': { ...pkg, devOptional: true },
+    'node_modules/peer': { ...pkg, peer: true },
+  })
+  assert.deepEqual(
+    npmProduction(project, (path) => !path.startsWith('node_modules/mac')),
+    [
+      'node_modules/app',
+      'node_modules/app/node_modules/inner',
+      'node_modules/app/node_modules/shared',
+      'node_modules/shared',
+      'node_modules/both',
+      'node_modules/peer',
+    ],
   )
 })
 

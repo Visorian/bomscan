@@ -5,6 +5,4 @@
 @custom-media --tablet (max-width: 900px);
 @custom-media --phone (max-width: 640px);
 @custom-media --small (max-width: 420px);
-/* Wide enough for the Findings repository rail beside the list. */
-@custom-media --wide (min-width: 1100px);
 @custom-media --narrow (max-width: 1099px);

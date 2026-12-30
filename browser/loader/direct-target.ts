@@ -202,7 +202,10 @@ async function buildTarget(
   const { repository } = input
   input.repository = {
     ...repository,
-    images: repository.images.map((image) => ({ ...image, source: 'Direct browser build' })),
+    images: repository.images.map((image) => {
+      const kind = outputs.find(({ artifact }) => artifact.name === image.service)?.kind
+      return { ...image, ...(kind ? { artifact: kind } : {}), source: 'Direct browser build' }
+    }),
     imageError: missing.length > 0 ? missing.join(' ') : null,
     lockfiles: declared
       ? {

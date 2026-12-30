@@ -164,23 +164,38 @@ it('names no fix when an open range of the advisory holds every version it lists
   expect(promptFindings([finding], [])).toContain('1 advisory has no fixed version.')
 })
 
-it('sorts package versions by a key in both directions and returns to exposure first', () => {
+it('sorts package versions by a key in both directions and returns to the default order', () => {
   const lodash = { ...advisory('GHSA-lodash', '4.17.21', '4.17.20'), name: 'lodash' }
   const findings = [...crypto, lodash]
-  const exposureFirst = groupFindings(findings, []).map((group) => group.name)
+  const defaultOrder = groupFindings(findings, []).map((group) => group.name)
   let sort = nextSort(null, 'advisories')
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual([
-    'golang.org/x/crypto',
     'lodash',
+    'golang.org/x/crypto',
   ])
   sort = nextSort(sort, 'advisories')
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual([
-    'lodash',
     'golang.org/x/crypto',
+    'lodash',
   ])
   sort = nextSort(sort, 'advisories')
   expect(sort).toBeNull()
   expect(sortGroups(groupFindings(findings, []), sort).map((group) => group.name)).toStrictEqual(
-    exposureFirst,
+    defaultOrder,
   )
+})
+
+it('sorts repositories by the names on screen regardless of scan mode', () => {
+  const groups = groupFindings(
+    [
+      { ...advisory('A', '1.0.0'), repository: 'build:nuxt/nuxt/packages/nuxt' },
+      { ...advisory('B', '1.0.0'), repository: 'example/storefront' },
+    ],
+    [],
+  )
+  const sort = nextSort({ key: 'package', desc: true }, 'repository')
+  expect(sortGroups(groups, sort).map((group) => group.repository)).toStrictEqual([
+    'example/storefront',
+    'build:nuxt/nuxt/packages/nuxt',
+  ])
 })

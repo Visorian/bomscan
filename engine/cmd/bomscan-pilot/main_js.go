@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"syscall/js"
 
+	"github.com/Visorian/bomscan/engine/internal/bundle"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
 	"github.com/Visorian/bomscan/engine/internal/shim"
 )
@@ -95,6 +97,17 @@ func process(operation, name string, data []byte) ([]byte, error) {
 		// second tar buffer before streaming to the cataloger.
 		return scanExecutable(name, data)
 	case "tar":
+		// The name is a file name unless the build describes its outputs.
+		if !strings.HasPrefix(name, `{"versions":`) && !strings.HasPrefix(name, `{"copied":`) {
+			break
+		}
+		var build bundle.Build
+		if err := json.Unmarshal([]byte(name), &build); err != nil {
+			return nil, err
+		}
+		return scanBuild(data, nil, build)
+	case "wheels":
+		return scanWheels(data)
 	case "runtime":
 		// The guest tar retains owners, but cannot transport file capabilities.
 		runtime = new(runtimeInput)

@@ -5,6 +5,7 @@ import type { RefreshActivity, RefreshStatus } from '../../server/refresh.ts'
 import { parseFindingsFeed } from '../../shared/findings-model.ts'
 import type { FindingsFeed } from '../../shared/findings-model.ts'
 import { array, fields, number, optional, string } from '../../shared/json.ts'
+import { rememberBuilds } from '../utils/build-scans.ts'
 import { apiRequest } from './api-request.ts'
 
 /** What the page shows of the server's refresh: one running now, and the last one's outcome. */
@@ -133,7 +134,9 @@ export function useFindings(enabled: () => boolean): FindingsController {
   async function load(): Promise<void> {
     loading.value = true
     try {
-      feed.value = parseFindingsFeed(await apiRequest('/api/findings'))
+      const loaded = parseFindingsFeed(await apiRequest('/api/findings'))
+      rememberBuilds(loaded.repositories)
+      feed.value = loaded
       failure.value = null
     } catch (error) {
       failure.value = message(error, 'Could not load the findings.')

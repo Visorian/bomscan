@@ -30,14 +30,13 @@ type compEntry struct {
 // LayerSummary snapshots plus optional extra CycloneDX documents (such as
 // in-memory provenance or bundled-JS evidence).
 type ComposeOptions struct {
-	SourceName          string
-	SourceType          string // "file" for filesystem builds, "container" for OCI images
-	ToolVersion         string
-	CacheVersion        string // engine identity SHA-256 scoping layer-catalog cache entries
-	AllowSSH2Helper     bool   // native build without Syft can report the verified Windows helper
-	FailOnUnsupported   bool   // return *UnsupportedEcosystemError instead of an inventory with gaps
-	SeparateNPMInstalls bool   // Syft reports a separate package for each installed npm manifest.
-	ExtraDocuments      [][]byte
+	SourceName        string
+	SourceType        string // "file" for filesystem builds, "container" for OCI images
+	ToolVersion       string
+	CacheVersion      string // engine identity SHA-256 scoping layer-catalog cache entries
+	AllowSSH2Helper   bool   // native build without Syft can report the verified Windows helper
+	FailOnUnsupported bool   // return *UnsupportedEcosystemError instead of an inventory with gaps
+	ExtraDocuments    [][]byte
 }
 
 // visibleLayers applies the same top-down overlay rules to native findings
@@ -168,16 +167,15 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, coverage.Repo
 	var helpers map[string]bool
 	reasonSet := make(map[string]struct{})
 	for _, m := range survivingUnsupported {
-		if opts.AllowSSH2Helper && m.Reason == "pe-dotnet-binary" && m.SHA256 == ssh2HelperSHA256 {
+		if opts.AllowSSH2Helper && m.Reason == peReason && m.SHA256 == ssh2HelperSHA256 {
 			if helpers == nil {
 				helpers = ssh2HelperPaths(surviving)
 			}
 			if helpers[m.Path] {
-				opts.SeparateNPMInstalls = true
 				surviving = append(surviving, Finding{
 					Path: m.Path, Type: "application", Ecosystem: "pe",
 					Name: "pagent", Version: "UNKNOWN", PackageType: "binary",
-					FoundBy:    "pe-binary-package-cataloger",
+					FoundBy:    peCataloger,
 					ExtraProps: []Property{{Name: "syft:package:metadataType", Value: "pe-binary"}},
 					SourceMeta: map[string]string{"cpe": "cpe:2.3:a:pagent:pagent:*:*:*:*:*:*:*:*"},
 				})
@@ -238,6 +236,8 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, coverage.Repo
 	// - Primary findings (non-sbom-cataloger) win over embedded-SBOM duplicates with the same PURL
 	//   while preserving bomscan:provenance / bomscan:elf-file / bomscan:bundled-js properties.
 	// - Multiple occurrences of the same package at different locations merge their locations.
+	// - npm installations stay apart beside a Windows program, as in Syft.
+	separateNPM := slices.ContainsFunc(surviving, func(f Finding) bool { return f.FoundBy == peCataloger })
 	byKey := make(map[string]*compEntry, len(surviving))
 	byPURL := make(map[string]*compEntry, len(surviving))
 	var entries []*compEntry
@@ -275,8 +275,12 @@ func Compose(layers []*LayerSummary, opts ComposeOptions) ([]byte, coverage.Repo
 				}
 			}
 			purl := f.BuildPURL(osInfo)
-			dedupKey := purl + "\x00" + f.Type + "\x00" + f.FoundBy
-			if opts.SeparateNPMInstalls && f.FoundBy == "javascript-package-cataloger" || f.FoundBy == "pe-binary-package-cataloger" {
+			identity := purl
+			if identity == "" {
+				identity = f.Name + "\x00" + f.Version
+			}
+			dedupKey := identity + "\x00" + f.Type + "\x00" + f.FoundBy
+			if separateNPM && f.FoundBy == "javascript-package-cataloger" || f.FoundBy == peCataloger {
 				dedupKey += "\x00" + f.Path
 			}
 			if isSBOM {

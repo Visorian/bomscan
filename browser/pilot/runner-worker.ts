@@ -6,6 +6,7 @@ import type { RunnerPnpm } from './runner-pnpm.ts'
 export interface Installed {
   bytes: Uint8Array<ArrayBuffer>
   copied: string[]
+  bundlesOmitted: boolean
 }
 
 export interface InstallRequest {

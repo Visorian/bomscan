@@ -1,4 +1,4 @@
-import { array, fields, nullable, parse, string } from '../../shared/json.ts'
+import { array, fields, nullable, number, parse, string } from '../../shared/json.ts'
 import type { PackageSet } from './lock-inventory.ts'
 import type { BuildLog } from './messages.ts'
 import { compareVersion, pythonMarker, versionBound } from './python-marker.ts'
@@ -30,7 +30,7 @@ function accepts(version: string, bounds: Bounds): boolean {
   return bounds.every((bound) => compareVersion(version, bound.operator, bound.version) === true)
 }
 
-async function metadata(
+async function release(
   name: string,
   pin: string | undefined,
   signal: AbortSignal,
@@ -63,7 +63,47 @@ async function metadata(
     }
     chunks.push(chunk)
   }
-  const info = fields(fields(parse(await new Blob(chunks).text())).get('info'))
+  return { data: fields(parse(await new Blob(chunks).text())), size }
+}
+
+/** A wheel as PyPI describes it. */
+export interface PublishedWheel {
+  filename: string
+  url: string
+  size: number
+  sha256: string
+}
+
+/** The wheels of a release. A lock can still use a release that was yanked later. */
+export async function publishedWheels(
+  name: string,
+  version: string,
+  signal: AbortSignal,
+): Promise<PublishedWheel[]> {
+  const { data } = await release(name, version, signal, 8 * MiB)
+  return array(data.get('urls')).flatMap((item) => {
+    const file = fields(item)
+    return file.get('packagetype') === 'bdist_wheel'
+      ? [
+          {
+            filename: string(file.get('filename')),
+            url: string(file.get('url')),
+            size: number(file.get('size')),
+            sha256: string(fields(file.get('digests')).get('sha256')),
+          },
+        ]
+      : []
+  })
+}
+
+async function metadata(
+  name: string,
+  pin: string | undefined,
+  signal: AbortSignal,
+  remaining: number,
+) {
+  const { data, size } = await release(name, pin, signal, remaining)
+  const info = fields(data.get('info'))
   const version = string(info.get('version'))
   if (
     packageName(info.get('name')) !== name ||

@@ -1,27 +1,43 @@
 <script setup lang="ts" vapor>
 import { computed, nextTick, useId, useTemplateRef, watch } from 'vue'
 
+import { ROOT_BUILD } from '../../../browser/pilot/messages.ts'
+import type { WorkspaceOption } from '../../../browser/pilot/pnpm-workspace.ts'
 import type { BuildState } from '../../composables/use-build.ts'
+import { artifactLabels } from '../../utils/build-scans.ts'
 import { plural } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 
-const { build } = defineProps<{ readonly build: BuildState }>()
+const { build, expanded } = defineProps<{
+  readonly build: BuildState
+  readonly expanded: boolean
+}>()
 const output = useTemplateRef<HTMLPreElement>('output')
-const question = useTemplateRef<HTMLHeadingElement>('question')
+const question = useTemplateRef<HTMLDialogElement>('question')
 const id = useId()
 
-/** A package named like its repository comes first, since it is the likely choice. */
+const places = new Map([
+  [ROOT_BUILD, 'Runs the root build script'],
+  ['.', 'Repository root'],
+])
+
+/** The full build comes first, then a package named like its repository. */
 const packages = computed(() => {
   const main = build.name.value.split('/').at(-1)
   const options = build.workspace.value?.options ?? []
-  return options.toSorted((a, b) => Number(b.name === main) - Number(a.name === main))
+  const rank = ({ name, path }: WorkspaceOption) =>
+    path === ROOT_BUILD ? 2 : Number(name === main)
+  return options.toSorted((a, b) => rank(b) - rank(a))
 })
 
-// The build stops here until the user answers, so bring the question into view.
 watch(
-  () => build.workspace.value,
-  () => {
-    question.value?.focus()
+  () => build.waiting.value,
+  (waiting) => {
+    if (waiting) {
+      question.value?.showModal()
+    } else {
+      question.value?.close()
+    }
   },
   { flush: 'post' },
 )
@@ -41,26 +57,30 @@ watch(
 </script>
 
 <template>
-  <div class="build-progress">
-    <section
-      v-if="build.workspace.value"
-      class="build-question"
-      :aria-labelledby="`${id}-packages`"
-    >
-      <h2 :id="`${id}-packages`" ref="question" tabindex="-1">
-        <AppIcon name="image" />Which {{ build.name.value }} package do you want to scan?
-      </h2>
+  <dialog
+    ref="question"
+    class="build-question"
+    :aria-labelledby="id"
+    @cancel.prevent="build.cancel()"
+  >
+    <template v-if="build.workspace.value">
+      <h2 :id="id"><AppIcon name="image" />What do you want to scan in {{ build.name.value }}?</h2>
       <ul>
         <li v-for="item in packages" :key="item.path">
           <button type="button" @click="build.workspace.value?.choose(item.path)">
-            <span><strong>{{ item.name }}</strong><span>{{ item.path }}</span></span
+            <span
+              ><strong>{{ item.name }}</strong
+              ><span>{{ places.get(item.path) ?? item.path }}</span></span
             ><AppIcon name="chevron" />
           </button>
         </li>
       </ul>
-    </section>
-    <section v-if="build.approval.value" class="build-question" role="alert">
-      <h2><AppIcon name="import" />Allow {{ build.name.value }} to download this file?</h2>
+      <div class="build-answers">
+        <button type="button" class="button" @click="build.cancel()">Cancel build</button>
+      </div>
+    </template>
+    <template v-else-if="build.approval.value">
+      <h2 :id="id"><AppIcon name="import" />Allow {{ build.name.value }} to download this file?</h2>
       <code>{{ build.approval.value.url }}</code>
       <div class="build-answers">
         <button type="button" class="button" @click="build.approval.value?.answer(false)">
@@ -70,38 +90,39 @@ watch(
           Allow
         </button>
       </div>
-    </section>
+    </template>
+  </dialog>
+  <div v-if="expanded || build.errors.value.length" class="build-progress">
+    <progress
+      v-if="expanded && build.running.value"
+      aria-label="Build progress"
+      max="100"
+      :value="build.progress.value"
+    />
     <template v-if="!build.waiting.value">
-      <progress
-        v-if="build.running.value"
-        aria-label="Build progress"
-        max="100"
-        :value="build.progress.value"
-      />
       <p v-if="build.status.value" role="status" class="build-status">
         <AppIcon v-if="build.running.value" name="refresh" class="spinning" />
         <AppIcon v-else-if="build.progress.value === 100" name="check" />
-        <strong v-if="build.running.value && build.name.value">{{ build.name.value }}</strong>
+        <strong v-if="build.running.value && build.name.value" :title="build.name.value">{{
+          build.name.value
+        }}</strong>
         <span :title="build.status.value">{{ build.status.value }}</span>
       </p>
     </template>
     <p v-for="problem in build.errors.value" :key="problem" class="error" role="alert">
       {{ problem }}
     </p>
-    <div
-      v-for="result in build.results.value"
-      :key="result.name"
-      class="build-result"
-      :title="result.scope"
-    >
-      <strong>{{
+    <div v-for="result in build.results.value" :key="result.name" class="build-result">
+      <strong v-if="result.kind">{{ artifactLabels[result.kind] }}</strong>
+      <span>{{
         result.components === undefined ? 'Unscanned' : plural(result.components, 'component')
-      }}</strong>
+      }}</span>
       <a v-if="result.artifact" :download="result.name" :href="result.artifact">{{
         result.name
       }}</a>
       <span v-else>{{ result.name }}</span>
       <a v-if="result.sbom" :download="result.filename" :href="result.sbom">SBOM</a>
+      <span class="build-scope">{{ result.scope }}</span>
     </div>
     <details v-if="build.log.value.length">
       <summary>Log</summary>
@@ -115,8 +136,7 @@ watch(
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 10px;
-  margin-top: 12px;
-  padding-top: 12px;
+  padding: 12px 16px;
   border-top: 1px solid var(--line);
   font-size: var(--text-sm);
   overflow-wrap: anywhere;
@@ -129,13 +149,20 @@ pre {
   border-radius: var(--radius-md);
   background: var(--sunken);
 }
-.build-question {
+.build-question[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: min(680px, calc(100% - 28px));
   gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--accent);
-  border-radius: var(--radius-md);
-  background: color-mix(in oklab, var(--accent) 6%, var(--surface));
+  padding: 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.build-question::backdrop {
+  background: #080b13a6;
 }
 .build-question h2 {
   display: flex;
@@ -185,27 +212,8 @@ pre {
 }
 .build-answers {
   display: flex;
+  justify-content: flex-end;
   gap: 8px;
-}
-progress {
-  display: block;
-  width: 100%;
-  height: 6px;
-  border: 0;
-  border-radius: 3px;
-  overflow: hidden;
-  appearance: none;
-  background: var(--sunken);
-  accent-color: var(--accent);
-}
-progress::-webkit-progress-bar {
-  background: var(--sunken);
-}
-progress::-webkit-progress-value {
-  background: var(--accent);
-}
-progress::-moz-progress-bar {
-  background: var(--accent);
 }
 .build-status {
   display: flex;
@@ -213,13 +221,15 @@ progress::-moz-progress-bar {
   gap: 8px;
 }
 /* One line keeps the card's height while messages change. */
-.build-status span {
+.build-status span,
+.build-status strong {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 .build-status strong {
+  max-width: 45%;
   flex-shrink: 0;
 }
 .build-status svg {
@@ -230,6 +240,10 @@ progress::-moz-progress-bar {
   display: flex;
   flex-wrap: wrap;
   gap: 2px 12px;
+}
+.build-scope {
+  flex-basis: 100%;
+  color: var(--muted);
 }
 a,
 summary {

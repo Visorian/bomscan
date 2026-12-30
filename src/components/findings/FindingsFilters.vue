@@ -1,7 +1,8 @@
 <script setup lang="ts" vapor>
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 
 import type { Facet, Facets, Option, Picks } from '../../utils/findings-filters.ts'
+import type { Category } from '../../utils/findings-order.ts'
 import AppIcon from '../app/AppIcon.vue'
 import { severityLabels } from './finding-row.ts'
 
@@ -26,9 +27,14 @@ const emit = defineEmits<{
 defineSlots<{
   /** Shown at the top of the panel, such as the view on a narrow screen. */
   readonly lead?: () => unknown
-  /** Shown below the filters, such as the repositories on a narrow screen. */
-  readonly trail?: () => unknown
 }>()
+
+const ids = useId()
+const categoryHints: Readonly<Record<Category, string>> = {
+  Declared: 'Listed in a lockfile, but not found in a build or image.',
+  Resolved: 'Found in a browser build or a standalone SBOM.',
+  Shipped: 'Found in a container image.',
+}
 
 interface Filter {
   readonly facet: Facet
@@ -38,12 +44,7 @@ interface Filter {
 }
 
 const filters = computed((): Filter[] => [
-  {
-    all: 'All repositories',
-    facet: 'repository',
-    label: 'Repository',
-    options: facets.repositories,
-  },
+  { all: 'All categories', facet: 'category', label: 'Category', options: facets.categories },
   { all: 'All services', facet: 'service', label: 'Service', options: facets.services },
   {
     all: 'All severities',
@@ -86,9 +87,29 @@ function choose(facet: Facet, event: Event): void {
     <slot name="lead" />
     <fieldset class="filters-fields">
       <legend class="visually-hidden">Filter findings</legend>
-      <label v-for="filter in filters" :key="filter.facet" class="filters-field"
-        ><span>{{ filter.label }}</span
-        ><select
+      <div v-for="filter in filters" :key="filter.facet" class="filters-field">
+        <div class="filters-label">
+          <label :for="`${ids}-${filter.facet}`">{{ filter.label }}</label>
+          <template v-if="filter.facet === 'category'">
+            <button
+              type="button"
+              class="filters-help"
+              aria-label="What the categories mean"
+              title="What the categories mean"
+              :popovertarget="`${ids}-hints`"
+            >
+              <AppIcon name="info" />
+            </button>
+            <dl :id="`${ids}-hints`" popover class="filters-hints">
+              <div v-for="(hint, category) in categoryHints" :key="category">
+                <dt>{{ category }}</dt>
+                <dd>{{ hint }}</dd>
+              </div>
+            </dl>
+          </template>
+        </div>
+        <select
+          :id="`${ids}-${filter.facet}`"
           class="input"
           :value="current(facets.picks, filter.facet)"
           @change="choose(filter.facet, $event)"
@@ -102,10 +123,9 @@ function choose(facet: Facet, event: Event): void {
           >
             {{ option.label }} ({{ option.count ?? 'unavailable' }})
           </option>
-        </select></label
-      >
+        </select>
+      </div>
     </fieldset>
-    <slot name="trail" />
   </div>
   <div
     v-if="active.length || search"

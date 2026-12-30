@@ -3,15 +3,15 @@ import { computed, ref, useId } from 'vue'
 
 import type { Origin, ServiceComparison } from '../../../server/inventory.ts'
 import { coverageText } from '../../../shared/coverage.ts'
+import { artifactLabels } from '../../utils/build-scans.ts'
 import { localProblem } from '../../utils/github-limit.ts'
 import AppIcon from '../app/AppIcon.vue'
 import PackageTable from './PackageTable.vue'
 import PackageVersions from './PackageVersions.vue'
 
-const { service, imported = false } = defineProps<{
+const { service, imported } = defineProps<{
   readonly service: ServiceComparison
-  /** Whether this service belongs to a directly imported external target. */
-  readonly imported?: boolean
+  readonly imported: false | 'Browser build' | 'Imported SBOM'
 }>()
 const ids = useId()
 const showDeclared = ref(false)
@@ -93,7 +93,9 @@ function plural(count: number, one: string, many: string): string {
           ></span
         >
       </template>
-      <span v-else class="service-imported">Imported SBOM</span>
+      <span v-else class="service-imported">{{
+        service.artifact ? artifactLabels[service.artifact] : imported
+      }}</span>
       <AppIcon name="chevron" class="service-chevron" />
     </summary>
     <div class="inventory-service-body">
@@ -148,7 +150,7 @@ function plural(count: number, one: string, many: string): string {
           </dd>
         </div>
         <div v-else>
-          <dt>Image</dt>
+          <dt>{{ service.artifact ? 'Scanned' : 'Image' }}</dt>
           <dd>
             <code>{{ service.reference }}</code>
           </dd>
@@ -199,7 +201,13 @@ function plural(count: number, one: string, many: string): string {
 
       <section :aria-labelledby="`${ids}-undeclared`">
         <h3 :id="`${ids}-undeclared`">
-          {{ imported ? 'Packages in the image' : 'Shipped but not declared' }}
+          {{
+            service.artifact
+              ? 'Packages found'
+              : imported
+                ? 'Packages in the image'
+                : 'Shipped but not declared'
+          }}
         </h3>
         <p v-if="!undeclaredCount" class="inventory-help">
           {{

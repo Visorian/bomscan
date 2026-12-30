@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest'
 
+import { groupFindings } from '../../utils/finding-groups.ts'
+import { investigationPrompt } from '../../utils/finding-prompt.ts'
+import { findingFacets, noPicks } from '../../utils/findings-filters.ts'
 import { branchLabel, repositoryDisplayName, repositoryLabel, wrapSegments } from './finding-row.ts'
 import type { FindingRow } from './finding-row.ts'
 
@@ -32,7 +35,11 @@ it('formats imported targets cleanly and reports Imported snapshot for their bra
   expect(repositoryLabel('import:acme/platform')).toBe('acme/platform (imported)')
   expect(repositoryLabel('Visorian/bomscan')).toBe('Visorian/bomscan')
 
-  const row: FindingRow = {
+  expect(branchLabel(importedRow())).toBe('Imported snapshot')
+})
+
+function importedRow(): FindingRow {
+  return {
     exposure: { note: 'Ships in api.', observation: 'observed', tier: 'image' },
     finding: {
       advisory: 'GO-2024-9999',
@@ -91,5 +98,64 @@ it('formats imported targets cleanly and reports Imported snapshot for their bra
       unresolved: 0,
     },
   }
-  expect(branchLabel(row)).toBe('Imported snapshot')
+}
+
+it('keeps a workspace dependency out of shipped results even when its archive has an image location', () => {
+  const { finding, repository } = importedRow()
+  if (!repository) {
+    throw new Error('Missing fixture repository')
+  }
+  const workspace = {
+    ...repository,
+    repository: 'build:nuxt/nuxt/packages/nuxt',
+    images: repository.images.map((item) => ({ ...item, source: 'Direct browser build' })),
+    build: {
+      request: { repository: 'nuxt/nuxt', directory: '', entry: '', ref: '' },
+      sha: '1234567',
+      workspace: 'packages/nuxt',
+    },
+  }
+  const image = {
+    ...repository,
+    images: repository.images.map((item) => ({ ...item, source: 'bomscan Wasm' })),
+  }
+  const resolved = { ...finding, key: 'resolved', repository: workspace.repository }
+  const declared = {
+    ...finding,
+    key: 'declared',
+    name: 'other',
+    locations: [{ kind: 'lockfile', path: 'go.mod', scope: 'runtime' }] as const,
+  }
+  const findings = [declared, resolved, finding]
+  const repositories = [workspace, image]
+  expect(groupFindings(findings, repositories).map((group) => group.tier)).toStrictEqual(
+    expect.arrayContaining(['image', 'resolved', 'runtime']),
+  )
+  const selected = findingFacets(findings, repositories, {
+    ...noPicks,
+    category: 'Resolved',
+  })
+  expect(selected.findings).toStrictEqual([resolved])
+  expect(selected.categories.map(({ label, count }) => [label, count])).toStrictEqual([
+    ['Declared', 1],
+    ['Resolved', 1],
+    ['Shipped', 1],
+  ])
+  expect(
+    findingFacets(findings, repositories, { ...noPicks, category: 'Declared' }).findings,
+  ).toStrictEqual([declared])
+  expect(
+    findingFacets(findings, repositories, { ...noPicks, category: 'Shipped' }).findings,
+  ).toStrictEqual([finding])
+  expect(
+    findingFacets(findings, repositories, { ...noPicks, scope: 'image' }).findings,
+  ).toStrictEqual([finding])
+  const prompt = investigationPrompt(selected.findings, repositories, {
+    ...selected.picks,
+    service: `${workspace.repository} api`,
+  })
+  expect(prompt).toContain('resolved')
+  expect(prompt).not.toContain('ship in')
+  expect(prompt).not.toContain('ships in')
+  expect(groupFindings([finding], [repository])[0]?.tier).toBe('resolved')
 })

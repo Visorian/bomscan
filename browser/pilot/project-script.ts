@@ -1,16 +1,18 @@
 import { createKernel, MemoryFs } from 'unkernel/web'
 import type { KernelHandle } from 'unkernel/web'
 
+import { readLayout } from '../../server/pnpm-lock.ts'
+import type { BuildRequest, RepositoryBuild } from '../../shared/findings-model.ts'
 import { fields, optional, parse } from '../../shared/json.ts'
 import { buildFiles, preload } from './build-files.ts'
-import { download } from './inputs.ts'
-import { packageAt } from './javascript-npm.ts'
+import { download, sha256 } from './inputs.ts'
+import { libraryEntry, packageAt } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { stageFonts } from './next-fonts.ts'
 import { gunzip, unpackPackage } from './npm-archive.ts'
-import { npmInstall } from './npm-install.ts'
+import { npmInstall, npmLockProblem, npmProduction } from './npm-install.ts'
 import { pnpmCommand } from './pnpm-command.ts'
-import { unwrapPnpmLock } from './pnpm-lock.ts'
+import { pnpmLockMainText, unwrapPnpmLock } from './pnpm-lock.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
 
@@ -20,23 +22,64 @@ const bun = {
     '+Sm6y+lSiSFBOtXmnekp5Q6n1tUKlyv71FCPWBc61Cgb14T5eBs8SN/nh4MUCOKzONkI3O+as3MGUgikS4aCBQ==',
 }
 type Files = ReadonlyMap<string, Uint8Array>
+
+/** What the scanner needs to know about the packages installed for a build. */
+export interface InstalledPackages {
+  readonly versions: Readonly<Record<string, readonly string[]>>
+  readonly copied: readonly string[]
+}
+
 const project = '/tmp/project'
 const MiB = 1024 ** 2
 const archiveMiB = 512
 
+/** Whether the manifest declares the script, even if the guest cannot run it. */
+export function declaresBuild(files: Files, name = 'build', path = 'package.json'): boolean {
+  const script = optional(packageAt(files, path).get('scripts'), fields)?.get(name)
+  return typeof script === 'string' && script.trim() !== ''
+}
+
+/** Whether the guest can install the project and run the script. */
 export function hasProjectBuild(files: Files, name = 'build'): boolean {
-  const pkg = packageAt(files, 'package.json')
-  const script = optional(pkg.get('scripts'), fields)?.get(name)
-  if (typeof script !== 'string' || !script.trim()) {
+  if (!declaresBuild(files, name)) {
     return false
+  }
+  const pkg = packageAt(files, 'package.json')
+  if (files.has('package-lock.json')) {
+    return (
+      !pkg.has('workspaces') && npmLockProblem(packageAt(files, 'package-lock.json')) === undefined
+    )
+  }
+  if (pnpmVersion(files) !== undefined) {
+    const yaml = new TextDecoder().decode(files.get('pnpm-lock.yaml'))
+    const lock = readLayout(pnpmLockMainText(yaml))?.document
+    return lock?.get('lockfileVersion') === '9.0' && !lock.has('patchedDependencies')
   }
   const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies']
   return (
-    files.has('package-lock.json') ||
-    pnpmVersion(files) !== undefined ||
-    (!pkg.has('workspaces') &&
-      sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0))
+    !pkg.has('workspaces') &&
+    sections.every((field) => (optional(pkg.get(field), fields)?.size ?? 0) === 0)
   )
+}
+
+/** A full build falls back to the automatic choice if there is no script that the guest can run. */
+export function scriptMode(
+  { entry, scripts = 'auto' }: BuildRequest,
+  supported: boolean,
+): NonNullable<BuildRequest['scripts']> {
+  return scripts === 'run' && (entry !== '' || !supported) ? 'auto' : scripts
+}
+
+/** What to report for a script that did not run. */
+export function unrunScript(
+  files: Files,
+  name?: string,
+  guest = 'Suspending' in WebAssembly,
+): NonNullable<RepositoryBuild['script']> {
+  if (!declaresBuild(files, name)) {
+    return 'none'
+  }
+  return guest && hasProjectBuild(files, name) ? 'skipped' : 'unsupported'
 }
 
 /** Bun and its libraries for a guest. The guest runs the executable from this mount. */
@@ -96,6 +139,11 @@ async function installPackages(files: Files, modules: MemoryFs, log: BuildLog) {
     modules.writeLink(link, target)
     modules.setattr(file, { mode: 0o755 })
   }
+  const { installedVersions } = await import('./pnpm-install.js')
+  const manifests = npmProduction(files, (path) =>
+    modules.exists(`${path.slice(root.length)}/package.json`),
+  ).map((path) => `${path}/package.json`)
+  return { manifests, versions: installedVersions(modules, '') }
 }
 
 // No project content is interpolated into this script. Only the isolated guest
@@ -111,6 +159,7 @@ mkdir -p /tmp/node_modules
 
 const UNSAFE = /[\p{Cc}\\]/u
 const PRIVATE_PATH = /(?:^|\/)(?:\.|node_modules(?:\/|$))/u
+const VITE_REPORT = /^(?:(?!\.|node_modules\/)[^/]+\/)*\.vite\/license\.(?:md|json)$/u
 const GO_INPUT = /(?:^|\/)(?:go\.(?:mod|sum|work)|vendor\/)|\.(?:go|syso|s|h)$/iu
 
 // Traced packages can use relative directory links. Only accept leading
@@ -174,6 +223,7 @@ export function generatedFiles(
       const path = dir + name
       if (
         PRIVATE_PATH.test(path) &&
+        (go || !VITE_REPORT.test(type === 'dir' ? `${path}/license.md` : path)) &&
         !trees.some(
           (root) =>
             path === root ||
@@ -239,6 +289,70 @@ export function generatedFiles(
     }
   }
   return { files: output, links, size }
+}
+
+async function digest(source: MemoryFs, path: string) {
+  return await sha256(source.readFile(path).slice())
+}
+
+const SCRIPT = /\.[cm]?js(?:\.map)?$/u
+
+/** Generated scripts and source maps that are exact copies of project or installed files. Their
+ * contents were bundled elsewhere, so the installed versions say nothing about them.
+ * `before` is the script's start. Any guest write moves a file's ctime past it. */
+export async function copiedScripts(
+  source: MemoryFs,
+  outputs: Iterable<string>,
+  installed: MemoryFs,
+  root: string,
+  before: number,
+  inputs: Files,
+): Promise<string[]> {
+  const sizes = new Map<number, string[]>()
+  for (const path of outputs) {
+    const { size = 0 } = source.getattr(path)
+    if (size > 0 && SCRIPT.test(path)) {
+      const paths = sizes.get(size) ?? []
+      paths.push(path)
+      sizes.set(size, paths)
+    }
+  }
+  // Hash each file with a matching size once. Comparing pairs could grow quadratically.
+  const originals = new Map<number, Set<string>>()
+  for (const [path, bytes] of inputs) {
+    if (sizes.has(bytes.length) && SCRIPT.test(path)) {
+      const hashes = originals.get(bytes.length) ?? new Set()
+      // oxlint-disable-next-line no-await-in-loop -- hold one file copy at a time.
+      originals.set(bytes.length, hashes.add(await sha256(bytes.slice())))
+    }
+  }
+  const dirs = [root]
+  while (sizes.size > 0 && dirs.length > 0) {
+    const dir = dirs.pop() ?? ''
+    for (const { name, type } of installed.readdir(dir)) {
+      const path = dir + name
+      if (type === 'dir') {
+        dirs.push(`${path}/`)
+      } else if (type === 'file' && SCRIPT.test(name)) {
+        const { size = 0, ctimeMs = Infinity } = installed.getattr(path)
+        if (sizes.has(size) && ctimeMs <= before) {
+          const hashes = originals.get(size) ?? new Set()
+          // oxlint-disable-next-line no-await-in-loop -- hold one file copy at a time.
+          originals.set(size, hashes.add(await digest(installed, path)))
+        }
+      }
+    }
+  }
+  const copied: string[] = []
+  for (const [size, hashes] of originals) {
+    for (const path of sizes.get(size) ?? []) {
+      // oxlint-disable-next-line no-await-in-loop -- hold one file copy at a time.
+      if (hashes.has(await digest(source, path))) {
+        copied.push(path)
+      }
+    }
+  }
+  return copied
 }
 
 async function pack(vm: KernelHandle, outputs: readonly string[]) {
@@ -343,7 +457,14 @@ export async function projectBuild(
   settings: ScriptSettings,
   log: BuildLog,
   approve: (url: string) => Promise<boolean>,
-): Promise<Map<string, Uint8Array> | Uint8Array<ArrayBuffer>> {
+): Promise<
+  | Map<string, Uint8Array>
+  | {
+      archive: Uint8Array<ArrayBuffer>
+      dependencies: Uint8Array<ArrayBuffer> | undefined
+      packages: InstalledPackages | undefined
+    }
+> {
   const script = settings.script ?? 'build'
   const { source, baseline } = stageFiles(files, executables, settings.copies)
   const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
@@ -379,24 +500,36 @@ export async function projectBuild(
     },
   })
   try {
-    await ready
+    let [, installation] = await ready
     log(`Preparing the offline Linux guest (${String(vm.memoryMiB)} MiB)`, 46)
     const link = pnpm === undefined ? '' : 'ln -s /archives/pnpm-command.mjs /bin/pnpm'
     const installed = await vm.exec('sh', ['-ec', setup + link])
     if (installed.exitCode !== 0) {
       throw new Error(installed.stderr || 'Could not install build tools.')
     }
+    let dependencies: Uint8Array<ArrayBuffer> | undefined
     if (pnpm !== undefined) {
-      // The separate module keeps pnpm graph handling out of every other build.
+      // The separate module keeps pnpm graph handling out of builds without locked packages.
       const [lock, { pnpmInstall }] = await Promise.all([
         readPnpmLock(vm, project),
         import('./pnpm-install.js'),
       ])
-      await pnpmInstall(lock, source, log)
+      installation = await pnpmInstall(lock, source, log)
+    }
+    const { manifests = [], versions } = installation ?? {}
+    if (
+      manifests.length > 0 &&
+      !go &&
+      !files.has('Dockerfile') &&
+      libraryEntry(packageAt(files, 'package.json'))
+    ) {
+      // Capture the verified manifests before the project can change them.
+      dependencies = await pack(vm, manifests)
     }
     log(`Running package.json ${script} in the offline guest`, 60)
     const manager = pnpm === undefined ? '/bin/bun' : '/bin/pnpm'
     const args = pnpm === undefined ? ['run', '--bun', script] : ['run', script]
+    const started = Date.now()
     const child = await vm.spawn(manager, args, {
       pty: false,
       cwd: project,
@@ -458,9 +591,19 @@ export async function projectBuild(
         `Preserving ${String(links.length)} relative ${links.length === 1 ? 'link' : 'links'} inside generated outputs`,
       )
     }
-    return go
-      ? new Map([...outputs].map((path) => [path, source.readFile(path)]))
-      : await pack(vm, [...outputs, ...links])
+    if (go) {
+      return new Map([...outputs].map((path) => [path, source.readFile(path)]))
+    }
+    const [tree, root] = pnpm === undefined ? [modules, ''] : [source, 'node_modules/.pnpm/']
+    // A script can delete its packages. Copies are then unknown, so withhold the versions too.
+    const packages =
+      versions && tree.exists(root)
+        ? {
+            versions: Object.fromEntries(versions),
+            copied: await copiedScripts(source, outputs, tree, root, started, baseline),
+          }
+        : undefined
+    return { archive: await pack(vm, [...outputs, ...links]), dependencies, packages }
   } finally {
     await vm.stop()
   }

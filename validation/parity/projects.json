@@ -1,0 +1,298 @@
+[
+  {
+    "language": "Go",
+    "repository": "coredns/coredns",
+    "commit": "bbd6506ef75ac10bdf44eedd01b68471675dfb7a",
+    "entry": ".",
+    "surface": "DNS plugins and generated registration"
+  },
+  {
+    "language": "Go",
+    "repository": "junegunn/fzf",
+    "commit": "f344eab223f217f3ab2bad8005c4eedb19a96634",
+    "entry": ".",
+    "surface": "Terminal UI and platform-specific files"
+  },
+  {
+    "language": "Go",
+    "repository": "go-task/task",
+    "commit": "4c185856d69ca9924e9d7340b9aa2489a62ee4fe",
+    "entry": "cmd/task",
+    "surface": "Multiple commands and embedded assets"
+  },
+  {
+    "language": "Go",
+    "repository": "TwiN/gatus",
+    "commit": "b3d68997e75cd4834623ce19cf0ce8ebd390ad48",
+    "entry": "",
+    "surface": "Dockerfile scratch stage, certificates and Go build metadata"
+  },
+  {
+    "language": "Go",
+    "repository": "gohugoio/hugo",
+    "commit": "25edd77351ed79b7d1d576d192f449f2f7d6bd59",
+    "entry": "",
+    "surface": "Automatic multi-stage Dockerfile detection and large Go module graph"
+  },
+  {
+    "language": "Go",
+    "repository": "mikefarah/yq",
+    "commit": "40e1ac095801f4cff7fb3dec741868bc842adad8",
+    "entry": ".",
+    "surface": "Multiple data codecs"
+  },
+  {
+    "language": "Go",
+    "repository": "rakyll/hey",
+    "commit": "5626f79b8698df6daf9b25799c9805c6acc96740",
+    "entry": ".",
+    "surface": "Small HTTP client dependency graph"
+  },
+  {
+    "language": "Go",
+    "repository": "direnv/direnv",
+    "commit": "3d0b4ae1ed83064a10ada052949596e7463a8768",
+    "entry": ".",
+    "surface": "Shell integration and Unix build tags"
+  },
+  {
+    "language": "Go",
+    "repository": "air-verse/air",
+    "commit": "65c344f7e92b142c18ecec0a076be97534f50a61",
+    "entry": ".",
+    "surface": "File watchers and OS-specific imports"
+  },
+  {
+    "language": "Go",
+    "repository": "caddyserver/caddy",
+    "commit": "5d7ae8cad6598afddddab8fe68dcae058d67b0d6",
+    "entry": "cmd/caddy",
+    "surface": "HTTP server with nested modules and TLS dependencies"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "expressjs/express",
+    "commit": "43fca52d28a422c8be48fd489cbd4f2d6152bab6",
+    "entry": "index.js",
+    "surface": "CommonJS router and middleware"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "fastify/fastify",
+    "commit": "cacaf30e2d2b7e476baa06760ccf9aea4cd1d49a",
+    "entry": "fastify.js",
+    "surface": "Schema compilation and optional transports"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "debug-js/debug",
+    "commit": "666dbc50680933bde9e7fde3a6c3241102e8f60b",
+    "entry": "src/index.js",
+    "surface": "Environment-dependent module selection"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "sindresorhus/execa",
+    "commit": "6f856d55bd3ea8b3f240a7fc4502d2ac50697eec",
+    "entry": "index.js",
+    "surface": "Nested exports and process streams"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "nitrojs/nitro",
+    "commit": "f247103a3b6af17595e98036c8d08ed4db401fe9",
+    "entry": "",
+    "surface": "Automatic source bundle with locked pnpm runtime packages"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "nuxt/nuxt",
+    "commit": "3a4fd0df57790d0c10627b56cc4d376752fb2a74",
+    "entry": "",
+    "surface": "pnpm workspace links and optional peers",
+    "workspace": "packages/nuxt"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "made-in-common/ni",
+    "commit": "fdb3c29918341484fcfdd02ebaa0b2fe37afe95e",
+    "entry": "src/index.ts",
+    "surface": "pnpm catalog dependencies",
+    "buildTools": true
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "itpropro/nuxt-oidc-auth",
+    "commit": "2fd09ce1bb1227f197738ec11bb18e49b05fd687",
+    "entry": "src/module.ts",
+    "surface": "Automatic source selection when the published export is missing",
+    "buildTools": true,
+    "workspace": ".",
+    "automatic": true
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "umami-software/umami",
+    "commit": "d3c62a805beda8643cb468924dda38617fb4c286",
+    "entry": "",
+    "runner": true,
+    "surface": "pnpm production dependencies, plus standalone tracing and Alpine runner"
+  },
+  {
+    "language": "JavaScript/TypeScript",
+    "repository": "elysiajs/elysia",
+    "commit": "80f63b9ec0d32f5ba85b2ec15c840347073e2dcd",
+    "entry": "src/index.ts",
+    "surface": "Multiple runtime adapters"
+  },
+  {
+    "language": "Python",
+    "repository": "fastapi/fastapi",
+    "commit": "a667b69cae38ac7bfb8cf63c6d1ab4fa06967afe",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 10 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "pallets/flask",
+    "commit": "49943b5a94413a530761350f04e896f76e8d620e",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 6 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "litestar-org/litestar",
+    "commit": "2a81527716e45d1de21e32a1d9653ba1337457e5",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 6 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "pytest-dev/pytest",
+    "commit": "1ea3d2a3d4b1d1f58907e2764291d3149d44c242",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 4 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "pallets/quart",
+    "commit": "29d339c87f9efd1ba5268666e2404530fe078911",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 15 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "Textualize/rich",
+    "commit": "7d1483398facc2a90e7dd247cf5a355980fb2d97",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 3 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "searxng/searxng",
+    "commit": "7338ddb4683a620c534c4803b7c29dc091949131",
+    "entry": "requirements.txt",
+    "surface": "requirements.txt on CPython 3.14.10, 35 reference packages"
+  },
+  {
+    "language": "Python",
+    "repository": "pypa/pipenv",
+    "commit": "a42928b23e8edaa7c45122162ca3bb06467e8572",
+    "entry": "Pipfile.lock",
+    "surface": "Pipenv default section and Python version markers"
+  },
+  {
+    "language": "Python",
+    "repository": "python-poetry/poetry",
+    "commit": "7950806ae0e084094ee2e15636d1641935ddbb9c",
+    "entry": "poetry.lock",
+    "surface": "Poetry groups, extras and platform markers"
+  },
+  {
+    "language": "Python",
+    "repository": "Kludex/uvicorn",
+    "commit": "2a9369d442e16d565f51f70d3520dfd7cfcbc87b",
+    "entry": "uv.lock",
+    "surface": "uv.lock on CPython 3.14.10, 2 reference packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "atuinsh/atuin",
+    "commit": "c5604ebfc65f122de773fa708156844e8a44270b",
+    "entry": "atuin",
+    "store": "v64npx3zvlm0b1xnrvw9vfk82dy7yfcm-atuin-18.26.0",
+    "surface": "v18.26.0, 607 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "biomejs/biome",
+    "commit": "8b032240882efdb1f9c3d3c77392c11877b4d6bb",
+    "entry": "biome",
+    "store": "gb0nchn8rk9d376ra0czhmphlsignplw-biome-2.6.8",
+    "surface": "@biomejs/biome@2.6.8, 505 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "Canop/dysk",
+    "commit": "990df3edc2a1312d2f943064f605025a45691c55",
+    "entry": "dysk",
+    "store": "18rh8rrx2hbljs9lgg4w35cikbcxy8q3-dysk-3.8.2",
+    "surface": "v3.8.2, 96 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "sharkdp/fd",
+    "commit": "b2a287b3993768e0ec52f0852916917f23fb2a38",
+    "entry": "fd",
+    "store": "pbkszzs8ifj49pchwndflf0jqcad3zhv-fd-10.5.2",
+    "surface": "v10.5.2, 69 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "Automattic/harper",
+    "commit": "8ad653e68d1dd4a809b3d1124249cad8573a4731",
+    "entry": "harper-ls",
+    "store": "xvlllby96s2jlnnmbcx3jgcscrpx66if-harper-3.3.0",
+    "surface": "v3.3.0, 535 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "nushell/nushell",
+    "commit": "a4819256a2d875ca42c8600242388da291f3beaa",
+    "entry": "nu",
+    "store": "3vskl0588rklwzl31mibypgw79rmfcav-nushell-0.117.0",
+    "surface": "0.117.0, 625 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "linebender/resvg",
+    "commit": "5bdbae64eefadc4bf0caa56dcf91702037929086",
+    "entry": "resvg",
+    "store": "bd6gfrjfclvykzx10ba3dly8sfxhlcmv-resvg-0.50.0",
+    "surface": "v0.50.0, 74 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "BurntSushi/ripgrep",
+    "commit": "669cb4c755db20b26c3af3d923c042ae224c7496",
+    "entry": "rg",
+    "store": "ma45yy5f1xg19xcxx55z16qlhl180dp3-ripgrep-16.0.0",
+    "surface": "16.0.0, 47 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "starship/starship",
+    "commit": "f8e4e2155542cc84f49b342122d371f74e0ad253",
+    "entry": "starship",
+    "store": "pciv5676j721p72606x4lq24fdiahn24-starship-1.27.0",
+    "surface": "v1.27.0, 296 embedded packages"
+  },
+  {
+    "language": "Rust",
+    "repository": "ajeetdsouza/zoxide",
+    "commit": "155acd3c836306a662b02983e4b77bcfe3a5e9dd",
+    "entry": "zoxide",
+    "store": "a4k65xfj345pa2dipgddijdpcbm6s8y2-zoxide-0.11.0",
+    "surface": "v0.11.0, 55 embedded packages"
+  }
+]

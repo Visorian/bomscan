@@ -33,6 +33,7 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   const archives = new Map<string, Archive>()
   const locations = new Map<string, { directory: string; target: string }>()
   const links: Link[] = []
+  const runtime = new Map<string, string[]>()
 
   function locate(key: string) {
     const known = locations.get(key)
@@ -68,6 +69,8 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
   }
 
   function dependencies(owner: string, directory: string, record: Manifest, local: boolean) {
+    const targets: string[] = []
+    runtime.set(owner, targets)
     const sections = local
       ? ['dependencies', 'devDependencies', 'optionalDependencies']
       : ['dependencies', 'optionalDependencies']
@@ -83,6 +86,9 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
           const target = workspaceLink(local ? owner : '.', ref, (path) =>
             source.exists(path === '.' ? 'package.json' : `${path}/package.json`),
           )
+          if (section !== 'devDependencies') {
+            targets.push(target)
+          }
           links.push({ directory, name, target })
           continue
         }
@@ -92,6 +98,9 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
         }
         const dest = locate(key)
         if (dest !== null) {
+          if (section !== 'devDependencies') {
+            targets.push(dest.target)
+          }
           links.push({ directory, name, target: dest.target })
         }
       }
@@ -110,10 +119,25 @@ function graph(lock: unknown, source: MemoryFs, bundle: boolean) {
     dependencies(owner, `${dir}node_modules/`, fields(importer), true)
   }
   // Iterating the growing map traverses reachable snapshots once, even in cycles.
-  for (const [key, { directory }] of locations) {
-    dependencies(key, directory, fields(snapshots.get(key)), false)
+  for (const [key, { directory, target }] of locations) {
+    dependencies(target, directory, fields(snapshots.get(key)), false)
   }
-  return { archives, links }
+  // The guest needs every workspace and build tool. Only follow production
+  // edges from the root when reporting the library's resolved dependencies.
+  const reachable = new Set(['.'])
+  for (const owner of reachable) {
+    for (const target of runtime.get(owner) ?? []) {
+      reachable.add(target)
+    }
+  }
+  const manifests: string[] = []
+  for (const archive of archives.values()) {
+    const target = archive.destinations.find((path) => reachable.has(path))
+    if (target !== undefined) {
+      manifests.push(`${target}/package.json`)
+    }
+  }
+  return { archives, links, manifests }
 }
 
 // Prisma generate uses its own Wasm build, but checks for an engine path
@@ -167,14 +191,64 @@ function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: 
   }
 }
 
+function manifestAt(source: MemoryFs, path: string): Manifest {
+  try {
+    return fields(parse(source.readText(path)))
+  } catch {
+    // A malformed bundled copy must not stop the project's build.
+    return new Map()
+  }
+}
+
+function addVersion(versions: Map<string, string[]>, name: string, version: string) {
+  const known = versions.get(name) ?? []
+  if (!known.includes(version)) {
+    versions.set(name, [...known, version])
+  }
+}
+
+/** Every version of each package below a node_modules directory, including copies bundled
+ * inside other packages. A source path only shows the directory name. An empty version
+ * marks a name whose directory holds another package or one without a readable version. */
+export function installedVersions(
+  source: MemoryFs,
+  directory: string,
+  versions = new Map<string, string[]>(),
+  scope = '',
+): Map<string, string[]> {
+  for (const { name: entry, type } of source.readdir(directory)) {
+    if (type !== 'dir' || entry.startsWith('.')) {
+      continue
+    }
+    const path = directory + entry
+    if (entry.startsWith('@')) {
+      installedVersions(source, `${path}/`, versions, `${entry}/`)
+      continue
+    }
+    const manifest = manifestAt(source, `${path}/package.json`)
+    const name = manifest.get('name')
+    const version = manifest.get('version')
+    if (typeof name === 'string') {
+      addVersion(versions, name, typeof version === 'string' ? version : '')
+    }
+    if (name !== scope + entry) {
+      addVersion(versions, scope + entry, '')
+    }
+    if (source.exists(`${path}/node_modules`)) {
+      installedVersions(source, `${path}/node_modules/`, versions)
+    }
+  }
+  return versions
+}
+
 /** Install registry packages in the host-backed project tree without lifecycle scripts. */
 export async function pnpmInstall(
   lock: unknown,
   source: MemoryFs,
   log: BuildLog,
   bundleRoot?: string,
-): Promise<void> {
-  const { archives, links } = graph(lock, source, bundleRoot !== undefined)
+): Promise<{ manifests: string[]; versions: Map<string, string[]> }> {
+  const { archives, links, manifests } = graph(lock, source, bundleRoot !== undefined)
   log(`Reading ${String(archives.size)} locked pnpm packages`, 47)
   const queue = archives.values()
   let completed = 0
@@ -207,7 +281,21 @@ export async function pnpmInstall(
     }
   }
   await Promise.all(Array.from({ length: Math.min(16, archives.size) }, install))
+  const versions = new Map<string, string[]>()
+  // Source bundles name their packages by path and need no versions.
+  if (bundleRoot === undefined) {
+    for (const { name, destinations } of archives.values()) {
+      installedVersions(source, string(destinations[0]).slice(0, -name.length), versions)
+    }
+    // Aliases and workspace packages are links here, not directories.
+    for (const { name, target } of links) {
+      if (!target.endsWith(`/node_modules/${name}`)) {
+        addVersion(versions, name, '')
+      }
+    }
+  }
   for (const entry of links) {
     link(source, entry, bundleRoot)
   }
+  return { manifests, versions }
 }

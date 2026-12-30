@@ -2,6 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
+import type { BuildRequest } from '../../shared/findings-model.ts'
 import { dependencyInput } from '../pilot/dependency-input.ts'
 import { download } from '../pilot/inputs.ts'
 import type { BuildLog } from '../pilot/messages.ts'
@@ -78,7 +79,6 @@ const missingLock = /need Cargo.lock/u
 const missingPins = /pinned requirements/u
 const mixedRoots = /both Rust and Python/u
 const missingEntry = /Missing uv.lock/u
-const noScripts = /Choose Automatic/u
 
 test('Python tooling metadata keeps existing JavaScript defaults and workspace builds', () => {
   for (const script of ['index.js', 'src/main.ts', 'packages/web/package.json']) {
@@ -95,7 +95,7 @@ test('a project can select an explicit dependency input alongside existing build
   assert.equal(dependencyInput(paths, { ...request, entry: 'uv.lock' }), 'uv.lock')
   paths.delete('uv.lock')
   assert.throws(() => dependencyInput(paths, { ...request, entry: 'uv.lock' }), missingEntry)
-  assert.throws(() => dependencyInput(paths, { ...request, scripts: 'run' }), noScripts)
+  assert.equal(dependencyInput(paths, { ...request, scripts: 'run' }), 'Cargo.lock')
   assert.throws(() => dependencyInput(new Set(['Cargo.toml']), request), missingLock)
   assert.throws(() => dependencyInput(new Set(['pyproject.toml']), request), missingPins)
 })
@@ -243,6 +243,11 @@ importers:
     project.workspace?.options.map(({ name }) => name),
     ['@app/a', 'b'],
   )
+  const full = await readLinks({}, '', sources, undefined, 'run')
+  assert.deepEqual(full.workspace?.options, project.workspace.options)
+  const complete = await readLinks({}, '', sources, undefined, 'skip')
+  assert.equal(complete.workspace, undefined)
+  assert.equal(complete.files.has('scripts/build.js'), true)
   assert.equal(project.files.has('scripts/build.js'), false)
   assert.equal(project.files.has('packages/a/test/node_modules/fake/package.json'), false)
   const explicit = await readLinks({}, 'scripts/build.js', sources)
@@ -256,12 +261,64 @@ importers:
   assert.equal(app.files.has('scripts/build.js'), true)
 })
 
+test('Automatic offers a public pnpm root and runtime importers outside apps and packages', async () => {
+  const sources = {
+    'package.json':
+      '{"name":"module","private":false,"main":"./dist/module.mjs","dependencies":{"lib":"1.0.0"}}',
+    'src/module.ts': 'export default {}',
+    'pnpm-workspace.yaml': 'packages: [client, docs, examples/*]',
+    'pnpm-lock.yaml': `lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      lib: 1.0.0
+  client: {}
+  docs:
+    dependencies:
+      docs-lib: 2.0.0
+  examples/playground:
+    dependencies:
+      demo: 3.0.0
+`,
+    'client/package.json': '{"name":"client"}',
+    'docs/package.json': '{"name":"docs"}',
+    'examples/playground/package.json': '{"name":"playground"}',
+    'test/fixture/package.json': '{"name":"fixture"}',
+  }
+  const project = await readLinks({}, '', sources)
+  assert.deepEqual(project.workspace?.options, [
+    { name: 'docs', path: 'docs' },
+    { name: 'module', path: '.' },
+    { name: 'playground', path: 'examples/playground' },
+  ])
+  assert.ok(project.files.has('src/module.ts'))
+  assert.equal((await readLinks({}, 'src/module.ts', sources)).workspace, undefined)
+  assert.equal(
+    (await readLinks({}, '', { ...sources, Dockerfile: 'FROM scratch' })).workspace,
+    undefined,
+  )
+  assert.equal(
+    (await readLinks({}, '', { ...sources, 'dist/module.mjs': 'export default {}' })).workspace,
+    undefined,
+  )
+  assert.equal(
+    (
+      await readLinks({}, '', {
+        ...sources,
+        'package.json': '{"name":"module","scripts":{"build":"tsc"}}',
+      })
+    ).workspace,
+    undefined,
+  )
+})
+
 async function readLinks(
   links: Record<string, string>,
   // Image recipe checkouts have no entry.
   entry: string | null = '',
   sources?: Record<string, string>,
   log: BuildLog = () => {},
+  scripts: BuildRequest['scripts'] = 'auto',
 ) {
   const original = globalThis.fetch
   const files = new Map([
@@ -293,7 +350,7 @@ async function readLinks(
   try {
     const { repository, ref } = request
     const recipe = { repository, ref, directory: '' }
-    return await checkout(entry === null ? recipe : { ...recipe, entry }, log)
+    return await checkout(entry === null ? recipe : { ...recipe, entry, scripts }, log)
   } finally {
     globalThis.fetch = original
   }
@@ -388,4 +445,22 @@ test('respects the Dockerfile script only for automatic builds', () => {
   const files = new Map<string, Uint8Array>()
   assert.equal(targetFor(files, '', recipe).script, 'assemble:web')
   assert.equal(targetFor(files, 'manual.ts', recipe).script, undefined)
+})
+
+test('an explicit pnpm install reads workspace manifests and skips Docker and source files', async () => {
+  const project = await readLinks({}, './pnpm-lock.yaml', {
+    'package.json': '{"dependencies":{"lib":"workspace:*"}}',
+    'pnpm-workspace.yaml': 'packages: [libs/*]',
+    'pnpm-lock.yaml': "lockfileVersion: '9.0'",
+    'libs/lib/package.json': '{"name":"lib"}',
+    'node_modules/dev/package.json': '{}',
+    Dockerfile: 'FROM node:alpine',
+    'src/app.ts': '',
+  })
+  assert.deepEqual([...project.files.keys()].toSorted(), [
+    'libs/lib/package.json',
+    'package.json',
+    'pnpm-lock.yaml',
+    'pnpm-workspace.yaml',
+  ])
 })

@@ -5,7 +5,7 @@ import { compareVersions } from '../../../packages/matching/src/fixed-versions.t
 import type { FeedFinding, FeedRepository } from '../../../shared/findings-model.ts'
 import { findingPrompt } from '../../utils/finding-prompt.ts'
 import { dependencyLabel } from '../../utils/findings-filters.ts'
-import { plural } from '../../utils/findings-order.ts'
+import { sourceLabels, imageEvidence, plural } from '../../utils/findings-order.ts'
 import { pseudoCommit } from '../../utils/releases.ts'
 import AppIcon from '../app/AppIcon.vue'
 import CopyPrompt from './CopyPrompt.vue'
@@ -113,7 +113,7 @@ const elsewhere = computed(() => {
   for (const entry of same) {
     const places = byRepository.get(entry.repository) ?? new Set<string>()
     for (const place of entry.locations) {
-      places.add(place.kind === 'image' ? `${place.path} image` : place.path)
+      places.add(place.path)
     }
     byRepository.set(entry.repository, places)
   }
@@ -238,12 +238,16 @@ function date(value: number): string {
             </dd>
           </div>
           <div>
-            <dt>Where</dt>
+            <dt>Source</dt>
             <dd>
+              <b>{{ sourceLabels[row.exposure.tier] }}</b>
               <ul class="finding-places">
                 <li v-for="image in images" :key="image.service">
-                  {{ image.computed ? 'Computed image of' : 'Image of' }}
-                  <b>{{ image.service }}</b>&#32;<code>{{ image.reference }}</code>
+                  <template v-if="imageEvidence(repository, image.service)">{{
+                    image.computed ? 'Computed image of' : 'Image of'
+                  }}</template>
+                  <template v-else>Inventory from</template>&#32;<b>{{ image.service }}</b
+                  >&#32;<code>{{ image.reference }}</code>
                 </li>
                 <li v-for="place in lockfiles" :key="place.path">
                   <code>{{ place.path }}</code>,
@@ -288,7 +292,7 @@ function date(value: number): string {
                 >
               </template>
               <template v-else-if="repository?.build"
-                >Built in the browser from
+                >Scanned in the browser from
                 <code>{{ repository.build.sha.slice(0, SHORT_SHA) }}</code>.</template
               >
               <template v-else-if="repository?.contract === 'imported'"

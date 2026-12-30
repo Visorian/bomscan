@@ -13,7 +13,7 @@ import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts
 import type { RemediationState } from '../../shared/remediation-model.ts'
 import { remediationRank } from '../components/findings/finding-row.ts'
 import { severityCounts } from './findings-filters.ts'
-import { exposure, releasedFix, severityRank, tierRank } from './findings-order.ts'
+import { tierOf, imageEvidence, releasedFix, severityRank } from './findings-order.ts'
 import type { Tier } from './findings-order.ts'
 import { isRelease } from './releases.ts'
 
@@ -46,9 +46,9 @@ interface FindingGroup {
   /** The most severe advisory's severity. */
   readonly severity: Severity
   readonly severities: Readonly<Record<Severity, number>>
-  /** The most exposed place it occurs: an image before a runtime lockfile before a dev one. */
+  /** The most exposed place it occurs: image, resolved dependency, runtime or dev declaration. */
   readonly tier: Tier
-  /** Image services that ship it. */
+  /** Sources at the strongest evidence level. */
   readonly services: readonly string[]
   /** Lockfiles that declare it, with the dependency types recorded in each. */
   readonly lockfiles: readonly FindingLocation[]
@@ -159,9 +159,6 @@ function commonRemediation(findings: readonly FeedFinding[]): RemediationState {
   return best
 }
 
-/**
- * Order package versions by exposure, then by their most severe advisory, then by advisory count.
- */
 function groupFindings(
   findings: readonly FeedFinding[],
   repositories: readonly FeedRepository[],
@@ -186,10 +183,8 @@ function groupFindings(
       return []
     }
     const repository = byName.get(first.repository)
-    const tier = ordered
-      .map((finding) => exposure(finding, repository).tier)
-      .reduce((best, next) => (tierRank[next] < tierRank[best] ? next : best))
     const places = ordered.flatMap((finding) => finding.locations)
+    const tier = tierOf({ locations: places }, repository)
     const lockfiles = new Map<string, FindingLocation>()
     for (const place of places) {
       if (place.kind === 'lockfile' && !lockfiles.has(place.path)) {
@@ -208,7 +203,15 @@ function groupFindings(
         remediation: commonRemediation(ordered),
         repository: first.repository,
         services: [
-          ...new Set(places.filter((place) => place.kind === 'image').map((place) => place.path)),
+          ...new Set(
+            places
+              .filter(
+                (place) =>
+                  place.kind === 'image' &&
+                  (tier !== 'image' || imageEvidence(repository, place.path)),
+              )
+              .map((place) => place.path),
+          ),
         ],
         severities: severityCounts(ordered),
         severity: first.severity,
@@ -219,7 +222,6 @@ function groupFindings(
   })
   return groups.toSorted(
     (left, right) =>
-      tierRank[left.tier] - tierRank[right.tier] ||
       severityRank[left.severity] - severityRank[right.severity] ||
       right.findings.length - left.findings.length ||
       text.compare(left.repository, right.repository) ||

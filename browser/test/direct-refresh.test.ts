@@ -108,11 +108,37 @@ async function refreshed(): Promise<void> {
   }
 }
 
+test('a full build is saved beside an earlier fast scan with its coverage', async () => {
+  await serving(oldCommit, async () => {
+    const fast = await save({}, built(oldCommit))
+    const result = built(oldCommit)
+    const [output] = result.outputs
+    assert.ok(output)
+    output.kind = 'generated'
+    const full = await save({ scripts: 'run' }, { ...result, script: 'ran' })
+    assert.notEqual(full, fast)
+    const entries = await stored()
+    const saved = entries.find((entry) => entry.repository === full)
+    assert.equal(saved?.build?.script, 'ran')
+    assert.equal(saved.images[0]?.artifact, 'generated')
+    // Scans saved by earlier versions lack both.
+    const earlier = entries.find((entry) => entry.repository === fast)
+    assert.deepEqual(earlier?.build, { request, sha: oldCommit })
+    assert.equal(earlier.images[0]?.artifact, undefined)
+    assert.equal(await save(saved.build.request, built(newCommit)), full)
+    await Promise.all(
+      [fast, full].map(
+        async (name) => await directApi('/api/imports', { body: { name }, method: 'DELETE' }),
+      ),
+    )
+  })
+})
+
 test('a build keeps its options for refreshes and replaces only a build with the same ones', async () => {
   await serving(oldCommit, async () => {
     const key = await save({}, built(oldCommit))
     assert.equal(key, 'build:org/app')
-    assert.equal(await save({}, built(newCommit)), key)
+    assert.equal(await save({}, built(newCommit, '.')), key)
     const branch = await save({ ref: 'next' }, built(oldCommit))
     const workspace = await save({}, built(oldCommit, 'packages/web'))
     assert.ok(workspace.endsWith('/packages/web'))
@@ -124,6 +150,7 @@ test('a build keeps its options for refreshes and replaces only a build with the
     assert.deepEqual(entries.find((entry) => entry.repository === key)?.build, {
       request,
       sha: newCommit,
+      workspace: '.',
     })
     assert.equal(entries.find((entry) => entry.repository === branch)?.build?.request.ref, 'next')
     assert.equal(
@@ -136,7 +163,7 @@ test('a build keeps its options for refreshes and replaces only a build with the
     await refreshed()
     await directApi('/api/findings', { body: { repository: key }, method: 'DELETE' })
     const entry = (await stored()).find(({ repository }) => repository === key)
-    assert.deepEqual(entry?.build, { request, sha: newCommit })
+    assert.deepEqual(entry?.build, { request, sha: newCommit, workspace: '.' })
     assert.equal(entry.matchedAt, null)
 
     await Promise.all(

@@ -73,13 +73,6 @@ function writeHeader(name: string, size: number, typeflag: number): Uint8Array {
   return header
 }
 
-function paddedBlocks(data: Uint8Array): Uint8Array {
-  const padded = Math.ceil(data.length / BLOCK) * BLOCK
-  const out = new Uint8Array(padded)
-  out.set(data)
-  return out
-}
-
 /**
  * Pack regular files into a POSIX ustar archive, automatically emitting PAX
  * extended path headers whenever a path exceeds 100 UTF-8 bytes.
@@ -93,16 +86,14 @@ export function packTar(entries: readonly TarFileEntry[]): Uint8Array<ArrayBuffe
     if (encodedName.length > 100) {
       const pax = buildPaxRecord('path', clean)
       const paxHeader = writeHeader('PaxHeaders/entry', pax.length, 0x78)
-      const paxData = paddedBlocks(pax)
-      chunks.push(paxHeader, paxData)
-      total += paxHeader.length + paxData.length
+      chunks.push(paxHeader, pax)
+      total += paxHeader.length + Math.ceil(pax.length / BLOCK) * BLOCK
     }
     const headerName =
       encodedName.length <= 100 ? clean : clean.slice(0, 96).replaceAll(NON_PRINTABLE_ASCII, '_')
     const header = writeHeader(headerName, entry.bytes.length, 0x30)
-    const data = paddedBlocks(entry.bytes)
-    chunks.push(header, data)
-    total += header.length + data.length
+    chunks.push(header, entry.bytes)
+    total += header.length + Math.ceil(entry.bytes.length / BLOCK) * BLOCK
   }
   const trailer = new Uint8Array(2 * BLOCK)
   chunks.push(trailer)
@@ -111,7 +102,7 @@ export function packTar(entries: readonly TarFileEntry[]): Uint8Array<ArrayBuffe
   let offset = 0
   for (const chunk of chunks) {
     archive.set(chunk, offset)
-    offset += chunk.length
+    offset += Math.ceil(chunk.length / BLOCK) * BLOCK
   }
   return archive
 }
@@ -338,10 +329,10 @@ class TarStreamExtractor {
       const normalized = normalizeMemberPath(fullName, this.stripTopDir)
       if (normalized !== null && this.include(normalized)) {
         if (size > (isPackageJsonPath(normalized) ? MAX_MANIFEST_BYTES : this.maxFileBytes)) {
-          throw new Error(`Tar manifest ${normalized} exceeds size limit.`)
+          throw new RangeError(`Tar manifest ${normalized} exceeds size limit.`)
         }
         if (this.results.size >= this.maxEntries) {
-          throw new Error('Too many manifests in tar archive.')
+          throw new RangeError('Too many manifests in tar archive.')
         }
         this.startPayload('file', normalized, size)
         return

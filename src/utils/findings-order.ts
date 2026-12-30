@@ -1,17 +1,20 @@
 import { compareVersions, firstFix } from '../../packages/matching/src/fixed-versions.ts'
 import type { FixedIn, FixFields, RangeFields } from '../../packages/matching/src/fixed-versions.ts'
 import type { Severity } from '../../packages/matching/src/osv-findings.ts'
-/*
- * How exposed a finding is and the table's order: what an image of the scanned build ships first,
- * then what a lockfile declares for runtime without the image inventory showing it, then what only
- * development needs, each by severity. An inventory that is missing or stale leaves "not in an
- * image" unknown, and even a read one can't prove absence: bundles can lose package identities.
- */
 import { incompleteImages } from '../../shared/coverage.ts'
 import type { FeedFinding, FeedRepository } from '../../shared/findings-model.ts'
 import { isRelease } from './releases.ts'
 
-type Tier = 'image' | 'runtime' | 'dev'
+type Tier = 'image' | 'resolved' | 'runtime' | 'dev'
+const categories = ['Declared', 'Resolved', 'Shipped'] as const
+type Category = (typeof categories)[number]
+const sourceLabels: Readonly<Record<Tier, Category>> = {
+  runtime: 'Declared',
+  dev: 'Declared',
+  resolved: 'Resolved',
+  image: 'Shipped',
+}
+
 type Observation = 'observed' | 'not-observed' | 'unknown'
 
 /** Where a finding stands: its tier, whether an image shows it, and what limits that answer. */
@@ -21,7 +24,6 @@ interface Exposure {
   readonly note: string
 }
 
-const tierRank: Readonly<Record<Tier, number>> = { dev: 2, image: 0, runtime: 1 }
 const severityRank: Readonly<Record<Severity, number>> = {
   critical: 0,
   high: 1,
@@ -49,13 +51,34 @@ function plural(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`
 }
 
-/** Images of the finding's repository that ship it, by service. */
-function services(finding: FeedFinding): string[] {
-  return finding.locations.filter((place) => place.kind === 'image').map((place) => place.path)
+const imageSources = new Set(['attestation', 'engine', 'syft', 'oci', 'bomscan Wasm'])
+
+// Browser builds and standalone SBOMs share the image location index with scanned containers.
+function imageEvidence(repository: FeedRepository | undefined, service: string): boolean {
+  const image = repository?.images.find((entry) => entry.service === service)
+  if (!image || repository?.build || image.source === 'Direct browser build') {
+    return false
+  }
+  return (
+    image.computed ||
+    repository?.contract === 'bomscan-sboms.json' ||
+    imageSources.has(image.source)
+  )
+}
+
+function tierOf(
+  finding: Pick<FeedFinding, 'locations'>,
+  repository: FeedRepository | undefined,
+): Tier {
+  const sources = finding.locations.filter((place) => place.kind === 'image')
+  if (sources.length === 0) {
+    return declaredForRuntime(finding) ? 'runtime' : 'dev'
+  }
+  return sources.some((place) => imageEvidence(repository, place.path)) ? 'image' : 'resolved'
 }
 
 /** Whether a lockfile needs it to run: any location that is runtime, or whose scope is unknown. */
-function declaredForRuntime(finding: FeedFinding): boolean {
+function declaredForRuntime(finding: Pick<FeedFinding, 'locations'>): boolean {
   return finding.locations.some((place) => place.kind === 'lockfile' && place.scope !== 'dev')
 }
 
@@ -96,9 +119,38 @@ function computedServices(repository: FeedRepository | undefined): Set<string> {
   )
 }
 
+/** Which part of a browser build has the version. */
+function artifactNote(finding: FeedFinding, repository: FeedRepository | undefined): string {
+  const paths = new Set(finding.locations.map((place) => place.path))
+  const kinds = new Set(
+    repository?.images.filter((image) => paths.has(image.service)).map((image) => image.artifact),
+  )
+  if (kinds.has('generated')) {
+    return 'The scan found this version in files that the build script generated.'
+  }
+  return kinds.has('dependencies')
+    ? 'The scan found this version among the external dependencies.'
+    : 'The scan found this version in a build artifact or standalone SBOM.'
+}
+
 function exposure(finding: FeedFinding, repository: FeedRepository | undefined): Exposure {
-  const shipped = services(finding)
-  if (shipped.length > 0) {
+  const tier = tierOf(finding, repository)
+  if (tier === 'resolved') {
+    const workspace = repository?.build?.workspace
+    const source =
+      workspace === undefined || workspace === '.'
+        ? artifactNote(finding, repository)
+        : `Bomscan resolved this dependency for ${workspace} from pnpm-lock.yaml.`
+    return {
+      tier,
+      observation: 'unknown',
+      note: `${source} No final image confirms that this version ships.`,
+    }
+  }
+  if (tier === 'image') {
+    const shipped = finding.locations
+      .filter((place) => place.kind === 'image' && imageEvidence(repository, place.path))
+      .map((place) => place.path)
     const rebuilt = computedServices(repository)
     const named = shipped.map((service) =>
       rebuilt.has(service) ? `${service} (computed image)` : service,
@@ -108,24 +160,12 @@ function exposure(finding: FeedFinding, repository: FeedRepository | undefined):
       : ''
     return { note: `Ships in ${named.join(', ')}.${note}`, observation: 'observed', tier: 'image' }
   }
-  return { tier: declaredForRuntime(finding) ? 'runtime' : 'dev', ...unobserved(repository) }
+  return { tier, ...unobserved(repository?.build ? undefined : repository) }
 }
 
-/** The findings in the table's order: by tier, then severity, then repository and package. */
-function orderFindings(
-  findings: readonly FeedFinding[],
-  repositories: readonly FeedRepository[],
-): FeedFinding[] {
-  const byName = new Map(repositories.map((entry) => [entry.repository, entry]))
-  const tiers = new Map(
-    findings.map((finding) => [
-      finding.key,
-      tierRank[exposure(finding, byName.get(finding.repository)).tier],
-    ]),
-  )
+function orderFindings(findings: readonly FeedFinding[]): FeedFinding[] {
   return findings.toSorted(
     (left, right) =>
-      (tiers.get(left.key) ?? 0) - (tiers.get(right.key) ?? 0) ||
       severityRank[left.severity] - severityRank[right.severity] ||
       text.compare(left.repository, right.repository) ||
       text.compare(left.name, right.name) ||
@@ -135,6 +175,17 @@ function orderFindings(
   )
 }
 
-export { computedServices, exposure, orderFindings, plural, releasedFix, severityRank, tierRank }
+export {
+  categories,
+  sourceLabels,
+  imageEvidence,
+  tierOf,
+  computedServices,
+  exposure,
+  orderFindings,
+  plural,
+  releasedFix,
+  severityRank,
+}
 export { severities } from '../../shared/findings-model.ts'
-export type { Exposure, ReleasedFix, Tier }
+export type { Category, Exposure, ReleasedFix, Tier }

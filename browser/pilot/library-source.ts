@@ -1,8 +1,11 @@
 import type { BuildRequest } from '../../shared/findings-model.ts'
 import { fields, optional } from '../../shared/json.ts'
-import { packageAt } from './javascript-npm.ts'
+import { packageAt, publicLibrary } from './javascript-npm.ts'
 import { javascriptPlan } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
+import { pnpmVersion } from './pnpm-tool.ts'
+import { libraryPins } from './pnpm-workspace.ts'
+import type { ProductionPackage } from './production-files.ts'
 
 type Files = ReadonlyMap<string, Uint8Array>
 type Scripts = ReadonlyMap<string, unknown>
@@ -68,6 +71,15 @@ function packages(step: string) {
     : !OTHER_CALL.test(edit.replaceAll(EDIT_CALL, ''))
 }
 
+function sourceEntries(files: Files): string[] {
+  try {
+    const { entries } = javascriptPlan(files, '')
+    return entries.some((path) => NOT_SOURCE.test(path)) ? [] : entries
+  } catch {
+    return []
+  }
+}
+
 /**
  * The source entries of a library whose build script only compiles and packages it.
  * Empty if the script must run. A Dockerfile, a Go build or a server that a `start` script
@@ -94,11 +106,45 @@ export function librarySource(
   ) {
     return []
   }
+  return sourceEntries(files)
+}
+
+export interface LockedLibrary {
+  entries: string[]
+  pins: ReadonlyMap<string, ProductionPackage>
+}
+
+/**
+ * The source entries and locked runtime dependencies of a public pnpm library. Together they
+ * replace a build script that runs project code. Undefined if the script must run.
+ */
+export function lockedLibrary(
+  files: Files,
+  mode: BuildRequest['scripts'],
+  consumer: boolean,
+  log: BuildLog,
+): LockedLibrary | undefined {
+  if (
+    mode === 'run' ||
+    mode === 'skip' ||
+    consumer ||
+    files.has('package-lock.json') ||
+    pnpmVersion(files) === undefined ||
+    !publicLibrary(packageAt(files, 'package.json'))
+  ) {
+    return undefined
+  }
+  const entries = sourceEntries(files)
+  if (entries.length === 0) {
+    return undefined
+  }
   try {
-    const { entries } = javascriptPlan(files, '')
-    return entries.some((path) => NOT_SOURCE.test(path)) ? [] : entries
-  } catch {
-    return []
+    const pins = libraryPins(files)
+    return pins && pins.size > 0 ? { entries, pins } : undefined
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    log(`Could not follow the runtime dependencies. Running the build script. ${reason}`)
+    return undefined
   }
 }
 

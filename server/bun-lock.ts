@@ -88,6 +88,45 @@ function graphOf(lockfile: string): Graph {
   }
 }
 
+/** Resolve an import at its Bun package key. Only the default registry can
+ * supply tarballs to the browser. A workspace directory is not a package key. */
+export function bunRegistry(
+  lockfile: string,
+): (
+  directory: string,
+  parent: string | undefined,
+  name: string,
+) => { version: string; integrity: string; context: string; manifest: Fields } | null {
+  const graph = graphOf(lockfile)
+  return (directory, parent, name) => {
+    const workspace = directory && fieldsOf(graph.workspaces.get(directory)).get('name')
+    const from = parent ?? workspace
+    if (typeof from !== 'string') {
+      return null
+    }
+    // A hoisted dev dependency is not linked into an isolated production package.
+    if (parent !== undefined) {
+      const manifest = fieldsOf(listOf(graph.packages.get(parent))[PACKAGE_MANIFEST])
+      const linked = ['dependencies', 'optionalDependencies', 'peerDependencies'].some((field) =>
+        fieldsOf(manifest.get(field)).has(name),
+      )
+      if (!linked) {
+        return null
+      }
+    }
+    const key = resolve(graph.keys, from, name)
+    if (key === null) {
+      return null
+    }
+    const [spec, registry, manifest, integrity] = listOf(graph.packages.get(key))
+    const pkg = specOf(spec)
+    if (pkg?.name !== name || registry !== '' || typeof integrity !== 'string') {
+      return null
+    }
+    return { version: pkg.version, integrity, context: key, manifest: fieldsOf(manifest) }
+  }
+}
+
 /** The first steps of a workspace's walk: each named dependency, resolved from the workspace. */
 function stepsOf(workspace: unknown, names: readonly string[]): Step[] {
   const name = fieldsOf(workspace).get('name')

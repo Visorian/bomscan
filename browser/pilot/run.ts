@@ -7,14 +7,23 @@ import { makeGoBuild } from './go-make.ts'
 import { checkoutVersion, inventorySDK, matchesModule, requestedSDK, selectSDK } from './go-sdk.ts'
 import type { GoRevision } from './go-sdk.ts'
 import { sha256 } from './inputs.ts'
-import { buildJS, nextRoutes } from './javascript.ts'
-import { librarySource, sourceFirst } from './library-source.ts'
+import { packageAt } from './javascript-npm.ts'
+import { buildJS, nextRoutes, rootSource } from './javascript.ts'
+import { librarySource, lockedLibrary, sourceFirst } from './library-source.ts'
+import { ROOT_BUILD } from './messages.ts'
 import type { BuildMessage, Inventory } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
-import { workspacePins } from './pnpm-workspace.ts'
+import { libraryPins, workspacePins } from './pnpm-workspace.ts'
 import type { WorkspaceOption } from './pnpm-workspace.ts'
 import { productionFiles } from './production-files.ts'
-import { hasProjectBuild, projectBuild } from './project-script.ts'
+import {
+  declaresBuild,
+  hasProjectBuild,
+  projectBuild,
+  scriptMode,
+  unrunScript,
+} from './project-script.ts'
+import type { InstalledPackages } from './project-script.ts'
 import { checkout, verifiedRelease } from './repository.ts'
 import { downloadRuntimeFiles } from './runtime-downloads.ts'
 import { assembleRuntime, loadBase } from './runtime.ts'
@@ -62,7 +71,15 @@ function log(message: string, percent?: number): void {
 /** Only the build worker sees the Go bridge. Each call releases its Wasm heap on exit. */
 async function helper(
   module: WebAssembly.Module,
-  operation: 'ignore' | 'recipe' | 'tar' | 'executable' | 'runtime' | 'go-list' | 'go-elf',
+  operation:
+    | 'ignore'
+    | 'recipe'
+    | 'tar'
+    | 'wheels'
+    | 'executable'
+    | 'runtime'
+    | 'go-list'
+    | 'go-elf',
   buildInput: Uint8Array,
   artifact = '',
 ): Promise<Uint8Array<ArrayBuffer>> {
@@ -193,38 +210,56 @@ async function goBuild(
   return data
 }
 
+const NO_NPM = ' The npm packages in this repository are not covered.'
 const loadScanner = async () => await WebAssembly.compileStreaming(fetch('./pilot.wasm'))
 
 async function run(request: BuildRequest): Promise<void> {
   let scanner: Promise<WebAssembly.Module> | undefined
   let goDriver: GoDriver | undefined
-  const {
-    files,
-    executables,
-    name,
-    sha,
-    time,
-    workspace,
-    input: dependency,
-  } = await checkout(request, log, (go) => {
-    scanner = loadScanner()
+  function started(go: boolean): void {
+    scanner ??= loadScanner()
     void Promise.allSettled([scanner])
     goDriver = go ? loadDriver('./') : undefined
-  })
-  if (dependency) {
-    const result = await dependencyBuild(dependency, files, name, sha, log, request.pythonVersion)
-    postMessage({ outputs: [result], sha })
+  }
+  let project = await checkout(request, log, started)
+  if (project.input) {
+    const { files, input, name, sha } = project
+    const result = await dependencyBuild(
+      input,
+      files,
+      name,
+      sha,
+      log,
+      request.pythonVersion,
+      async (wheels) => {
+        await import(new URL('wasm_exec.js', location.href).href)
+        return await helper(await (scanner ?? loadScanner()), 'wheels', wheels)
+      },
+    )
+    postMessage({ ...result, script: 'none', sha })
     return
   }
   let selected: WorkspaceOption | undefined
-  if (workspace) {
-    log('Choose a workspace package to scan.', 24)
-    const choice = await promptUser({ workspaces: workspace.options })
-    selected = workspace.options.find((item) => item.path === choice)
-    if (!selected) {
-      throw new Error('Choose a package from this workspace.')
+  if (project.workspace) {
+    const { options } = project.workspace
+    const full = request.scripts === 'run'
+    const root =
+      full && hasProjectBuild(project.files) ? [{ name: 'Full build', path: ROOT_BUILD }] : []
+    log('Choose what to scan in this workspace.', 24)
+    const choice = await promptUser({ workspaces: [...root, ...options] })
+    if (full && choice === ROOT_BUILD) {
+      // The package list needs only manifests. Skip mode reads every file and offers no packages.
+      project = await checkout({ ...request, ref: project.sha, scripts: 'skip' }, log, started)
+    } else {
+      selected = options.find((item) => item.path === choice)
+      if (!selected) {
+        throw new Error('Choose a package from this workspace.')
+      }
     }
   }
+  const { files, executables, name, sha, time, workspace } = project
+  // Docker ignore rules can remove these files below.
+  const npm = [...files.keys()].some((path) => `/${path}`.endsWith('/package.json'))
   log('Loading the SBOM scanner', 25)
   await import(new URL('wasm_exec.js', location.href).href)
   const module = await (scanner ?? loadScanner())
@@ -249,18 +284,36 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   let target = targetFor(files, request.entry, recipe)
-  if (workspace && selected) {
-    log(`Following production dependencies of ${selected.name} in pnpm-lock.yaml`, 32)
-    const pins = workspacePins(workspace, selected.path)
-    const bytes = await productionFiles(pins, 'pnpm', log)
-    const scope = `Production dependencies of ${selected.name} (${selected.path}) for Linux x64 with glibc. Scanned verified package manifests and native Node addons. Excludes workspace source, build output and lifecycle scripts.`
+  const rootEntry = selected?.path === '.' ? rootSource(files) : undefined
+  if (project.rootInstall === true || (workspace && selected && rootEntry === undefined)) {
+    const choice = selected ?? { name, path: '.' }
+    log(`Following production dependencies of ${choice.name} in pnpm-lock.yaml`, 32)
+    const pins = workspace
+      ? workspacePins(workspace, choice.path)
+      : libraryPins(files, 'x64', 'glibc')
+    if (!pins) {
+      throw new Error('Expected a supported pnpm v9 production lockfile.')
+    }
+    const { bytes, warnings } = await productionFiles(
+      pins,
+      project.rootInstall === true ? 'pnpm-lock.yaml' : 'pnpm',
+      log,
+    )
+    const scope = `Production dependencies of ${choice.name} (${choice.path}) for Linux x64 with glibc. Scanned verified manifests, native Node addons, Windows binaries and Java archives.${warnings.length > 0 ? '' : ' Checked dependencies for bundled JavaScript.'} Excludes workspace source, build output and lifecycle scripts.`
     const scan = await inventory(
       bytes,
-      `${name}-${selected.path.replaceAll('/', '-')}.tar`,
+      choice.path === '.' ? `${name}.tar` : `${name}-${choice.path.replaceAll('/', '-')}.tar`,
       scope,
       'tar',
     )
-    postMessage({ outputs: [scan], sha, workspace: selected.path })
+    const manifest = choice.path === '.' ? 'package.json' : `${choice.path}/package.json`
+    postMessage({
+      outputs: [{ ...scan, kind: 'dependencies' }],
+      warnings,
+      script: declaresBuild(files, 'build', manifest) ? 'skipped' : 'none',
+      sha,
+      ...(selected ? { workspace: selected.path } : {}),
+    })
     return
   }
   if (target.images.length > 0) {
@@ -338,72 +391,101 @@ async function run(request: BuildRequest): Promise<void> {
   }
   log(`Selected ${target.language} scan`, 30)
   const go = target.language === 'Go'
-  const routes = !go && !target.entry && nextRoutes(files).length > 0
-  const runner = target.runner
-  if (target.staticBase !== undefined && request.scripts === 'auto') {
-    log('Reading the final Nginx package inventory. Skipping the static frontend build.', 35)
-    const { alpineInventory } = await import('./nginx.ts')
-    const base = await alpineInventory(target.staticBase, name, log)
-    postMessage({ outputs: [base], sha })
-    return
-  }
-  if (target.staticAlpine && request.scripts === 'auto') {
+  const ifSkipped = unrunScript(files, target.script)
+  const supported = ifSkipped === 'skipped'
+  const mode = scriptMode(request, supported)
+  if (request.scripts === 'run' && mode !== 'run' && ifSkipped !== 'none') {
     log(
-      'Reconstructing the final Alpine package inventory. Skipping the static frontend build.',
-      35,
+      request.entry
+        ? 'The entry point replaces the build script.'
+        : 'Bomscan cannot run the build script of this project. Using the automatic scan.',
     )
-    const { staticAlpineFiles } = await import('./static-alpine.ts')
-    const result = await staticAlpineFiles(target.staticAlpine, log)
-    const scan = await inventory(result.bytes, `${name}.rootfs.tar`, result.scope, 'runtime')
-    postMessage({ outputs: [scan], sha })
-    return
+  }
+  const routes = !go && !target.entry && nextRoutes(files).length > 0
+  const warnings: string[] = []
+  /** The packages of a supported final Dockerfile stage. They need no application build. */
+  async function finalStage(): Promise<Inventory | undefined> {
+    const { runner, runnerYarn, staticAlpine, staticBase } = target
+    if (staticBase !== undefined) {
+      log('Reading the final Nginx package inventory', 35)
+      const { alpineInventory } = await import('./nginx.ts')
+      return { ...(await alpineInventory(staticBase, name, log)), kind: 'runtime' }
+    }
+    if (staticAlpine) {
+      log('Reconstructing the final Alpine package inventory', 35)
+      const { staticAlpineFiles } = await import('./static-alpine.ts')
+      const { bytes, scope } = await staticAlpineFiles(staticAlpine, log)
+      return {
+        ...(await inventory(bytes, `${name}.rootfs.tar`, scope, 'runtime')),
+        kind: 'runtime',
+      }
+    }
+    if (runner) {
+      log('Scanning the Dockerfile runner dependencies', 32)
+      const { runnerFiles } = await import('./runner.js')
+      const { bytes, copied, scope, warnings: omitted } = await runnerFiles(runner, files, log)
+      warnings.push(...omitted)
+      return {
+        ...(await inventory(bytes, `${name}.runner.tar`, scope, 'runtime', bytes, copied)),
+        kind: 'runtime',
+      }
+    }
+    if (runnerYarn) {
+      log('Scanning the Dockerfile Yarn runner dependencies', 32)
+      const { runnerYarnFiles } = await import('./runner.js')
+      const { bytes, scope } = await runnerYarnFiles(runnerYarn, files, log)
+      return {
+        ...(await inventory(bytes, `${name}.runner.tar`, scope, 'runtime')),
+        kind: 'runtime',
+      }
+    }
+    return undefined
   }
   // An independent install in the final stage is better evidence for the
   // deployed dependencies than the development lockfile or route bundles.
-  if (runner && request.scripts !== 'skip' && request.scripts !== 'run') {
-    log('Scanning the Dockerfile runner dependencies. Skipping the full application build.', 32)
-    const { runnerFiles } = await import('./runner.js')
-    const result = await runnerFiles(runner, files, log)
-    const scan = await inventory(
-      result.bytes,
-      `${name}.runner.tar`,
-      result.scope,
-      'runtime',
-      result.bytes,
-      result.copied,
-    )
-    postMessage({ outputs: [scan], sha })
-    return
-  }
-  const runnerYarn = target.runnerYarn
-  if (runnerYarn && request.scripts !== 'skip' && request.scripts !== 'run') {
-    log(
-      'Scanning the Dockerfile Yarn runner dependencies. Skipping the full application build.',
-      32,
-    )
-    const { runnerYarnFiles } = await import('./runner.js')
-    const result = await runnerYarnFiles(runnerYarn, files, log)
-    const scan = await inventory(result.bytes, `${name}.runner.tar`, result.scope, 'runtime')
-    postMessage({ outputs: [scan], sha })
+  const stage = mode === 'auto' ? await finalStage() : undefined
+  if (stage) {
+    log('The final stage needs no application build. Skipping it.')
+    postMessage({ outputs: [stage], script: ifSkipped, sha, warnings })
     return
   }
   const direct = target.runtime?.buildArgs !== undefined && target.runtime.workDir !== undefined
-  const scripts = request.scripts === 'run' || (request.scripts !== 'skip' && !routes && !direct)
+  const scripts = mode === 'run' || (mode === 'auto' && !routes && !direct)
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
-  const scripted = !request.entry && scripts && hasProjectBuild(files, target.script)
+  const scripted = !request.entry && scripts && supported
   const consumer = go || dockerfile !== undefined
-  const source = scripted ? librarySource(files, request.scripts, consumer) : []
+  const compiled = scripted ? librarySource(files, mode, consumer) : []
+  const library =
+    scripted && compiled.length === 0 ? lockedLibrary(files, mode, consumer, log) : undefined
+  const source = library?.entries ?? compiled
   const { bundle, generated } = await sourceFirst(
     source,
-    async () => await buildJS(files, '', log),
+    async () => {
+      // Verify the dependencies first. A failure here costs less than one after bundling.
+      const dependencies = library && (await productionFiles(library.pins, 'pnpm', log))
+      return { ...(await buildJS(files, '', log, library ? 'pinned' : 'bundle')), dependencies }
+    },
     async () =>
-      scripted ? await projectBuild(files, executables, go, target, log, approve) : undefined,
+      scripted
+        ? await projectBuild(files, executables, go, target, log, approve).catch(
+            (error: unknown) => {
+              if (mode !== 'run') {
+                throw error
+              }
+              const reason = error instanceof Error ? error.message : String(error)
+              throw new Error(`The full build failed. You can try Fast scan instead.\n${reason}`, {
+                cause: error,
+              })
+            },
+          )
+        : undefined,
     log,
   )
   let data: Uint8Array<ArrayBuffer>
   let scope: string
   let base: Promise<RuntimeBase> | undefined
+  let packages: InstalledPackages | undefined
   if (go) {
     const plan = target.runtime
     const sdk =
@@ -478,15 +560,30 @@ async function run(request: BuildRequest): Promise<void> {
     if (files.has('package.json') && !generated) {
       scope += ' No frontend build script ran.'
     }
+    if (npm) {
+      scope += NO_NPM
+    }
   } else if (bundle) {
-    data = bundle
-    scope = `Scanned the bundle of ${source.join(', ')}. The project build script did not run.`
-  } else if (generated instanceof Uint8Array) {
-    data = generated
-    scope =
-      'Scanned files generated by the project script. Hidden paths, bundled dependencies and internal relative links are included only in new outputs selected by the final Dockerfile stage.'
+    data = bundle.archive
+    scope = `Scanned the source bundle for ${source.join(', ')}.`
+  } else if (generated && !(generated instanceof Map)) {
+    data = generated.archive
+    packages = generated.packages
+    scope = 'Scanned files generated by the project script, including any Vite license reports.'
+    if ((target.outputs?.length ?? 0) > 0) {
+      scope +=
+        ' Other hidden files, node_modules and relative links are included only in new outputs selected by the final Dockerfile stage.'
+    }
+    if (
+      !generated.dependencies &&
+      ['dependencies', 'optionalDependencies', 'peerDependencies'].some((section) =>
+        packageAt(files, 'package.json').has(section),
+      )
+    ) {
+      scope += ' Packages that these files import but do not contain are not listed here.'
+    }
     if (source.length > 0) {
-      scope += ` Bundling ${source.join(', ')} failed.`
+      scope += ` The faster scan of ${source.join(', ')} failed.`
     }
   } else {
     if (routes) {
@@ -496,10 +593,17 @@ async function run(request: BuildRequest): Promise<void> {
     }
     const locked =
       routes &&
-      request.scripts !== 'skip' &&
+      mode !== 'skip' &&
       !files.has('package-lock.json') &&
       pnpmVersion(files) !== undefined
-    data = await buildJS(files, target.entry, log, locked)
+    const built = await buildJS(
+      files,
+      rootEntry ?? target.entry,
+      log,
+      locked ? 'install' : 'bundle',
+    )
+    data = built.archive
+    warnings.push(...built.warnings)
     scope = 'Scanned the selected bundles only. No project build script ran.'
     if (routes) {
       const imports = locked
@@ -516,9 +620,16 @@ async function run(request: BuildRequest): Promise<void> {
     operation: 'executable' | 'tar' | 'runtime',
     artifact = bytes,
     copied?: string[],
+    installed?: InstalledPackages,
   ) {
     log(`Scanning ${path} with Bomscan`, operation === 'executable' && target.runtime ? 66 : 81)
-    const input = operation === 'runtime' ? JSON.stringify({ ...target.runtime, copied }) : path
+    let input = path
+    if (operation === 'runtime') {
+      input = JSON.stringify({ ...target.runtime, copied })
+    } else if (installed) {
+      // Licence reports in generated bundles can name packages without their versions.
+      input = JSON.stringify(installed)
+    }
     const json = await helper(module, operation, bytes, input)
     return {
       artifact: new File([artifact], path, {
@@ -536,23 +647,68 @@ async function run(request: BuildRequest): Promise<void> {
     }
   }
   if (target.images.length > 0) {
-    scope += ` Excluded Dockerfile images: ${target.images.join(', ')}.`
+    scope += ` This artifact excludes packages from the Dockerfile images (${target.images.join(', ')}).`
   }
   const runtime = target.runtime
+  // A frontend script can add embedded files, but no Go modules.
+  const unrun = go ? 'none' : ifSkipped
+  const script = generated ? 'ran' : unrun
   const coverage =
     runtime?.inventoryOnly === true
       ? ` Package inventory only. Ancillary files, embedded assets and other build steps are omitted.${runtime.checkScript === undefined ? '' : ` Skipped ${runtime.checkScript}.`}`
       : ''
   if (runtime?.base.startsWith('gcr.io/distroless/') === true || runtime?.base === 'scratch') {
     const root = await assembleRuntime(runtime, data, log, { files, executables })
-    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. The ELF contains Go build information only and cannot run independently.`
+    const description = `Scanned ${runtime.binary} and the temporary filesystem reconstructed from ${runtime.base}. The ELF contains Go build information only and cannot run independently.${npm ? NO_NPM : ''}`
     const result = await inventory(root, filename, description + coverage, 'runtime', data)
-    postMessage({ outputs: [result], sha })
+    postMessage({
+      outputs: [{ ...result, kind: 'runtime' }],
+      script,
+      sha,
+    })
     return
   }
-  const standalone = await inventory(data, filename, scope, go ? 'executable' : 'tar')
+  const built = generated ? 'generated' : 'source'
+  const standalone: Inventory = {
+    ...(await inventory(
+      data,
+      filename,
+      scope,
+      go ? 'executable' : 'tar',
+      data,
+      undefined,
+      packages,
+    )),
+    kind: go ? 'go' : built,
+  }
   const outputs: Inventory[] = [standalone]
-  const warnings: string[] = []
+  warnings.push(...(bundle?.warnings ?? []), ...(bundle?.dependencies?.warnings ?? []))
+  const dependencies =
+    bundle?.dependencies?.bytes ?? (generated instanceof Map ? undefined : generated?.dependencies)
+  if (dependencies) {
+    outputs.push({
+      ...(await inventory(
+        dependencies,
+        `${name}.dependencies.tar`,
+        bundle
+          ? 'Checked locked pnpm runtime packages for Linux arm64 with musl. Some may also appear in the source bundle.'
+          : 'Checked the library’s locked runtime dependencies for Linux arm64 with musl. Some may also appear in the build output.',
+        'tar',
+      )),
+      kind: 'dependencies',
+    })
+  }
+  if (mode === 'run') {
+    try {
+      const final = await finalStage()
+      if (final) {
+        outputs.push(final)
+      }
+    } catch (error) {
+      warnings.push('The packages of the final Dockerfile stage were not scanned.')
+      log(`Final stage unavailable. ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
   if (routes && !generated) {
     try {
       const { sourceInventory } = await import('./source-inventory.js')
@@ -578,18 +734,20 @@ async function run(request: BuildRequest): Promise<void> {
       if (plan.downloads && plan.downloads.length > 0) {
         description += ` Includes ${plan.downloads.map((entry) => entry.path).join(', ')}.`
       }
-      description += ' Contains scan-only Go build information. The application cannot run.'
+      description += ` Contains scan-only Go build information. The application cannot run.${npm ? NO_NPM : ''}`
       if (plan.upgrade || plan.packages.length > 0) {
         description += ' Alpine package scripts were disabled.'
       }
       const path = `${name}.rootfs.tar`
       try {
-        outputs.unshift(await inventory(root, path, description, 'runtime'))
+        const image = await inventory(root, path, description, 'runtime')
+        outputs.unshift({ ...image, kind: 'runtime' })
       } catch (error) {
         standalone.scope += ' The runtime scan failed.'
         log(`Runtime scan failed. ${error instanceof Error ? error.message : String(error)}`)
         outputs.unshift({
           artifact: new File([root], path),
+          kind: 'runtime',
           scope: `${description} No runtime inventory available.`,
         })
       }
@@ -601,7 +759,13 @@ async function run(request: BuildRequest): Promise<void> {
       warnings.push(warning)
     }
   }
-  postMessage({ outputs, sha, warnings })
+  postMessage({
+    outputs,
+    script,
+    sha,
+    warnings,
+    ...(selected ? { workspace: selected.path } : {}),
+  })
 }
 
 async function start(request: BuildRequest | File): Promise<void> {

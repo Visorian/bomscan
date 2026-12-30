@@ -5,6 +5,19 @@ import type { PackageSet } from './lock-inventory.ts'
 import { compareVersion, pythonMarker, versionBound } from './python-marker.ts'
 
 type Active = (marker: unknown) => boolean
+
+/** An archive the lock allows for a release. Only uv also records where it is. */
+interface LockedFile {
+  sha256: string
+  url?: string
+  size?: number
+}
+
+export interface PythonSet extends PackageSet {
+  /** Locked archives by `name@version`. A release without an entry has no locked hashes. */
+  files: Map<string, LockedFile[]>
+}
+
 type Entry = ReadonlyMap<string, unknown>
 
 const CPYTHON = /^3\.\d{1,2}(?:\.\d{1,3})?$/u
@@ -17,6 +30,7 @@ const REQUIREMENT = /^([\w.-]+)(?:\[[\w., -]+\])?\s*==\s*(\S+)$/u
 const CONTINUATION = /\\\r?\n/gu
 const LINES = /[^\r\n]+/gu
 const COMMENT = /\s#.*$/u
+const SHA256 = /^sha256:([\da-f]{64})$/iu
 const HASH = /\s--hash[= ]sha(?:256|384|512):[\da-fA-F]+(?=\s|$)/gu
 const PUBLIC_INDEX = /^(?:--index-url[= ]|-i ?)https:\/\/pypi\.org\/simple\/?$/u
 const INDEX_OPTION = /^(?:--(?:extra-index-url|index-url|find-links|no-index)\b|-[if])/u
@@ -27,21 +41,30 @@ export function packageName(value: unknown): string {
     : ''
 }
 
+function lockedFile(hash: unknown): LockedFile[] {
+  const sha256 = typeof hash === 'string' ? SHA256.exec(hash)?.[1]?.toLowerCase() : undefined
+  return sha256 === undefined ? [] : [{ sha256 }]
+}
+
 function add(
-  result: PackageSet,
+  result: PythonSet,
   name: unknown,
   version: unknown,
   publicIndex: boolean,
+  files?: LockedFile[],
   pins?: Set<string>,
 ): void {
   const normalized = packageName(name)
   if (publicIndex && normalized && typeof version === 'string' && VERSION.test(version)) {
+    const key = `${normalized}@${version}`
     if (pins) {
-      const key = `${normalized}@${version}`
       if (pins.has(key)) {
         return
       }
       pins.add(key)
+    }
+    if (files) {
+      result.files.set(key, files)
     }
     checkPackageCount(result.packages.length + 1)
     result.packages.push({ name: normalized, version })
@@ -54,7 +77,7 @@ function pypi(url: unknown): boolean {
   return url === 'https://pypi.org/simple' || url === 'https://pypi.org/simple/'
 }
 
-function requirements(result: PackageSet, text: string, active: Active): void {
+function requirements(result: PythonSet, text: string, active: Active): void {
   result.coverage = 'Exact requirements.txt pins.'
   const pins = new Set<string>()
   for (const [raw] of text.replaceAll(CONTINUATION, '').matchAll(LINES)) {
@@ -84,11 +107,13 @@ function requirements(result: PackageSet, text: string, active: Active): void {
       result.skipped += 1
       result.coverage = 'Exact requirements.txt pins. Requested extras are excluded.'
     }
-    add(result, pin?.[1], pin?.[2], true, pins)
+    const hashes = Array.from(line.matchAll(HASH), ([hash]) => hash.trim().slice('--hash='.length))
+    const files = hashes.length > 0 ? hashes.flatMap((hash) => lockedFile(hash.trim())) : undefined
+    add(result, pin?.[1], pin?.[2], true, files, pins)
   }
 }
 
-function pipenv(result: PackageSet, lock: Entry, active: Active): void {
+function pipenv(result: PythonSet, lock: Entry, active: Active): void {
   result.coverage = 'Locked Pipenv default packages only.'
   const sources = optional(fields(lock.get('_meta') ?? {}).get('sources'), array)?.map((item) =>
     fields(item),
@@ -105,12 +130,20 @@ function pipenv(result: PackageSet, lock: Entry, active: Active): void {
     const direct = ['file', 'path', 'git', 'hg', 'svn', 'bzr', 'editable', 'url'].some((key) =>
       pkg.has(key),
     )
-    add(result, name, version.startsWith('==') ? version.slice(2) : null, publicIndex && !direct)
+    add(
+      result,
+      name,
+      version.startsWith('==') ? version.slice(2) : null,
+      publicIndex && !direct,
+      array(pkg.get('hashes') ?? []).flatMap((hash) => lockedFile(hash)),
+    )
   }
 }
 
-function poetry(result: PackageSet, lock: Entry, active: Active): void {
+function poetry(result: PythonSet, lock: Entry, active: Active): void {
   result.coverage = 'Non-optional Poetry main packages.'
+  // Poetry 1.4 and earlier list the files of all packages in one table.
+  const table = fields(fields(lock.get('metadata') ?? {}).get('files') ?? {})
   for (const item of array(lock.get('package'))) {
     const pkg = fields(item)
     const groups = optional(pkg.get('groups'), array)
@@ -126,12 +159,19 @@ function poetry(result: PackageSet, lock: Entry, active: Active): void {
       }
       const source = optional(pkg.get('source'), fields)
       const publicIndex = !source || (source.get('type') === 'legacy' && pypi(source.get('url')))
-      add(result, pkg.get('name'), pkg.get('version'), publicIndex)
+      const files = array(pkg.get('files') ?? table.get(string(pkg.get('name'))) ?? [])
+      add(
+        result,
+        pkg.get('name'),
+        pkg.get('version'),
+        publicIndex,
+        files.flatMap((file) => lockedFile(fields(file).get('hash'))),
+      )
     }
   }
 }
 
-function uv(result: PackageSet, lock: Entry, project: unknown, active: Active): void {
+function uv(result: PythonSet, lock: Entry, project: unknown, active: Active): void {
   if (lock.has('version') && lock.get('version') !== 1) {
     throw new Error('Python scans need uv.lock version 1.')
   }
@@ -177,6 +217,15 @@ function uv(result: PackageSet, lock: Entry, project: unknown, active: Active): 
         pkg.get('name'),
         pkg.get('version'),
         source.size === 1 && pypi(source.get('registry')),
+        array(pkg.get('wheels') ?? []).flatMap((item) => {
+          const wheel = fields(item)
+          const [file] = lockedFile(wheel.get('hash'))
+          const url = wheel.get('url')
+          const size = wheel.get('size')
+          return file && typeof url === 'string' && typeof size === 'number'
+            ? [{ ...file, url, size }]
+            : (file ?? [])
+        }),
       )
     }
     for (const dependency of array(pkg.get('dependencies') ?? [])) {
@@ -203,8 +252,8 @@ export function pythonPackages(
   data: unknown,
   project?: unknown,
   version = '3.14',
-): PackageSet {
-  const result: PackageSet = { packages: [], skipped: 0, coverage: '' }
+): PythonSet {
+  const result: PythonSet = { packages: [], skipped: 0, coverage: '', files: new Map() }
   if (!CPYTHON.test(version)) {
     throw new Error('Enter a CPython version such as 3.14 or 3.14.1.')
   }

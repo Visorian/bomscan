@@ -16,11 +16,11 @@ import (
 const (
 	// LayerCacheSchemaVersion invalidates cached per-layer catalog summaries
 	// whenever parser output semantics change.
-	LayerCacheSchemaVersion = "bomscan.layer-catalog/v4"
+	LayerCacheSchemaVersion = "bomscan.layer-catalog/v6"
 
 	// NativeCatalogSchemaVersion scopes top-level SBOM cache keys for the
 	// native cataloger.
-	NativeCatalogSchemaVersion = "bomscan-native-catalog-v3"
+	NativeCatalogSchemaVersion = "bomscan-native-catalog-v5"
 )
 
 // OSInfo holds parsed /etc/os-release identity for a layer or composed image.
@@ -320,6 +320,9 @@ func (f Finding) BuildPURL(osInfo *OSInfo) string {
 			base += "@" + purlVersionEscape(f.Version)
 		}
 		return base
+
+	case "cargo-unregistered":
+		return ""
 
 	case "cargo":
 		base := "pkg:cargo/" + url.PathEscape(f.Name)

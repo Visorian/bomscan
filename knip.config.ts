@@ -12,6 +12,8 @@ export default defineKnipConfig({
         'scripts/release.ts',
         // Run in a project of its own by scripts/matching-package.test.ts.
         'scripts/fixtures/matching-consumer.ts',
+        // Bundled by the local parity runner and executed in Chromium.
+        'validation/parity/client.ts',
       ],
       // System and toolchain binaries invoked by engine builds, kernel locking, namespaces, and jq parity tests.
       ignoreBinaries: ['flock', 'go', 'jq', 'unshare'],

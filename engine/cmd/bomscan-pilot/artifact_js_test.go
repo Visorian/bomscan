@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"encoding/json"
+	"slices"
 	"testing"
 
 	"github.com/Visorian/bomscan/engine/internal/shim"
@@ -57,6 +58,54 @@ func TestLaterCopyTakesPriorityWithoutChangingFilesystemDigest(t *testing.T) {
 	}
 	if digest == "" || digest != original {
 		t.Errorf("filesystem identity changed from %s to %s", original, digest)
+	}
+}
+
+func TestInstalledVersionsCompleteShippedEvidence(t *testing.T) {
+	var b bytes.Buffer
+	w := tar.NewWriter(&b)
+	const body = `{"version":3,"sources":["../node_modules/lib/a.js","../node_modules/twice/a.js"],"sourcesContent":["let a","let b"]}`
+	if err := w.WriteHeader(&tar.Header{Name: "dist/a.js.map", Mode: 0644, Size: int64(len(body))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want []string
+	}{
+		{"dist.tar", nil},
+		{"", nil},
+		{`{"versions":{"lib":["1.2.3"],"twice":["1.0.0","2.0.0"],"unused":["1.0.0"]}}`, []string{"pkg:npm/lib@1.2.3"}},
+		{`{"versions":{"lib":["1.2.3"]},"copied":["dist/other.js"]}`, []string{"pkg:npm/lib@1.2.3"}},
+		{`{"versions":{"lib":["1.2.3"]},"copied":["dist/a.js"]}`, nil},
+	} {
+		data, err := process("tar", tc.name, b.Bytes())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Components []struct {
+				PURL string `json:"purl"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(data, &doc); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, c := range doc.Components {
+			got = append(got, c.PURL)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if _, err := process("tar", `{"versions":[]}`, b.Bytes()); err == nil {
+		t.Error("accepted malformed versions")
 	}
 }
 

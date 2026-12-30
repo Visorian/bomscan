@@ -22,7 +22,7 @@ import {
   scopesOf,
   searchFindings,
 } from '../src/utils/findings-filters.ts'
-import { exposure, orderFindings, severityRank, tierRank } from '../src/utils/findings-order.ts'
+import { exposure, orderFindings, severityRank } from '../src/utils/findings-order.ts'
 import { branchFix, branchLockfiles } from './branch-fixes.ts'
 import { openDatabase } from './database.ts'
 import { findingsFeed } from './findings-feed.ts'
@@ -154,20 +154,12 @@ it('distinguishes the GitHub Actions artifact from the individual image sources 
   })
 })
 
-it('orders image findings first, then runtime, then dev only, each by severity', () => {
-  const ordered = orderFindings(feed.findings, feed.repositories)
+it('orders findings by severity across all sources', () => {
+  const ordered = orderFindings(feed.findings)
   // The order doesn't depend on the order findings arrive in.
-  expect(orderFindings(feed.findings.toReversed(), feed.repositories)).toStrictEqual(ordered)
-  const ranks = ordered.map((finding) => [
-    tierRank[exposure(finding, repositoryOf(finding)).tier],
-    severityRank[finding.severity],
-  ])
-  expect(ranks).toStrictEqual(
-    ranks.toSorted(
-      ([tier = 0, level = 0], [otherTier = 0, otherLevel = 0]) =>
-        tier - otherTier || level - otherLevel,
-    ),
-  )
+  expect(orderFindings(feed.findings.toReversed())).toStrictEqual(ordered)
+  const ranks = ordered.map((finding) => severityRank[finding.severity])
+  expect(ranks).toStrictEqual(ranks.toSorted((a, b) => a - b))
   const counted = (finding: FeedFinding): string =>
     `${finding.repository} ${tierOf(finding)} ${exposure(finding, repositoryOf(finding)).observation}`
   const tally = new Map<string, number>()
@@ -189,13 +181,7 @@ it('orders image findings first, then runtime, then dev only, each by severity',
     'antfu-collective/ni dev unknown': 41,
     'elysiajs/elysia dev not-observed': 50,
   })
-  const [first] = ordered
-  expect(first === undefined ? null : [tierOf(first), first.severity]).toStrictEqual([
-    'image',
-    'critical',
-  ])
-  const last = ordered.at(-1)
-  expect(last === undefined ? null : tierOf(last)).toBe('dev')
+  expect(ordered[0]?.severity).toBe('critical')
 
   // "Not in an image" keeps the inventory's limits: the operating systems and the files of
   // BellSoft's attested SBOM have nothing OSV matches, while node's `pkg:generic/node` purl is now matched.
@@ -302,7 +288,7 @@ it('filters installed peers by version without losing their other dependency typ
 })
 
 it('filters by repository, service, severity, ecosystem, dependency type and fix, counting each facet by the other picks', () => {
-  const ordered = orderFindings(feed.findings, feed.repositories)
+  const ordered = orderFindings(feed.findings)
   const node = findingFacets(ordered, feed.repositories, { ...noPicks, service: `${elysia} node` })
   expect(node.findings).toHaveLength(7)
   expect(
@@ -406,7 +392,7 @@ it('writes the investigation prompt for a filtered selection', () => {
 })
 
 it('groups the advisories of one package version into one entry that names the version fixing them', () => {
-  const ordered = orderFindings(feed.findings, feed.repositories)
+  const ordered = orderFindings(feed.findings)
   const groups = groupFindings(ordered, feed.repositories)
   // Every finding sits in exactly one group, and a group never mixes package versions.
   expect(groups.reduce((total, group) => total + group.findings.length, 0)).toBe(ordered.length)
@@ -434,9 +420,8 @@ it('groups the advisories of one package version into one entry that names the v
   })
   expect(brace?.severity).toBe('high')
   expect(brace?.services).toContain('node')
-  // Images come first, as in the flat order.
-  const tiers = groups.map((group) => tierRank[group.tier])
-  expect(tiers).toStrictEqual(tiers.toSorted((left, right) => left - right))
+  const ranks = groups.map((group) => severityRank[group.severity])
+  expect(ranks).toStrictEqual(ranks.toSorted((a, b) => a - b))
 })
 
 it('searches findings by package, advisory and CVE, every word ignoring case', () => {
@@ -464,7 +449,7 @@ it('lists a package a lockfile declares for dev and an image ships under both sc
   const own = parseFindingsFeed(
     parse(JSON.stringify(await findingsFeed(database, { owners: [], repositories: [ni] }))),
   )
-  const ordered = orderFindings(own.findings, own.repositories)
+  const ordered = orderFindings(own.findings)
   const both = ordered.filter(
     (finding) =>
       finding.locations.some((place) => place.kind === 'image') &&
