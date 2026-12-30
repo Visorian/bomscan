@@ -53,7 +53,7 @@ function rangeOf(header: string, size: number): { start: number; end: number } |
 async function answer(request: Request): Promise<Response> {
   const file = fileOf(new URL(request.url).pathname)
   const info = file === null ? null : await stat(file).catch(() => null)
-  if (file === null || info === null || !info.isFile()) {
+  if (file === null || info?.isFile() !== true) {
     return new Response('Not found\n', { status: NOT_FOUND })
   }
   const etag = `"${info.size.toString(16)}-${Math.floor(info.mtimeMs).toString(16)}"`

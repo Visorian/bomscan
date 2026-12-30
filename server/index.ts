@@ -48,7 +48,7 @@ const vite = production
     ).createServer({
       appType: 'custom',
       root,
-      server: { hmr: { server }, middlewareMode: true },
+      server: { middlewareMode: true, ws: { server } },
     })
 const handle = application({
   root,

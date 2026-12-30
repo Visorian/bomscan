@@ -28,29 +28,29 @@
     "tools:install": "bun tools/install-syft.ts"
   },
   "dependencies": {
-    "@tanstack/vue-table": "^9.3.1",
+    "@tanstack/vue-table": "^9.3.7",
     "@tursodatabase/database": "^0.8.4",
     "@visorian/bomscan-matching": "workspace:*",
-    "vue": "3.6.0-rc.19"
+    "vue": "3.6.0-rc.20"
   },
   "devDependencies": {
     "@commitlint/cli": "^21.3.0",
     "@types/node": "^26.6.12",
     "@visorian/code-standards": "^0.10.0",
-    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitejs/plugin-vue": "^6.1.2",
     "eslint": "^10.17.0",
-    "knip": "^6.56.0",
+    "knip": "^6.57.0",
     "lefthook": "^2.3.3",
-    "oxfmt": "^0.83.0",
-    "oxlint": "1.98.0",
+    "oxfmt": "^0.84.0",
+    "oxlint": "1.99.0",
     "oxlint-tsgolint": "^7.0.2009",
-    "typescript": "npm:typescript-native-bridge@6.0.3-bridge.23.tsgo.7.0.2",
-    "vite": "^8.4.3",
+    "typescript": "npm:typescript-native-bridge@6.0.3-tsgo.7.1.2.bridge.1",
+    "vite": "^8.4.5",
     "vitest": "^5.1.2",
-    "vue-tsc": "^3.4.1"
+    "vue-tsc": "^3.4.4"
   },
   "overrides": {
-    "typescript": "npm:typescript-native-bridge@6.0.3-bridge.23.tsgo.7.0.2"
+    "typescript": "npm:typescript-native-bridge@6.0.3-tsgo.7.1.2.bridge.1"
   },
   "engines": {
     "node": ">=24.24.0"
