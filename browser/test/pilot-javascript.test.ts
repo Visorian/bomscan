@@ -1,10 +1,13 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 
+import { MemoryFs } from 'unkernel/web'
+
 import { lockedPackages, resolvePackage, rootPackages } from '../pilot/javascript-npm.ts'
 import {
   buildJS,
   javascriptPlan,
+  loadsPackage,
   missingPackages,
   packageDirectory,
   unresolvedAliases,
@@ -674,6 +677,15 @@ test('the peer walk validates dependency and alias names before reading npm meta
   } finally {
     globalThis.fetch = original
   }
+})
+
+test('looks up an optional peer early only if a script loads it', () => {
+  const published = new MemoryFs()
+  published.writeFile('debug/src/node.js', "try { require('color') } catch {}")
+  published.writeFile('debug/README.md', "require('host')")
+  published.writeFile('debug/types.d.ts', "export type Host = typeof import('host')")
+  assert.equal(loadsPackage(published, 'debug', 'color'), true)
+  assert.equal(loadsPackage(published, 'debug', 'host'), false)
 })
 
 const unavailablePeer = /registry returned 503 for tool/u

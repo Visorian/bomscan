@@ -508,6 +508,25 @@ export function packageDirectory(
   return path
 }
 
+/** Finds scripts that load an optional peer. Many packages declare one only for its types. */
+export function loadsPackage(files: MemoryFs, directory: string, name: string): boolean {
+  const calls = ['require', 'import'].flatMap((call) => [
+    `${call}('${name}')`,
+    `${call}("${name}")`,
+  ])
+  return files.readdir(directory).some((entry) => {
+    const path = `${directory}/${entry.name}`
+    if (entry.type === 'dir') {
+      return loadsPackage(files, path, name)
+    }
+    if (!SCRIPT.test(path) || DECLARATION.test(path)) {
+      return false
+    }
+    const text = files.readText(path)
+    return calls.some((call) => text.includes(call))
+  })
+}
+
 // The guest creates every link itself, since it can cache a missing path on a
 // mount. Package contents land in directories it has not looked up before.
 const linkPackages = `
@@ -612,10 +631,11 @@ export async function buildJS(
           packages.set(key, await fetchPackage(link))
         } catch (error) {
           // esbuild may never reach a declared package. It reports a missing one later.
-          if (link.optional) {
-            omitted(link.name, error)
-          } else if (required) {
+          if (required && !link.optional) {
             throw error
+          }
+          if (required) {
+            omitted(link.name, error)
           }
         }
       }
@@ -650,10 +670,22 @@ export async function buildJS(
       throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
     }
     manifests.set(dest, manifest)
-    return [...exportMap(manifest.get('dependencies'))].flatMap(([dep, spec]) =>
-      PACKAGE.test(dep) && typeof spec === 'string' && !store.exists(`${path}/node_modules/${dep}`)
-        ? [{ name: dep, directory: dest, spec, pin: undefined }]
-        : [],
+    const links: DependencyLink[] = []
+    for (const [dep, spec] of exportMap(manifest.get('dependencies'))) {
+      if (typeof spec === 'string') {
+        links.push({ name: dep, directory: dest, spec, pin: undefined })
+      }
+    }
+    if (locks.unlocked === true) {
+      for (const peer of exportMap(manifest.get('peerDependenciesMeta')).keys()) {
+        const link = guardedLink(manifest, peer, true)
+        if (link?.optional === 'peer' && loadsPackage(store, path, peer)) {
+          links.push({ name: peer, directory: dest, pin: undefined, ...link })
+        }
+      }
+    }
+    return links.filter(
+      ({ name: dep }) => PACKAGE.test(dep) && !store.exists(`${path}/node_modules/${dep}`),
     )
   }
 
@@ -685,10 +717,11 @@ export async function buildJS(
             following.set(`${dest}node_modules/${link.name}`, link)
           }
         } catch (error) {
-          if (optional) {
-            omitted(name, error)
-          } else if (required) {
+          if (required && !optional) {
             throw error
+          }
+          if (required) {
+            omitted(name, error)
           }
           continue
         }
