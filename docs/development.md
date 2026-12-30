@@ -35,6 +35,8 @@ bun run check
 
 `bun run check` runs the format check, oxlint and ESLint, `vue-tsc`, and the Vitest suite. oxlint type-checks `engine-vm/` too, so install its dependencies first. Run `bun run fmt` to format the repository. `.github/workflows/ci.yml` runs the same checks on every pull request.
 
+oxlint uses tsrs for its type-aware rules. On NixOS, install the dependencies with `bun install --frozen-lockfile --libc='*'`. This adds the static tsrs binary, because NixOS lacks the loader that the default one needs.
+
 ### Engine checks
 
 `bun run check` and `bun run build` need neither Go nor Syft. On a Linux host meeting the native prerequisites in [Inventory engine](engine.md#computed-image-sboms):

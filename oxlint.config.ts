@@ -1,5 +1,9 @@
 import { defineOxlintConfig } from '@visorian/code-standards/oxlint'
 
+import { configureTsrs } from './scripts/tsrs.ts'
+
+configureTsrs()
+
 // The regexes match any relative specifier of a root directory, such as `../../server/x.ts`.
 export default defineOxlintConfig({
   // The browser build lints itself with its own install (`bun run --cwd browser check`).
