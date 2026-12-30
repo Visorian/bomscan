@@ -526,19 +526,22 @@
     outline-offset: -5px;
   }
   /* The button that opens the menu is its anchor. */
-  .repository-menu {
-    position-area: bottom span-left;
+  .repository-menu,
+  .filters-hints {
     position-try-fallbacks: flip-block;
     inset: auto;
-    min-width: 180px;
-    max-width: 280px;
     margin: 4px 0;
-    padding: 4px;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-md);
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow-pop);
+  }
+  .repository-menu {
+    position-area: bottom span-left;
+    min-width: 180px;
+    max-width: 280px;
+    padding: 4px;
   }
   .repository-menu > * {
     display: block;
@@ -700,6 +703,50 @@
   }
   .filters-field .input {
     font-weight: 400;
+  }
+  .filters-label {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .filters-help {
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    margin: -4px 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+  }
+  .filters-help:hover {
+    color: var(--text);
+  }
+  .filters-help svg {
+    width: 14px;
+    height: 14px;
+  }
+  .filters-hints {
+    position-area: bottom span-right;
+    max-width: calc(100vw - 32px);
+    padding: 10px 12px;
+    font-weight: 400;
+  }
+  .filters-hints > div {
+    display: grid;
+    grid-template-columns: 72px minmax(0, 1fr);
+    gap: 8px;
+  }
+  .filters-hints > div + div {
+    margin-top: 6px;
+  }
+  .filters-hints dt {
+    font-weight: 600;
+  }
+  .filters-hints dd {
+    margin: 0;
+    color: var(--muted);
   }
   .filters-view {
     display: none;
