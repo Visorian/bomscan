@@ -516,15 +516,10 @@ h3 span {
 .chart small {
   display: block;
   margin-top: 12px;
-  white-space: pre-line;
 }
 .chart small,
 h3 .neutral {
   color: var(--subtle);
-}
-#benchmarks .results {
-  margin-top: 20px;
-  font-size: 0.885rem;
 }
 .setup {
   padding-bottom: 56px;

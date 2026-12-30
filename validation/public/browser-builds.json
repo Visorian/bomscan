@@ -2,6 +2,7 @@
   "schemaVersion": "bomscan.browser-builds/v1",
   "date": "2026-12-30",
   "site": "https://visorian.github.io/bomscan/",
+  "siteVersion": "0.11.0",
   "siteRevision": "9b4394555592252ceea79037844801a5eb39fca9",
   "platform": "linux/amd64",
   "cpu": "AMD Ryzen AI 9 HX 370",

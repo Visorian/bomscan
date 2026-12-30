@@ -80,20 +80,14 @@ interface Chart {
   /** Green marks a lead over the other tool. */
   leads?: boolean
   bars: Bar[]
-  details: string[]
+  version: string
 }
 
 const charts = element('charts', HTMLElement)
 element('catalog-tools', HTMLElement).textContent = `Syft v${catalog.syft.version}`
-element('browser-tools', HTMLElement).textContent = `Chrome ${browser.chrome}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
-element('browser-trials', HTMLElement).textContent = String(browser.method.trials)
 const chartTemplate = element('chart', HTMLTemplateElement)
 const barTemplate = element('bar', HTMLTemplateElement)
-
-function timeRange(samples: number[]): string {
-  return `${Math.min(...samples).toFixed(1)}–${Math.max(...samples).toFixed(1)} s`
-}
 
 function milliseconds(label: string, time: number): Bar {
   return { label, time, text: `${Math.round(time)} ms` }
@@ -109,7 +103,7 @@ function catalogChart({ name, auto, syft }: (typeof catalog.cases)[number]): Cha
     note: `${(syft.medianMs / auto.medianMs).toFixed(2)}× faster`,
     leads: true,
     bars: [milliseconds('Bomscan', auto.medianMs), milliseconds('Syft', syft.medianMs)],
-    details: [`Bomscan v${catalog.engine.version}`],
+    version: catalog.engine.version,
   }
 }
 
@@ -123,7 +117,7 @@ function coldChart({ name, bomscan, dockerSyft }: (typeof source.cases)[number])
       seconds('Bomscan', bomscan.wallSeconds),
       seconds('Docker + Syft', dockerSyft.wallSeconds),
     ],
-    details: [`Bomscan v${source.tools.bomscan.version}`],
+    version: source.tools.bomscan.version,
   }
 }
 
@@ -132,11 +126,7 @@ function browserChart(item: (typeof browser.cases)[number]): Chart {
     name: item.name,
     note: item.note,
     bars: [seconds('Browser', item.wallSeconds)],
-    details: [
-      `${item.tag} · ${timeRange(item.samplesSeconds)}`,
-      item.coverage,
-      `${Math.round(item.downloadedBytes / 1e6)} MB downloaded in total`,
-    ],
+    version: browser.siteVersion,
   }
 }
 
@@ -146,7 +136,7 @@ const views: Record<View, Chart[]> = {
   browser: browser.cases.map((item) => browserChart(item)),
 }
 
-function renderChart({ name, note, leads, bars, details }: Chart, max: number): DocumentFragment {
+function renderChart({ name, note, leads, bars, version }: Chart, max: number): DocumentFragment {
   const chart = document.importNode(chartTemplate.content, true)
   const label = document.createElement('span')
   label.textContent = note
@@ -161,7 +151,7 @@ function renderChart({ name, note, leads, bars, details }: Chart, max: number): 
     body?.append(row)
   }
   const small = document.createElement('small')
-  small.textContent = details.join('\n')
+  small.textContent = `Bomscan v${version}`
   body?.append(small)
   return chart
 }
