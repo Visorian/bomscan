@@ -85,11 +85,8 @@ interface Chart {
 
 const charts = element('charts', HTMLElement)
 element('catalog-tools', HTMLElement).textContent = `Syft v${catalog.syft.version}`
-element('cold-tools', HTMLElement).textContent =
-  `Docker ${source.tools.docker} · Syft v${source.tools.syft.version}`
 element('browser-tools', HTMLElement).textContent = `Chrome ${browser.chrome}`
 element('trials', HTMLElement).textContent = String(catalog.method.trials)
-element('cold-trials', HTMLElement).textContent = String(source.method.trials)
 element('browser-trials', HTMLElement).textContent = String(browser.method.trials)
 const chartTemplate = element('chart', HTMLTemplateElement)
 const barTemplate = element('bar', HTMLTemplateElement)
@@ -116,9 +113,8 @@ function catalogChart({ name, auto, syft }: (typeof catalog.cases)[number]): Cha
   }
 }
 
-function coldChart({ name, bomscan, dockerSyft, packages }: (typeof source.cases)[number]): Chart {
+function coldChart({ name, bomscan, dockerSyft }: (typeof source.cases)[number]): Chart {
   const saved = Math.round(100 * (1 - bomscan.wallSeconds / dockerSyft.wallSeconds))
-  const total = packages.shared + packages.bomscanOnly.length + packages.syftOnly.length
   return {
     name,
     note: saved === 0 ? 'Within 1%' : `${Math.abs(saved)}% ${saved > 0 ? 'less' : 'more'} time`,
@@ -127,11 +123,7 @@ function coldChart({ name, bomscan, dockerSyft, packages }: (typeof source.cases
       seconds('Bomscan', bomscan.wallSeconds),
       seconds('Docker + Syft', dockerSyft.wallSeconds),
     ],
-    details: [
-      `Bomscan v${source.tools.bomscan.version} · ${timeRange(bomscan.samplesSeconds)}`,
-      `Docker + Syft · ${timeRange(dockerSyft.samplesSeconds)}`,
-      `${packages.shared} of ${total} package IDs matched`,
-    ],
+    details: [`Bomscan v${source.tools.bomscan.version}`],
   }
 }
 
