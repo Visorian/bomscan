@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.12.0](https://github.com/Visorian/bomscan/compare/v0.11.0...v0.12.0) (2026-12-30)
+
+
+### Features
+
+* **client:** show build coverage and compare native and browser inventories ([#96](https://github.com/Visorian/bomscan/issues/96)) ([b054794](https://github.com/Visorian/bomscan/commit/b054794179301577b6b7cee6b4f803d36a477f0b))
+* **engine:** identify packages in more JavaScript bundles and native Windows programs ([b054794](https://github.com/Visorian/bomscan/commit/b054794179301577b6b7cee6b4f803d36a477f0b))
+
+
+### Bug Fixes
+
+* **engine:** give only crates.io crates a package URL ([b054794](https://github.com/Visorian/bomscan/commit/b054794179301577b6b7cee6b4f803d36a477f0b))
+
+
+### Performance Improvements
+
+* **client:** look up optional peers before bundling again ([#100](https://github.com/Visorian/bomscan/issues/100)) ([0c078db](https://github.com/Visorian/bomscan/commit/0c078db38c27f39842cb5373b8126a941b64fbb1))
+
 ## [0.11.0](https://github.com/Visorian/bomscan/compare/v0.10.0...v0.11.0) (2026-12-26)
 
 
