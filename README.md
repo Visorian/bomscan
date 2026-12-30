@@ -81,7 +81,7 @@ bun run dev
 Publish `bomscan-sboms.json` from a Linux build job after registry login:
 
 ```yaml
-- uses: Visorian/bomscan/actions/image-sbom@cd0f2afbf6dc1f5b8f041eb8d167a161d3f2f614 # engine v0.11.0
+- uses: Visorian/bomscan/actions/image-sbom@9a0be2709e3490461968d28ea69fdb6f41e946e8 # engine v0.12.0
   with:
     images: >-
       [{"service": "api", "reference": "registry.example.com/api@sha256:…"},
