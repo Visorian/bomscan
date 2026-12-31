@@ -29,7 +29,7 @@ const (
 	// upstream URL is configured.
 	DefaultGoProxyUpstream = "https://proxy.golang.org"
 
-	// maxCachedArtifactBytes bounds any single cached module response (512 MiB).
+	// maxCachedArtifactBytes bounds any single cached response (512 MiB).
 	maxCachedArtifactBytes = 512 << 20
 )
 
@@ -49,32 +49,36 @@ func (c GoProxyConfig) Enabled() bool {
 // Normalize validates and canonicalizes c. When Scope is empty (disabled),
 // setting Upstream returns an error so misconfiguration fails fast.
 func (c GoProxyConfig) Normalize() (GoProxyConfig, error) {
+	return c.normalize("goproxy", DefaultGoProxyUpstream)
+}
+
+func (c GoProxyConfig) normalize(kind, defaultUpstream string) (GoProxyConfig, error) {
 	scope := strings.TrimSpace(c.Scope)
 	upstream := strings.TrimSpace(c.Upstream)
 	if scope == "" {
 		if upstream != "" {
-			return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy upstream requires a non-empty trust scope")
+			return GoProxyConfig{}, fmt.Errorf("dep-cache %s upstream requires a non-empty trust scope", kind)
 		}
 		return GoProxyConfig{}, nil
 	}
 	if strings.ContainsRune(scope, 0) {
-		return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy scope must not contain NUL bytes")
+		return GoProxyConfig{}, fmt.Errorf("dep-cache %s scope must not contain NUL bytes", kind)
 	}
 	if upstream == "" {
-		upstream = DefaultGoProxyUpstream
+		upstream = defaultUpstream
 	}
 	parsed, err := url.Parse(upstream)
 	if err != nil {
-		return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy upstream must be a valid http or https URL")
+		return GoProxyConfig{}, fmt.Errorf("dep-cache %s upstream must be a valid http or https URL", kind)
 	}
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy upstream must be an http or https URL with a host")
+		return GoProxyConfig{}, fmt.Errorf("dep-cache %s upstream must be an http or https URL with a host", kind)
 	}
 	if parsed.User != nil {
-		return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy upstream must not embed credentials")
+		return GoProxyConfig{}, fmt.Errorf("dep-cache %s upstream must not embed credentials", kind)
 	}
 	if parsed.RawQuery != "" || parsed.Fragment != "" {
-		return GoProxyConfig{}, fmt.Errorf("dep-cache goproxy upstream must not include query or fragment")
+		return GoProxyConfig{}, fmt.Errorf("dep-cache %s upstream must not include query or fragment", kind)
 	}
 	normalizedUpstream := strings.TrimRight(parsed.String(), "/")
 	return GoProxyConfig{
@@ -108,8 +112,8 @@ func (c GoProxyConfig) ScopeDir() string {
 	return filepath.Join(c.CacheRoot, "dep-cache", "goproxy", c.ScopeHash())
 }
 
-// GoProxyStats reports request counts observed by one per-build proxy instance.
-type GoProxyStats struct {
+// Stats reports request counts observed by one per-build proxy instance.
+type Stats struct {
 	Hits         int64
 	Misses       int64
 	Passthroughs int64
@@ -119,8 +123,15 @@ type GoProxyStats struct {
 // GoProxy is a per-build loopback read-through HTTP cache implementing the Go
 // module proxy protocol with a per-build 256-bit secret path token.
 type GoProxy struct {
-	cfg      GoProxyConfig
+	*proxy
+}
+
+// proxy is the loopback server and object store of one scope. handle has to
+// authenticate each request.
+type proxy struct {
+	upstream string
 	scopeDir string
+	handle   http.HandlerFunc
 	token    string
 	addr     string
 	ctx      context.Context
@@ -145,7 +156,11 @@ type GoProxy struct {
 // StartGoProxy creates an isolated scope cache directory and starts an ephemeral
 // 127.0.0.1 HTTP read-through Go module proxy bound to ctx's lifetime.
 func StartGoProxy(ctx context.Context, cfg GoProxyConfig) (*GoProxy, error) {
-	transport := &http.Transport{
+	return startGoProxyWithTransport(ctx, cfg, newTransport())
+}
+
+func newTransport() *http.Transport {
+	return &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
 		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
@@ -154,7 +169,6 @@ func StartGoProxy(ctx context.Context, cfg GoProxyConfig) (*GoProxy, error) {
 		TLSHandshakeTimeout:   15 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
 	}
-	return startGoProxyWithTransport(ctx, cfg, transport)
 }
 
 func startGoProxyWithTransport(ctx context.Context, cfg GoProxyConfig, transport http.RoundTripper) (*GoProxy, error) {
@@ -168,7 +182,16 @@ func startGoProxyWithTransport(ctx context.Context, cfg GoProxyConfig, transport
 	if norm.CacheRoot == "" {
 		return nil, fmt.Errorf("dep-cache goproxy requires a cache root")
 	}
-	scopeDir := norm.ScopeDir()
+	p, err := newProxy(ctx, norm.ScopeDir(), norm.Upstream, transport)
+	if err != nil {
+		return nil, err
+	}
+	p.handle = p.serveGoProxy
+	p.start()
+	return &GoProxy{p}, nil
+}
+
+func newProxy(ctx context.Context, scopeDir, upstream string, transport http.RoundTripper) (*proxy, error) {
 	for _, sub := range []string{"objects", "locks"} {
 		if err := os.MkdirAll(filepath.Join(scopeDir, sub), 0700); err != nil {
 			return nil, fmt.Errorf("create dep-cache directory: %w", err)
@@ -189,8 +212,8 @@ func startGoProxyWithTransport(ctx context.Context, cfg GoProxyConfig, transport
 	}
 
 	proxyCtx, cancel := context.WithCancel(ctx)
-	p := &GoProxy{
-		cfg:      norm,
+	p := &proxy{
+		upstream: upstream,
 		scopeDir: scopeDir,
 		token:    token,
 		addr:     ln.Addr().String(),
@@ -219,11 +242,14 @@ func startGoProxyWithTransport(ctx context.Context, cfg GoProxyConfig, transport
 		ReadHeaderTimeout: 15 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return proxyCtx },
 	}
+	return p, nil
+}
+
+func (p *proxy) start() {
 	go func() {
 		defer close(p.serveEnd)
-		_ = p.server.Serve(ln)
+		_ = p.server.Serve(p.ln)
 	}()
-	return p, nil
 }
 
 // EnvValue returns the GOPROXY environment value for RUN commands in this build.
@@ -237,13 +263,13 @@ func (p *GoProxy) URL() string {
 }
 
 // Addr returns the host:port of the loopback listener.
-func (p *GoProxy) Addr() string {
+func (p *proxy) Addr() string {
 	return p.addr
 }
 
 // Stats returns observed request counters.
-func (p *GoProxy) Stats() GoProxyStats {
-	return GoProxyStats{
+func (p *proxy) Stats() Stats {
+	return Stats{
 		Hits:         p.hits.Load(),
 		Misses:       p.misses.Load(),
 		Passthroughs: p.passthroughs.Load(),
@@ -253,7 +279,7 @@ func (p *GoProxy) Stats() GoProxyStats {
 
 // Close cancels in-flight upstream requests, shuts down the listener and active
 // connections, and waits for all handler goroutines to exit and clean up.
-func (p *GoProxy) Close() error {
+func (p *proxy) Close() error {
 	p.closeOnce.Do(func() {
 		p.mu.Lock()
 		p.closed = true
@@ -277,7 +303,7 @@ func (p *GoProxy) Close() error {
 	return p.closeErr
 }
 
-func (p *GoProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
+func (p *proxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p.mu.RLock()
 	if p.closed {
 		p.mu.RUnlock()
@@ -287,7 +313,10 @@ func (p *GoProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	p.wg.Add(1)
 	p.mu.RUnlock()
 	defer p.wg.Done()
+	p.handle(w, r)
+}
 
+func (p *proxy) serveGoProxy(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -305,14 +334,9 @@ func (p *GoProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	if r.URL.RawQuery != "" {
-		http.Error(w, "query parameters not supported", http.StatusBadRequest)
-		return
-	}
 	relPath := "/" + rest
-	decodedPath, ok := parseProxyRelPath(relPath)
+	decodedPath, ok := decodeRequestPath(w, r, relPath)
 	if !ok {
-		http.Error(w, "invalid module proxy path", http.StatusBadRequest)
 		return
 	}
 	// Do not proxy sumdb requests so Go always verifies checksums against go.sum
@@ -328,14 +352,29 @@ func (p *GoProxy) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reqCtx := r.Context()
 	if !cacheable {
 		p.passthroughs.Add(1)
-		p.forwardDirect(reqCtx, w, r.Method, relPath)
+		p.forwardDirect(w, r, p.upstream+relPath)
 		return
 	}
 
-	p.serveCached(reqCtx, w, r.Method, relPath, decodedPath, contentType)
+	p.serveCached(w, r, p.cacheKey(decodedPath), contentType, func() (artifact, bool) {
+		return artifact{url: p.upstream + relPath}, true
+	})
+}
+
+// decodeRequestPath decodes relPath, the escaped path of r. When r is not a
+// plain request for a file, it answers the client and returns false.
+func decodeRequestPath(w http.ResponseWriter, r *http.Request, relPath string) (string, bool) {
+	if r.URL.RawQuery != "" {
+		http.Error(w, "query parameters not supported", http.StatusBadRequest)
+		return "", false
+	}
+	decodedPath, ok := parseProxyRelPath(relPath)
+	if !ok {
+		http.Error(w, "invalid proxy path", http.StatusBadRequest)
+	}
+	return decodedPath, ok
 }
 
 func parseProxyRelPath(relPath string) (string, bool) {
@@ -498,13 +537,19 @@ func isLeadingZeroDigits(seg string) bool {
 	return true
 }
 
-func (p *GoProxy) cacheKey(relPath string) string {
-	h := sha256.Sum256([]byte(p.cfg.Upstream + "\n" + relPath))
+func (p *proxy) cacheKey(relPath string) string {
+	h := sha256.Sum256([]byte(p.upstream + "\n" + relPath))
 	return hex.EncodeToString(h[:])
 }
 
-func (p *GoProxy) serveCached(ctx context.Context, w http.ResponseWriter, method, relPath, decodedPath, contentType string) {
-	key := p.cacheKey(decodedPath)
+// artifact is what a cache miss downloads. If sha256 is set, a download with other bytes
+// reaches the client, which rejects it as it would without the cache, but is not stored.
+type artifact struct{ url, sha256 string }
+
+// serveCached serves the object stored under key, or downloads what find returns. When
+// find fails, it has to answer the client.
+func (p *proxy) serveCached(w http.ResponseWriter, r *http.Request, key, contentType string, find func() (artifact, bool)) {
+	ctx := r.Context()
 	unlock, err := cachefs.Lock(ctx, filepath.Join(p.scopeDir, "locks", key+".lock"))
 	if err != nil {
 		http.Error(w, "cache lock interrupted", http.StatusServiceUnavailable)
@@ -514,32 +559,28 @@ func (p *GoProxy) serveCached(ctx context.Context, w http.ResponseWriter, method
 
 	bodyPath := filepath.Join(p.scopeDir, "objects", key+".body")
 	sumPath := filepath.Join(p.scopeDir, "objects", key+".sha256")
-	if serveVerifiedObject(w, method, bodyPath, sumPath, contentType) {
+	sum, _ := os.ReadFile(sumPath)
+	expected := strings.TrimSpace(string(sum))
+	if serveVerifiedObject(w, r.Method, bodyPath, expected, contentType) {
 		p.hits.Add(1)
 		return
 	}
 	_ = os.Remove(bodyPath)
 	_ = os.Remove(sumPath)
 
+	found, ok := find()
+	if !ok {
+		return
+	}
 	// On HEAD miss, forward directly without caching an empty body.
-	if method == http.MethodHead {
+	if r.Method == http.MethodHead {
 		p.passthroughs.Add(1)
-		p.forwardDirect(ctx, w, http.MethodHead, relPath)
+		p.forwardDirect(w, r, found.url)
 		return
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.Upstream+relPath, nil)
-	if err != nil {
-		http.Error(w, "invalid upstream request", http.StatusBadGateway)
-		return
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			http.Error(w, "cancelled", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
+	resp, ok := p.fetch(w, r, found.url)
+	if !ok {
 		return
 	}
 	defer resp.Body.Close()
@@ -579,7 +620,7 @@ func (p *GoProxy) serveCached(ctx context.Context, w http.ResponseWriter, method
 		return
 	}
 	if written > maxCachedArtifactBytes {
-		http.Error(w, "module artifact exceeds cache limit", http.StatusBadGateway)
+		http.Error(w, "artifact exceeds cache limit", http.StatusBadGateway)
 		return
 	}
 	if ctx.Err() != nil {
@@ -591,6 +632,11 @@ func (p *GoProxy) serveCached(ctx context.Context, w http.ResponseWriter, method
 		return
 	}
 	digestHex := hex.EncodeToString(hasher.Sum(nil))
+	if found.sha256 != "" && digestHex != found.sha256 {
+		p.passthroughs.Add(1)
+		serveFile(w, tmpBodyPath, contentType, written)
+		return
+	}
 	if err := os.Rename(tmpBodyPath, bodyPath); err != nil {
 		http.Error(w, "cache commit failed", http.StatusInternalServerError)
 		return
@@ -602,41 +648,61 @@ func (p *GoProxy) serveCached(ctx context.Context, w http.ResponseWriter, method
 		return
 	}
 	p.misses.Add(1)
+	serveFile(w, bodyPath, contentType, written)
+}
 
-	f, err := os.Open(bodyPath)
+func serveFile(w http.ResponseWriter, path, contentType string, size int64) {
+	f, err := os.Open(path)
 	if err != nil {
 		http.Error(w, "cache read failed", http.StatusInternalServerError)
 		return
 	}
 	defer f.Close()
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Length", fmt.Sprintf("%d", written))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", size))
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
 }
 
-func (p *GoProxy) forwardDirect(ctx context.Context, w http.ResponseWriter, method, relPath string) {
-	req, err := http.NewRequestWithContext(ctx, method, p.cfg.Upstream+relPath, nil)
-	if err != nil {
-		http.Error(w, "invalid upstream request", http.StatusBadGateway)
-		return
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil {
-			http.Error(w, "cancelled", http.StatusServiceUnavailable)
-			return
-		}
-		http.Error(w, "upstream request failed", http.StatusBadGateway)
+func (p *proxy) forwardDirect(w http.ResponseWriter, r *http.Request, upstreamURL string) {
+	resp, ok := p.fetch(w, r, upstreamURL)
+	if !ok {
 		return
 	}
 	defer resp.Body.Close()
-	copyUpstreamResponse(w, resp, method)
+	copyUpstreamResponse(w, resp, r.Method)
+}
+
+// fetch requests upstreamURL on behalf of r. When that fails, it answers the
+// client and returns false.
+func (p *proxy) fetch(w http.ResponseWriter, r *http.Request, upstreamURL string) (*http.Response, bool) {
+	req, err := http.NewRequestWithContext(r.Context(), r.Method, upstreamURL, nil)
+	if err != nil {
+		http.Error(w, "invalid upstream request", http.StatusBadGateway)
+		return nil, false
+	}
+	for _, name := range []string{"User-Agent", "If-None-Match", "If-Modified-Since"} {
+		if value := r.Header.Get(name); value != "" {
+			req.Header.Set(name, value)
+		}
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		if r.Context().Err() != nil {
+			http.Error(w, "cancelled", http.StatusServiceUnavailable)
+			return nil, false
+		}
+		http.Error(w, "upstream request failed", http.StatusBadGateway)
+		return nil, false
+	}
+	return resp, true
 }
 
 func copyUpstreamResponse(w http.ResponseWriter, resp *http.Response, method string) {
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	for _, name := range []string{"Content-Type", "ETag", "Last-Modified"} {
+		if value := resp.Header.Get(name); value != "" {
+			w.Header().Set(name, value)
+		}
 	}
 	w.WriteHeader(resp.StatusCode)
 	if method != http.MethodHead {
@@ -644,12 +710,7 @@ func copyUpstreamResponse(w http.ResponseWriter, resp *http.Response, method str
 	}
 }
 
-func serveVerifiedObject(w http.ResponseWriter, method, bodyPath, sumPath, contentType string) bool {
-	expectedRaw, err := os.ReadFile(sumPath)
-	if err != nil {
-		return false
-	}
-	expected := strings.TrimSpace(string(expectedRaw))
+func serveVerifiedObject(w http.ResponseWriter, method, bodyPath, expected, contentType string) bool {
 	if len(expected) != 64 {
 		return false
 	}
