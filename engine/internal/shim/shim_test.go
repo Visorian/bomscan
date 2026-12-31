@@ -24,8 +24,8 @@ func TestMain(m *testing.M) {
 		fmt.Println(string(payload))
 		os.Exit(0)
 	}
-	// The Cargo shim replaces its own process, so its tests run it in a child.
-	if len(os.Args) >= 3 && os.Args[1] == "__shim" && os.Args[2] == "cargo" {
+	// The shims replace their own process, so tests run them in a child.
+	if len(os.Args) >= 3 && os.Args[1] == "__shim" && (os.Args[2] == "cargo" || os.Args[2] == "go") {
 		if err := Exec(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -86,6 +86,51 @@ func TestGoStubWorkspaceMatchesBuild(t *testing.T) {
 		GOOS:      "linux", GOARCH: "amd64", CGOEnabled: "0",
 		WorkDir: dir, RunID: RunID(1, 7),
 	})
+}
+
+func TestGoShimChangesDirectoryFirst(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("GOFLAGS", "-mod=readonly")
+	t.Setenv("GOWORK", "off")
+	t.Setenv(EnvRunID, RunID(1, 7))
+	if err := os.MkdirAll("app", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{
+		"app/go.mod":  "module example.org/app\ngo 1.22\n",
+		"app/main.go": "package main\nfunc main() {}\n",
+	} {
+		if err := os.WriteFile(name, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, chdir := range [][]string{{"-C", "app"}, {"-C=app"}} {
+		args := append([]string{"build"}, chdir...)
+		// Without permission to write a stub, the shim has to compile.
+		cmd := exec.Command(os.Args[0], append(append([]string{"__shim", "go"}, args...), "-buildvcs=false", "-o", "../real")...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go shim: %v\n%s", err, out)
+		}
+		t.Setenv("CGO_ENABLED", "0")
+		if ok, err := tryGoBuildStub("go", append(args, "-buildvcs=false", "-o", "../stub")); err != nil || !ok {
+			t.Fatalf("go stub: handled=%t err=%v", ok, err)
+		}
+		want, err := buildinfo.ReadFile("real")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := buildinfo.ReadFile("stub")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Path != want.Path || got.Main != want.Main || got.GoVersion != want.GoVersion {
+			t.Fatalf("stub differs from go build:\n%s\nwant:\n%s", got, want)
+		}
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "-o", "../late", "-C", "app"}); ok || err != nil {
+		t.Fatalf("accepted a -C that Go rejects: handled=%t err=%v", ok, err)
+	}
 }
 
 func compareSharedGoStub(t *testing.T, in GoBuild) {

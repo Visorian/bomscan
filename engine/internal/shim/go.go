@@ -95,6 +95,22 @@ type parsedGoBuild struct {
 	pkgArgs   []string
 }
 
+// splitChdir separates a leading -C from the other flags of a command, because
+// Go accepts -C only as the first flag.
+func splitChdir(flags []string) (chdir, rest []string) {
+	n := 0
+	if len(flags) > 0 {
+		switch name, _, hasValue := strings.Cut(flags[0], "="); {
+		case name != "-C" && name != "--C":
+		case hasValue:
+			n = 1
+		case len(flags) > 1:
+			n = 2
+		}
+	}
+	return flags[:n], flags[n:]
+}
+
 func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 	var res parsedGoBuild
 	if len(args) == 0 || args[0] != "build" {
@@ -110,7 +126,7 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 	}
 	// Flags that affect package resolution and must be forwarded to `go list`.
 	forwardListFlags := map[string]bool{
-		"tags": true, "mod": true, "modfile": true, "overlay": true, "C": true,
+		"tags": true, "mod": true, "modfile": true, "overlay": true,
 	}
 	allArgs := args[1:]
 	i := 0
@@ -234,7 +250,7 @@ func (parsed parsedGoBuild) namedFiles() bool {
 }
 
 func (parsed parsedGoBuild) listArgs(checkEmbeds bool) []string {
-	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+4)
+	listArgs := make([]string, 0, len(parsed.listFlags)+len(parsed.pkgArgs)+5)
 	fields := "-json=ImportPath,Name,Module,Error"
 	// Native builds must reject missing assets. Browser scans resolve
 	// dependencies before generated frontend files are available.
@@ -247,7 +263,11 @@ func (parsed parsedGoBuild) listArgs(checkEmbeds bool) []string {
 	if parsed.namedFiles() {
 		fields += ",DefaultGODEBUG"
 	}
-	listArgs = append(listArgs, "list", "-deps", fields)
+	listArgs = append(listArgs, "list")
+	if parsed.chdir != "" {
+		listArgs = append(listArgs, "-C="+parsed.chdir)
+	}
+	listArgs = append(listArgs, "-deps", fields)
 	listArgs = append(listArgs, parsed.listFlags...)
 	if len(parsed.pkgArgs) == 0 {
 		listArgs = append(listArgs, ".")
