@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -96,6 +97,170 @@ func (e *engine) stubsBefore(s state, command instructions.Command) []stubSource
 	return slices.Compact(stubs)
 }
 
+// createEmptyDir replaces a COPY that is left out.
+func (s *state) createEmptyDir(root, dest string, link bool) error {
+	image, err := rootfs.Open(root)
+	if err != nil {
+		return err
+	}
+	defer image.Close()
+	dir, err := image.Resolve(dest, true)
+	if err != nil {
+		return err
+	}
+	dirs := map[string]string{s.StubID: path.Join("/", dir)}
+	maps.Copy(dirs, s.EmptyDirs)
+	s.EmptyDirs = dirs
+	if link && "/"+dir != dest {
+		return s.missesFiles("COPY --link replaces a link")
+	}
+	err = image.Root.MkdirAll(dir, 0o755)
+	if err == nil {
+		err = image.Root.WriteFile(path.Join(dir, emptyDirFile), nil, 0o644)
+	}
+	if err != nil {
+		return s.missesFiles(err.Error()) // The COPY can be of a file.
+	}
+	return nil
+}
+
+// missesFiles brings back each omitted COPY of a stage.
+func (s state) missesFiles(reason string) error {
+	// The step of the last one is not in the stubs of the stage yet.
+	return &stepFailure{err: errors.New(reason), stubbed: s.StubID != "", needs: slices.Sorted(maps.Keys(s.EmptyDirs))}
+}
+
+// checkDest fails if an instruction works below the directory of an omitted COPY, where it
+// could follow a link of the other stage.
+func (s state) checkDest(command instructions.Command) error {
+	dest := s.Config.WorkingDir
+	switch c := command.(type) {
+	case *instructions.CopyCommand:
+		dest = imagePath(dest, c.DestPath)
+	case *instructions.AddCommand:
+		dest = imagePath(dest, c.DestPath)
+	}
+	for _, dir := range s.EmptyDirs {
+		if strings.HasPrefix(dest, dir+"/") {
+			return s.missesFiles(dest + " can be behind a link of another stage")
+		}
+	}
+	return nil
+}
+
+// checkGoFiles fails if an omitted COPY could have added files to a Go package.
+func checkGoFiles(image *rootfs.FS, s state) error {
+	for _, dir := range s.EmptyDirs {
+		err := fs.WalkDir(image.Root.FS(), dir[1:], func(name string, entry fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err == nil && (path.Ext(name) == ".go" || entry.Name() == "go.mod") {
+				return s.missesFiles("a Go package can miss files of another stage")
+			}
+			return err
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkSources fails if a COPY or mount reads files of a stage that an omitted COPY can have
+// changed. Only a stub, or what no build after that COPY wrote, is surely complete.
+func (e *engine) checkSources(command instructions.Command) error {
+	switch c := command.(type) {
+	case *instructions.CopyCommand:
+		return e.checkSource(c.From, c.SourcePaths...)
+	case *instructions.RunCommand:
+		for _, m := range instructions.GetMounts(c) {
+			if err := e.checkSource(m.From, rootfs.Literal(m.Source)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (e *engine) checkSource(from string, sources ...string) error {
+	index, ok := e.recipe.StageIndex(from)
+	if from == "" || !ok || len(e.states[index].EmptyDirs) == 0 {
+		return nil
+	}
+	s := e.states[index]
+	root, err := e.stageRoot(index)
+	if err != nil {
+		return err
+	}
+	image, err := rootfs.Open(root)
+	if err != nil {
+		return err
+	}
+	defer image.Close()
+	complete := func(source string) (bool, error) {
+		dir, name := path.Split(path.Clean("/" + source)[1:])
+		if strings.ContainsAny(dir, rootfs.GlobCharacters) {
+			return false, nil
+		}
+		if i := strings.IndexAny(name, rootfs.GlobCharacters); i == 0 {
+			name = "" // Any name can be missing.
+		} else if i > 0 {
+			if _, err := image.Root.Lstat(dir + emptyDirFile); !errors.Is(err, fs.ErrNotExist) {
+				return false, err
+			}
+		}
+		matches, err := rootfs.ExpandGlob(image, path.Join(dir, name))
+		if err != nil {
+			return false, err
+		}
+		for _, match := range matches {
+			resolved, err := image.Resolve(match, true)
+			if err != nil {
+				return false, err
+			}
+			resolved = path.Join("/", resolved)
+			for _, dir := range s.EmptyDirs {
+				if pathsOverlap(resolved, dir) {
+					return false, nil
+				}
+			}
+			for _, layer := range s.BuildLayers {
+				if !onlyStub(layer, resolved) {
+					return false, nil
+				}
+			}
+		}
+		return len(matches) > 0, nil
+	}
+	for _, source := range sources {
+		if ok, err := complete(source); err != nil {
+			return err
+		} else if !ok {
+			return s.missesFiles(source + " can miss files of another stage")
+		}
+	}
+	return nil
+}
+
+// onlyStub reports whether a layer has nothing or a stub at a path.
+func onlyStub(layer, name string) bool {
+	image, err := rootfs.Open(layer)
+	if err != nil {
+		return false
+	}
+	defer image.Close()
+	info, err := image.Root.Lstat(strings.TrimPrefix(name, "/"))
+	if err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	if !info.Mode().IsRegular() {
+		return false
+	}
+	_, stub := shim.StubRun(filepath.Join(layer, name))
+	return stub
+}
+
 // compilersFor returns the RUNs that have to compile because an instruction failed. It
 // returns none if no stub can be the reason.
 func (e *engine) compilersFor(run string, s state, command instructions.Command, err error) (runs []string) {
@@ -103,7 +268,7 @@ func (e *engine) compilersFor(run string, s state, command instructions.Command,
 	if !ok {
 		return nil
 	}
-	if _, ok := command.(*instructions.CopyCommand); ok {
+	if _, ok := command.(*instructions.CopyCommand); ok && len(failure.needs) == 0 {
 		s.Stubs = nil // A COPY only reads its source.
 	}
 	stubs := e.stubsBefore(s, command)

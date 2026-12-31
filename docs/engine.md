@@ -495,6 +495,29 @@ none.
 A Rust program that the engine had to compile lists its crates only if the recipe uses
 `cargo-auditable`, as with `--no-shims`.
 
+A Go program often embeds a web UI that another stage builds. A stub does not contain
+those files, so the engine creates a directory with only the empty file `.bomscan-empty`
+instead of copying them, and skips the stages that nothing else needs. Skipped stages and
+their base images are not in the receipt, and the engine does not notice if such a stage
+would fail. It does this for a `COPY --from` to a directory below the working directory if
+every later `RUN` of the stage only runs `make`, `go build`, `go install`, `go version`,
+`cd`, `chmod`, `chown` or `mkdir`.
+
+The build starts again and runs the skipped stages if:
+
+- The directory has Go files or a `go.mod` when a later `RUN` starts or ends, or a `RUN`
+  mounts something over it or below it.
+- The final image or another stage reads something that a later build of the stage wrote
+  and that is not a stub, or reads from that directory, also through a link. So a recipe
+  that takes the whole output directory of the build always runs the skipped stages.
+- A later instruction works below that directory, or the omitted `COPY` has `--link` and
+  its path goes through a link.
+- `go build` or `go install` uses a pattern with `...`.
+- An instruction fails.
+
+The engine cannot see a Makefile that reads or tests for a file in that directory and then
+builds with other flags or leaves out a program. Use `--no-shims` for such a build.
+
 The engine compiles from the start if a `RUN` could read a program in a way that the
 engine does not see. This is the case if the `RUN` names one of these tools by its path,
 names one that the image does not have yet, or also changes `PATH`, and if one of its
