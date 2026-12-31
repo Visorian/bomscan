@@ -34,6 +34,9 @@ const (
 // requested tool shims so images lacking a tool never see phantom
 // executables on PATH. Safe to call concurrently.
 func PrepareToolsDir(cacheRoot string, tools []string) (string, error) {
+	if slices.Contains(tools, "cargo") {
+		tools = append(slices.Clone(tools), rustcWrapper)
+	}
 	dir := filepath.Join(cacheRoot, "shims", "v2", strings.Join(tools, "-"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -62,6 +65,8 @@ func Exec(args []string) error {
 		return execGoShim(args[1:])
 	case "cargo":
 		return execCargoShim(args[1:])
+	case rustcWrapper:
+		return execRustcShim(args[1:])
 	case "started":
 		return stubStarted(args[1:])
 	default:
@@ -85,31 +90,6 @@ func findRealExecutable(name string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("real %s executable not found in PATH", name)
-}
-
-func execCargoShim(args []string) error {
-	realCargo, err := findRealExecutable("cargo")
-	if err != nil {
-		return err
-	}
-	env := os.Environ()
-	if len(args) > 0 && (args[0] == "build" || args[0] == "install") {
-		defaults := map[string]string{
-			"CARGO_PROFILE_RELEASE_OPT_LEVEL":     "0",
-			"CARGO_PROFILE_RELEASE_LTO":           "false",
-			"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "256",
-			"CARGO_PROFILE_RELEASE_DEBUG":         "0",
-		}
-		for k, v := range defaults {
-			if _, ok := os.LookupEnv(k); !ok {
-				env = append(env, k+"="+v)
-			}
-		}
-	}
-	if tryCargoStub(realCargo, args, env) {
-		return nil
-	}
-	return unix.Exec(realCargo, append([]string{realCargo}, args...), env)
 }
 
 func execGoShim(args []string) error {

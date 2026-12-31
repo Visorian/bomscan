@@ -46,7 +46,7 @@ func TestDockerfileSyntaxMatchesBuildKit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(file, bytes.ReplaceAll(dockerfile, []byte("alpine:3.22"), []byte(base)), 0o644); err != nil {
+		if err := os.WriteFile(file, bytes.ReplaceAll(dockerfile, []byte("alpine:3.25"), []byte(base)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}

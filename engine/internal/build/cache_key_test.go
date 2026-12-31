@@ -8,7 +8,6 @@ import (
 
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
-	"github.com/Visorian/bomscan/engine/internal/shim"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/shell"
@@ -137,7 +136,7 @@ func TestCacheKeyDoesNotDependOnCargoUses(t *testing.T) {
 	}
 	e := &engine{options: Options{Cache: t.TempDir()}, recipe: parsed, warmCheckOnly: true}
 	keys := make(map[string]bool)
-	for _, uses := range []*shim.CargoUses{{}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}, {Later: true}, {Later: true, Named: []string{"target"}}} {
+	for _, uses := range [][]string{nil, {"/a"}, {"/a", "/b"}} {
 		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", uses, true)
 		if !errors.Is(err, errWarmMiss) {
 			t.Fatal(err)
