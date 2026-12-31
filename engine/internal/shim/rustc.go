@@ -99,7 +99,12 @@ func askRustc(args []string) error {
 		args = slices.Insert(slices.Clone(args), 0, own)
 	}
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(), "RUSTC_WRAPPER="+own)
+	added := strings.Fields(os.Getenv(envCargoAdded))
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(name, "BOMSCAN_SHIM_") || slices.Contains(added, name)
+	})
+	cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+own)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }

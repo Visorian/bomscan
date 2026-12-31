@@ -59,6 +59,9 @@ func runFixtureTool(tool string, args []string) error {
 		if slices.Contains(args, "metadata") {
 			return answer("cargo-metadata")
 		}
+		if slices.Contains(args, "locate-project") {
+			return errors.New("error: could not find `Cargo.toml`")
+		}
 		wrapper := os.Getenv("RUSTC_WRAPPER")
 		if wrapper == "" {
 			if _, err := os.Stat("needs-optimization"); err == nil && os.Getenv("CARGO_PROFILE_RELEASE_OPT_LEVEL") == "0" {

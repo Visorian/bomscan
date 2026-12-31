@@ -329,6 +329,8 @@ func TestDepCacheCratesEndToEnd(t *testing.T) {
 	if override := os.Getenv("BOMSCAN_E2E_BASE"); override != "" {
 		base = override
 	}
+	// The first cargo fetch of a stage gets a shallow clone, which only stubs can use. The
+	// stages that compile or vendor offline need the engine to repeat it.
 	dockerfile := "FROM " + base + ` AS tools
 RUN command -v cargo || apk add --no-cache cargo
 RUN printf '#!/bin/sh\nshift\nexec "$CARGO" build "$@"\n' > /usr/bin/cargo-direct && chmod 755 /usr/bin/cargo-direct

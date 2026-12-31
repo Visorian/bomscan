@@ -5,6 +5,7 @@ package shim
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -58,4 +59,46 @@ func cratesEnv(realCargo string, args []string, dir string) []string {
 		return []string{"CARGO_HTTP_PROXY=" + proxy, "CARGO_HTTP_CAINFO=" + file.Name()}
 	}
 	return nil
+}
+
+// shallowGitEnv makes Cargo download only the locked commit of a Git repository.
+// Stable versions take unstable settings only with RUSTC_BOOTSTRAP.
+var shallowGitEnv = []string{"CARGO_UNSTABLE_GIT_SHALLOW_DEPS=true", "RUSTC_BOOTSTRAP=1"}
+
+// allowsShallowGit reports whether a call that compiles nothing can use shallowGitEnv.
+// Cargo keeps shallow clones apart, and an offline build finds only one of the two kinds.
+func allowsShallowGit(realCargo string, args []string) bool {
+	if slices.ContainsFunc(os.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, "RUSTC_BOOTSTRAP=") || strings.HasPrefix(entry, "CARGO_UNSTABLE_")
+	}) {
+		return false
+	}
+	question := []string{"locate-project", "--workspace", "--message-format", "plain"}
+	if manifest := flagValue(args, "--manifest-path"); manifest != "" {
+		question = append(question, "--manifest-path", manifest)
+	}
+	manifest, err := cargoQuery(realCargo, args, question...).Output()
+	if err != nil {
+		return false
+	}
+	lock, err := os.ReadFile(filepath.Join(filepath.Dir(string(manifest)), "Cargo.lock"))
+	// Cargo cannot make a shallow clone of a local repository.
+	if err != nil || !bytes.Contains(lock, []byte("\nsource = \"git+")) || bytes.Contains(lock, []byte("\nsource = \"git+file:")) {
+		return false
+	}
+	full, shallow := gitClones()
+	return full == 0 && (shallow > 0 || cargoQuery(realCargo, args, "config", "get", "unstable").Run() != nil)
+}
+
+// gitClones counts the repositories in CARGO_HOME.
+func gitClones() (full, shallow int) {
+	clones, _ := os.ReadDir(filepath.Join(cargoHome(), "git/db"))
+	for _, clone := range clones {
+		if strings.HasSuffix(clone.Name(), "-shallow") {
+			shallow++
+		} else {
+			full++
+		}
+	}
+	return full, shallow
 }

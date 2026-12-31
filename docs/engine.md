@@ -410,7 +410,14 @@ ships, that program lists no crates, as with `--no-shims`.
 A project can have its own `RUSTC_WRAPPER`, such as `sccache`. The engine passes
 Cargo's questions about the compiler to it, but does not call it to compile. To find
 the wrapper and the target directory, the engine asks Cargo with
-`RUSTC_BOOTSTRAP=1`. The build itself does not get this variable.
+`RUSTC_BOOTSTRAP=1`. The compiler never gets this variable.
+
+If `Cargo.lock` lists Git dependencies, `cargo fetch` and builds with stubs download
+only the locked commits instead of whole histories. This needs Cargo 1.80 and a server
+that allows it, such as GitHub. Otherwise, or if `CARGO_HOME` already has whole clones
+or the project sets `RUSTC_BOOTSTRAP` or unstable Cargo options, Cargo clones as usual.
+A compiled build cannot use these clones. If it is offline and fails, the engine
+repeats the `cargo fetch` with whole ones, as for a missing program.
 
 This covers `cargo build`, `cargo install --path` and `cargo chef cook`, also with a
 toolchain such as `cargo +nightly build`, through `xx-cargo` or from a script:

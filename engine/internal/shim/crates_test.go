@@ -3,10 +3,18 @@
 package shim
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -18,6 +26,196 @@ func headOf(t *testing.T, repository string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// serveGit serves the repositories below dir. A server that is not shallow fails
+// when Cargo asks for a part of the history.
+func serveGit(t *testing.T, dir string, shallow bool) string {
+	t.Helper()
+	out, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &cgi.Handler{
+		Path: filepath.Join(strings.TrimSpace(string(out)), "git-http-backend"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + dir, "GIT_HTTP_EXPORT_ALL=1"},
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil || !shallow && bytes.Contains(body, []byte("deepen")) {
+			http.Error(w, "no shallow clones", http.StatusForbidden)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		backend.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// gitFixture is a project with a dependency on the first of two commits of a
+// repository. It returns the project and that commit. The repository is at the
+// URL that serve returns for its parent directory.
+func gitFixture(t *testing.T, changes map[string]string, serve func(dir string) string) (dir, locked string) {
+	t.Helper()
+	files := map[string]string{
+		"Cargo.toml":            "[package]\nname = \"app\"\nversion = \"1.2.3\"\n[dependencies]\nfork = { git = \"@URL@/repo\", branch = \"old\" }\n",
+		"src/lib.rs":            "",
+		"src/main.rs":           "extern crate fork;\nfn main() { println!(\"{}\", fork::value()) }\n",
+		".test/repo/Cargo.toml": "[package]\nname = \"fork\"\nversion = \"0.3.0\"\n",
+		".test/repo/src/lib.rs": "pub fn value() -> i32 { 42 }\n",
+		".test/wrapper/rustc":   "#!/bin/sh\n[ \"$*\" = -vV ] || env | grep -E '^(BOMSCAN_SHIM_|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_|CARGO_CACHE_|CARGO_PROFILE_|__CARGO|RUSTC_WRAPPER=.*bomscan)' >> \"$TEST_LOG\"\necho \"$*\" >> \"$TEST_LOG\"\nexec rustc \"$@\"\n",
+	}
+	for name, content := range changes {
+		files[name] = content
+	}
+	dir = writeCargoFixture(t, files)
+	repository := filepath.Join(dir, ".test/repo")
+	git := exec.Command("sh", "-c", `set -e
+export GIT_CONFIG_GLOBAL=/dev/null
+commit() { git add . && git -c user.name=t -c user.email=t@example.org commit -qm t; }
+git init -q && commit && git branch old
+echo 'pub fn value() -> i32 { 0 }' > src/lib.rs && commit
+git config uploadpack.allowAnySHA1InWant true # As on GitHub.`)
+	git.Dir = repository
+	if out, err := git.CombinedOutput(); err != nil {
+		t.Fatalf("git: %v\n%s", err, out)
+	}
+	manifest := filepath.Join(dir, "Cargo.toml")
+	if err := os.WriteFile(manifest, []byte(strings.Replace(files["Cargo.toml"], "@URL@", serve(filepath.Dir(repository)), 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cargoMinor(t)
+	lock := exec.Command("cargo", "generate-lockfile")
+	lock.Dir, lock.Env = dir, append(os.Environ(), "CARGO_HOME="+t.TempDir())
+	if out, err := lock.CombinedOutput(); err != nil {
+		t.Fatalf("cargo generate-lockfile: %v\n%s", err, out)
+	}
+	out, err := exec.Command("git", "-C", repository, "rev-parse", "old").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, strings.TrimSpace(string(out))
+}
+
+func clones(t *testing.T, dir string) (full, shallow int) {
+	t.Helper()
+	t.Setenv("CARGO_HOME", filepath.Join(dir, ".test/home"))
+	return gitClones()
+}
+
+// leaked matches the variables that the rustc of gitFixture logs. Older versions of Cargo
+// ask it for its version without any wrapper, so the shim cannot remove them there.
+var leaked = regexp.MustCompile(`(?m)^\w+=`)
+
+// noProxy undoes the proxy that cargoShimCommand sets.
+const noProxy = "CARGO_HTTP_PROXY="
+
+func TestCargoGetsOnlyLockedCommits(t *testing.T) {
+	if cargoMinor(t) < 80 {
+		t.Skip("needs a Cargo with shallow Git dependencies")
+	}
+	for name, calls := range map[string][][]string{
+		"build":         {{"build", "--locked"}},
+		"fetch":         {{"fetch", "--locked"}, {"build", "--locked"}},
+		"offline build": {{"fetch", "--locked"}, {"build", "--locked", "--offline"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, locked := gitFixture(t, nil, func(dir string) string { return serveGit(t, dir, true) })
+			program := filepath.Join(dir, "target/debug/app")
+			for _, args := range calls {
+				log := runCargoShim(t, dir, args, []string{program}, noProxy)
+				if compiled(log) || leaked.MatchString(log) {
+					t.Errorf("%v compiled, or rustc saw the settings of the engine:\n%s", args, log)
+				}
+			}
+			if full, shallow := clones(t, dir); full != 0 || shallow != 1 {
+				t.Errorf("Cargo made %d full and %d shallow clones", full, shallow)
+			}
+			checkouts, err := filepath.Glob(filepath.Join(dir, ".test/home/git/checkouts/*/*"))
+			if err != nil || len(checkouts) != 1 || headOf(t, checkouts[0]) != locked {
+				t.Errorf("checkouts = %v, %v, want commit %s", checkouts, err, locked)
+			}
+			wantCommit(t, program, locked)
+		})
+	}
+}
+
+func wantCommit(t *testing.T, program, commit string) {
+	t.Helper()
+	if got := readAuditPackages(t, program); !slices.Contains(got, auditPackage{Name: "fork", Version: "0.3.0", Source: "git", Revision: commit}) {
+		t.Errorf("the stub does not list commit %s: %+v", commit, got)
+	}
+}
+
+func TestCargoGetsFullClones(t *testing.T) {
+	github := func(t *testing.T, dir string) string { return serveGit(t, dir, true) }
+	for _, tc := range []struct {
+		name     string
+		files    map[string]string
+		compiler bool // The first call runs in a RUN that compiles.
+		env      []string
+		serve    func(t *testing.T, dir string) string
+	}{
+		{name: "earlier full clone", compiler: true, serve: github},
+		{name: "settings of the project", files: map[string]string{".cargo/config.toml": "[unstable]\nmtime-on-use = true\n"}, serve: github},
+		{name: "own RUSTC_BOOTSTRAP", env: []string{"RUSTC_BOOTSTRAP=1"}, serve: github},
+		{name: "local repository", serve: func(_ *testing.T, dir string) string { return "file://" + dir }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, locked := gitFixture(t, tc.files, func(dir string) string { return tc.serve(t, dir) })
+			program := filepath.Join(dir, "target/debug/app")
+			env := append(tc.env, noProxy)
+			uses := []string{program}
+			fetchUses := uses
+			if tc.compiler {
+				fetchUses = nil
+			}
+			runCargoShim(t, dir, []string{"fetch"}, fetchUses, env...)
+			runCargoShim(t, dir, []string{"build", "--offline"}, uses, env...)
+			if full, shallow := clones(t, dir); full != 1 || shallow != 0 {
+				t.Errorf("Cargo made %d full and %d shallow clones", full, shallow)
+			}
+			wantCommit(t, program, locked)
+		})
+	}
+}
+
+func TestCargoStubNeedsNoShallowClones(t *testing.T) {
+	dir, locked := gitFixture(t, nil, func(dir string) string { return serveGit(t, dir, false) })
+	program := filepath.Join(dir, "target/debug/app")
+	if log := runCargoShim(t, dir, []string{"build"}, []string{program}, noProxy, "CARGO_NET_RETRY=0"); compiled(log) {
+		t.Errorf("the shim compiled:\n%s", log)
+	}
+	wantCommit(t, program, locked)
+}
+
+// Only the questions of Cargo reach rustc. They go through the wrapper of the project.
+func TestCargoFetchKeepsProjectWrapper(t *testing.T) {
+	const wrapper = "#!/bin/sh\nenv | grep -E '^(BOMSCAN_SHIM_|RUSTC_BOOTSTRAP|CARGO_UNSTABLE_|CARGO_CACHE_)' >> \"$TEST_LOG\"\necho \"own $*\" >> \"$TEST_LOG\"\nexec \"$@\"\n"
+	for _, args := range [][]string{{"fetch"}, {"fetch", "--target", "x86_64-unknown-linux-gnu"}, {"build", "--release"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			dir, _ := gitFixture(t, map[string]string{".test/own": wrapper, ".cargo/config.toml": "[build]\nrustc-wrapper = \".test/own\"\n"},
+				func(dir string) string { return serveGit(t, dir, true) })
+			log := runCargoShim(t, dir, args, []string{filepath.Join(dir, "target/release/app")}, noProxy)
+			rustc, own := 0, 0
+			for line := range strings.Lines(log) {
+				if strings.HasSuffix(line, "-vV\n") {
+					continue
+				} else if strings.HasPrefix(line, "own ") {
+					own++
+				} else {
+					rustc++
+				}
+			}
+			if rustc != own || compiled(log) || leaked.MatchString(log) {
+				t.Errorf("%d calls of rustc, %d of the wrapper:\n%s", rustc, own, log)
+			}
+			if _, shallow := clones(t, dir); cargoMinor(t) >= 80 && shallow != 1 {
+				t.Errorf("Cargo made %d shallow clones", shallow)
+			}
+		})
+	}
 }
 
 // A build with older stubs in its cache must not take them for new ones.
