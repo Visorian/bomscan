@@ -248,11 +248,14 @@ func TestCratesProxyCachingAndIsolation(t *testing.T) {
 	// The client gets a crate that does not match the index, but nobody else does.
 	registry.broken.Store(true)
 	gamma := registry.proxy(t, cacheRoot, "repo:org/gamma")
-	if code, body := get(gamma, crate); code != http.StatusOK || body != "other bytes" {
-		t.Fatalf("mismatching crate = (%d, %q)", code, body)
-	}
-	if objects := storedObjects(t, cacheRoot, "repo:org/gamma"); len(objects) != 0 {
-		t.Fatalf("mismatching crate was stored: %v", objects)
+	for _, checksum := range []string{registry.checksum, ""} {
+		registry.checksum = checksum
+		if code, body := get(gamma, crate); code != http.StatusOK || body != "other bytes" {
+			t.Fatalf("mismatching crate = (%d, %q)", code, body)
+		}
+		if objects := storedObjects(t, cacheRoot, "repo:org/gamma"); len(objects) != 0 {
+			t.Fatalf("crate was stored for the checksum %q: %v", checksum, objects)
+		}
 	}
 }
 

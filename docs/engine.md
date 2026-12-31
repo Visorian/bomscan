@@ -758,6 +758,8 @@ There is a second cache of this kind for crates.io, also disabled by default:
 - **Use in a `RUN`:** The Cargo shim sets `CARGO_HTTP_PROXY` and `CARGO_HTTP_CAINFO`,
   so `--strict` and `--no-shims` build without the cache. Programs that Cargo
   starts, such as `cargo chef cook`, inherit the variables and use the cache too.
+  Compilers and build scripts see them as well. The password in them is useless after
+  the build.
   `CARGO_HOME`, package IDs and `Cargo.lock` are the same as without the cache, so
   offline builds, `cargo vendor` and crates in the base image work as usual.
 - **Connections:** The loopback proxy ends the TLS connections to

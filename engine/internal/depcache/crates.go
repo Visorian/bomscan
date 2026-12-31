@@ -1,6 +1,7 @@
 package depcache
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -350,7 +351,7 @@ func (p *CratesProxy) checksum(w http.ResponseWriter, r *http.Request, name, ver
 			return "unknown", true
 		}
 		if entry.Vers == version {
-			return entry.Cksum, true
+			return cmp.Or(entry.Cksum, "unknown"), true
 		}
 	}
 }
