@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"time"
 
@@ -162,9 +163,8 @@ func execGoShim(args []string) error {
 		}
 	}
 	if !hasGCFlags {
-		finalArgs = make([]string, 0, len(args)+1)
-		finalArgs = append(finalArgs, sub, "-gcflags=all=-N -l")
-		finalArgs = append(finalArgs, args[1:]...)
+		chdir, rest := splitChdir(args[1:])
+		finalArgs = slices.Concat([]string{sub}, chdir, []string{"-gcflags=all=-N -l"}, rest)
 	}
 	return unix.Exec(realGo, append([]string{realGo}, finalArgs...), os.Environ())
 }
@@ -183,13 +183,10 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	if os.Getenv("CGO_ENABLED") != "0" {
 		return false, nil
 	}
-	effective := args
-	if flags := strings.Fields(os.Getenv("GOFLAGS")); len(flags) > 0 && len(args) > 0 {
-		effective = append([]string{args[0]}, flags...)
-		effective = append(effective, args[1:]...)
-	}
+	chdir, rest := splitChdir(args[1:])
+	effective := slices.Concat(args[:1], chdir, strings.Fields(os.Getenv("GOFLAGS")), rest)
 	parsed, ok := parseGoBuildArgs(effective, true)
-	if !ok {
+	if !ok || (parsed.chdir != "" && len(chdir) == 0) {
 		return false, nil
 	}
 	implicit := parsed.outPath == ""
@@ -198,7 +195,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	}
 
 	// Query real Go env for GOVERSION and target GOARCH.
-	envCmd := exec.Command(realGo, "env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64", "GOFLAGS")
+	envCmd := exec.Command(realGo, slices.Concat([]string{"env"}, chdir, []string{"-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64", "GOFLAGS"})...)
 	envOut, err := envCmd.Output()
 	if err != nil {
 		return false, nil
