@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.1](https://github.com/Visorian/bomscan/compare/v0.12.0...v0.12.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **engine:** keep inherited files out of RUN commands ([#107](https://github.com/Visorian/bomscan/issues/107)) ([b11c10f](https://github.com/Visorian/bomscan/commit/b11c10ffb209367d95fc82c14def14cb25e80618))
+
 ## [0.12.0](https://github.com/Visorian/bomscan/compare/v0.11.0...v0.12.0) (2026-12-30)
 
 
