@@ -21,7 +21,7 @@ import (
 )
 
 // In the images of rebuildFixture, the test binary has these names.
-var fixtureTools = []string{"sh", "go", "cargo", "ldd"}
+var fixtureTools = []string{"sh", "go", "cargo", "ldd", "scanelf"}
 
 // runFixtureTool is a shell for lists such as `a > file && b || true`, or a compiler that
 // takes its answers and the program from files. So the images need no download, and what
@@ -60,6 +60,13 @@ func runFixtureTool(tool string, args []string) error {
 	case "ldd":
 		// The size stands for the list of libraries.
 		info, err := os.Stat(args[0])
+		if err == nil {
+			fmt.Println(info.Size())
+		}
+		return err
+	case "scanelf":
+		// Only for -p, which lists the programs in PATH.
+		info, err := os.Stat("/usr/bin/app")
 		if err == nil {
 			fmt.Println(info.Size())
 		}
@@ -116,6 +123,11 @@ func runFixtureTool(tool string, args []string) error {
 		case "missing":
 			if _, statErr := os.Stat(words[1]); statErr != nil {
 				err = run(words[2:])
+			}
+		case "newer":
+			input, inputErr := os.Stat(words[1])
+			if output, statErr := os.Stat(words[2]); statErr != nil || inputErr == nil && input.ModTime().After(output.ModTime()) {
+				err = run(words[3:])
 			}
 		default:
 			err = run(words)
@@ -260,6 +272,25 @@ func (f *rebuildFixture) matches(t *testing.T, worker []string, dockerfile, ran 
 	return stubs, compiled
 }
 
+// batch builds targets of one context at the same time, each to a directory with its name.
+func (f *rebuildFixture) batch(t *testing.T, dir string, targets ...string) (logs string, err error) {
+	t.Helper()
+	manifest := batchManifest{SchemaVersion: batchManifestSchema}
+	for _, target := range targets {
+		manifest.Targets = append(manifest.Targets, batchTarget{ID: target, Context: dir, Target: target, Output: filepath.Join(dir, target)})
+	}
+	raw, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "batch.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, logs, err = f.run(t, nil, "build-batch", "--syft=", "--cache", f.cache, "--manifest", path)
+	return logs, err
+}
+
 func (f *rebuildFixture) decisions(t *testing.T) int {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(f.cache, "compilers", "*"))
@@ -315,6 +346,10 @@ func TestRebuildWithCompilers(t *testing.T) {
 				f.matches(t, nil, use+shipped+"/src/target/release/app /app\n", size, 1)
 			})
 		}
+		t.Run("PATH", func(t *testing.T) {
+			f.matches(t, nil, "FROM tools AS build\nRUN go build -o /usr/bin/app .\nFROM build AS use\nENV PATH=/bin:/usr/bin\nRUN scanelf -p > /ran || true\n"+
+				shipped+"/usr/bin/app /app\n", size, 1)
+		})
 		t.Run("list of files", func(t *testing.T) {
 			// The shim cannot tell what the list has, which must not fail a build.
 			dockerfile := "FROM tools AS build\nRUN cp main list && cp main @list && ldd @list > /ran\nFROM build AS use\n"
@@ -335,6 +370,40 @@ func TestRebuildWithCompilers(t *testing.T) {
 		if data, err := os.ReadFile(f.file(t, b, "ran")); err != nil || string(data) != "ran\n" {
 			t.Fatalf("/ran is %q, %v", data, err)
 		}
+	})
+
+	t.Run("uses of Cargo", func(t *testing.T) {
+		const build = "FROM tools AS build\nRUN echo cargo\nRUN cargo build --release\n"
+		const app = "FROM scratch AS app\nCOPY --from=build /src/target/release/app /app\n"
+		const all = "FROM scratch AS all\nCOPY --from=build /src/target /target\n"
+		source := func(t *testing.T) map[string]string { return map[string]string{"main": t.Name()} }
+		check := func(t *testing.T, b isolatedBuild, name string, fetched, compiled bool) {
+			t.Helper()
+			if b.err != nil || strings.Contains(b.logs, "echo cargo") != fetched || strings.Contains(b.logs, "compiled") != compiled {
+				t.Fatalf("build: %v\n%s", b.err, b.logs)
+			}
+			if info, err := os.Stat(f.file(t, b, name)); err != nil || (info.Size() > 1<<16) != (name != "app") {
+				t.Errorf("%s is the wrong program: %v, %v", name, info, err)
+			}
+		}
+		t.Run("changed", func(t *testing.T) {
+			check(t, f.buildContext(t, nil, f.context(t, build+app, source(t))), "app", true, false)
+			check(t, f.buildContext(t, nil, f.context(t, build+"RUN echo target/release/app\n"+app, source(t))), "app", false, false)
+			check(t, f.buildContext(t, nil, f.context(t, build+all, source(t))), "target/release/app", false, true)
+		})
+		t.Run("compiled before", func(t *testing.T) {
+			check(t, f.buildContext(t, nil, f.context(t, build+all, source(t))), "target/release/app", true, true)
+			check(t, f.buildContext(t, nil, f.context(t, build+app, source(t))), "app", false, false)
+		})
+		t.Run("batch", func(t *testing.T) {
+			dir := f.context(t, strings.Replace(build, "RUN cargo", "RUN sleep 1 && cargo", 1)+app+all, source(t))
+			if logs, err := f.batch(t, dir, "app", "all"); err != nil || strings.Count(logs, "echo cargo") != 1 {
+				t.Fatalf("batch: %v\n%s", err, logs)
+			}
+			for target, name := range map[string]string{"app": "app", "all": "target/release/app"} {
+				check(t, f.buildContext(t, nil, dir, "--target", target), name, false, false)
+			}
+		})
 	})
 
 	t.Run("only what is needed", func(t *testing.T) {
@@ -397,12 +466,35 @@ func TestRebuildWithCompilers(t *testing.T) {
 			f.matches(t, nil, "FROM tools AS build\nRUN --mount=type=cache,id=stub,target=/cache missing /cache/app go build -o /cache/app . && cp /cache/app /out/app\n"+
 				"FROM build AS use\nRUN /out/app /ran\n"+shipped+"/out/app /app\n", "ran\n", 1)
 		})
+		// The first attempt empties a file of an earlier build, which is then newer than its input.
+		t.Run("changed file", func(t *testing.T) {
+			b := f.buildContext(t, nil, f.context(t, "FROM tools\nRUN --mount=type=cache,id=index,target=/cache cp main /cache/index\n", nil))
+			if b.err != nil {
+				t.Fatalf("build: %v\n%s", b.err, b.logs)
+			}
+			f.matches(t, nil, "FROM tools AS build\nRUN go build -o /out/app .\nFROM build AS use\n"+
+				"RUN --mount=type=cache,id=index,target=/cache newer /src/main /cache/index /out/app - > /cache/index || true && cp /cache/index /ran\n"+
+				shipped+"/out/app /app\n", "ran\n", 1)
+		})
 		// The key of the RUN that copies does not depend on the RUN that builds, so the second
 		// attempt still finds the snapshot with the stub.
 		t.Run("copied to a layer", func(t *testing.T) {
 			cache := "RUN --mount=type=cache,id=copied,target=/cache "
 			f.matches(t, nil, "FROM tools AS build\n"+cache+"go build -o /cache/app .\nFROM shell AS copy\nCOPY --from=build /src/main /main\n"+cache+"cp /cache/app /app\n"+
 				"FROM copy AS use\nRUN /app /ran || true\nFROM scratch\nCOPY --from=use /ran /app /\n", "ran\n", 2)
+		})
+		// A stub in another cache does not matter to a RUN that never sees it.
+		t.Run("other cache", func(t *testing.T) {
+			ours, other := "RUN --mount=type=cache,id=ours,target=/cache ", "RUN --mount=type=cache,id=other,target=/cache "
+			b := f.buildContext(t, nil, f.context(t, "FROM tools AS other\nENV NAME=other\n"+other+"go build -o /cache/app .\n"+other+"go build -o /app .\n"+
+				"FROM tools AS build\n"+ours+"go build -o /cache/app .\nFROM shell AS copy\nCOPY --from=build /src/main /main\n"+ours+"cp /cache/app /app\n"+
+				"FROM copy AS use\nRUN sleep 1 && /app /ran || true\nFROM scratch\nCOPY --from=use /ran /ran\nCOPY --from=other /app /app\n", nil))
+			if b.err != nil || strings.Count(b.logs, restarted) != 2 || strings.Contains(b.logs, "compiled other") {
+				t.Fatalf("build: %v\n%s", b.err, b.logs)
+			}
+			if data, err := os.ReadFile(f.file(t, b, "ran")); err != nil || string(data) != "ran\n" {
+				t.Fatalf("/ran is %q, %v", data, err)
+			}
 		})
 		// The other build has the lock of the cache, but no stub in it yet.
 		t.Run("stub of a running build", func(t *testing.T) {
@@ -444,7 +536,8 @@ func TestRebuildWithCompilers(t *testing.T) {
 				t.Fatalf("/ran is %q, %v\n%s", data, err, b.logs)
 			}
 		})
-		if left, err := filepath.Glob(filepath.Join(f.cache, "mounts", "*.stubs")); err != nil || len(left) > 1 {
+		// The caches partial, index and other, whose last RUN did not compile.
+		if left, err := filepath.Glob(filepath.Join(f.cache, "mounts", "*.stubs")); err != nil || len(left) > 3 {
 			t.Errorf("caches that can have stubs: %v, %v", left, err)
 		}
 	})
@@ -564,19 +657,7 @@ func TestRebuildDecision(t *testing.T) {
 	t.Run("batch", func(t *testing.T) {
 		dir := f.context(t, "FROM tools AS build\nENV NAME=batch\nRUN sleep 1 && go build -o /out/app .\nFROM scratch AS ship\nCOPY --from=build /out/app /app\n"+
 			"FROM build AS use\nRUN /out/app /ran || true\n", nil)
-		manifest := batchManifest{SchemaVersion: batchManifestSchema}
-		for _, target := range []string{"ship", "use"} {
-			manifest.Targets = append(manifest.Targets, batchTarget{ID: target, Context: dir, Target: target, Output: filepath.Join(dir, target)})
-		}
-		raw, err := json.Marshal(manifest)
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, "batch.json")
-		if err := os.WriteFile(path, raw, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, logs, err := f.run(t, nil, "build-batch", "--syft=", "--cache", f.cache, "--manifest", path); err != nil || strings.Count(logs, "compiled batch") != 1 {
+		if logs, err := f.batch(t, dir, "ship", "use"); err != nil || strings.Count(logs, "compiled batch") != 1 {
 			t.Fatalf("batch: %v\n%s", err, logs)
 		}
 		for target, compiled := range map[string]bool{"ship": false, "use": true} {

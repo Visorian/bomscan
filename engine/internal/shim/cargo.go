@@ -160,7 +160,7 @@ func tryCargoStub(realCargo string, args, env []string) bool {
 		}
 		output = filepath.Join(targetDir, binary.Platform, profile, binary.Target.Name)
 	}
-	if _, err := os.Lstat(output); !os.IsNotExist(err) || !uses.onlyBinary(output, written, graph.hasLocalBuildScript()) {
+	if _, err := os.Lstat(output); !os.IsNotExist(err) || markUses() != nil || !uses.onlyBinary(output, written, graph.hasLocalBuildScript()) {
 		return false
 	}
 

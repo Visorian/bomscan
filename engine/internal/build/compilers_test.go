@@ -31,7 +31,7 @@ func TestDecisionsOfParallelBuildsAreMerged(t *testing.T) {
 	}
 }
 
-func TestRemoveSinceKeepsOlderFiles(t *testing.T) {
+func TestRemoveSinceKeepsFilesWithOldContent(t *testing.T) {
 	directory := t.TempDir()
 	name := func(name string) string { return filepath.Join(directory, name) }
 	write := func(names ...string) (err error) {
@@ -40,7 +40,7 @@ func TestRemoveSinceKeepsOlderFiles(t *testing.T) {
 		}
 		return err
 	}
-	if err := write("touched", "mode", "old/linked"); err != nil {
+	if err := write("changed", "mode", "old/linked"); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(20 * time.Millisecond) // The clock of a filesystem can have steps of 10 ms.
@@ -49,13 +49,14 @@ func TestRemoveSinceKeepsOlderFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := errors.Join(
-		os.Chtimes(name("touched"), time.Now(), time.Now()), os.Chmod(name("mode"), 0o600), os.Link(name("old/linked"), name("link")),
-		write("partial", "old/partial", "new/partial"),
+		os.Chmod(name("mode"), 0o600), os.Link(name("old/linked"), name("link")),
+		write("changed", "partial", "old/partial", "new/partial", "extracted"),
+		os.Chtimes(name("extracted"), time.Unix(0, 0), time.Unix(0, 0)),
 		removeSince([]string{directory}, start),
 	); err != nil {
 		t.Fatal(err)
 	}
-	for file, want := range map[string]bool{"touched": true, "mode": true, "old/linked": true, "partial": false, "old/partial": false, "new": false} {
+	for file, want := range map[string]bool{"mode": true, "old/linked": true, "link": true, "changed": false, "extracted": false, "partial": false, "old/partial": false, "new": false} {
 		if _, err := os.Stat(name(file)); (err == nil) != want {
 			t.Errorf("%s: kept %t, want %t", file, err == nil, want)
 		}

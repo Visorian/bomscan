@@ -27,6 +27,9 @@ var (
 	elfReader = regexp.MustCompile(`([/\w.-]*)\b(` + strings.Join(ELFReaders, "|") + `|ld-linux|ld-musl)\b`)
 	// Each of these can start a tool with another PATH.
 	otherPath = regexp.MustCompile(`\bPATH=|\benv\s+-|\bsudo\b|\bsu\b|sh\s+-\w*l|--login\b`)
+	// With --path, --ldpath and --from, scanelf takes files from other places than its
+	// arguments. The letters in the first brackets start the value of an option.
+	scanelfSearch = regexp.MustCompile(`^(-[^-zskNFoEMO]*[plf]|--(pat|ld|fr))`)
 )
 
 // BypassesReaders reports whether a command names one of these tools in a way that can
@@ -52,15 +55,22 @@ func readersBypassShim() bool {
 
 const (
 	stubFile   = "stub-"
+	usesFile   = "uses-"
 	reportFile = "needs-"
 )
 
 // markStub tells the engine that the RUN is about to write a stub.
-func markStub() error {
+func markStub() error { return mark(stubFile) }
+
+// markUses tells the engine that the RUN is about to look at its CargoUses, so its result
+// depends on them.
+func markUses() error { return mark(usesFile) }
+
+func mark(name string) error {
 	if !inRun() {
 		return nil
 	}
-	return note(stubFile)
+	return note(name)
 }
 
 func inRun() bool {
@@ -77,17 +87,18 @@ func note(name string) error {
 }
 
 // ReadState reads what the shims of a RUN left in its StateMountDir: whether it wrote
-// a stub, and the IDs of the RUNs whose programs a command needed. An ID is empty if
-// the shim could not tell.
-func ReadState(dir string) (stubbed bool, needs []string, err error) {
+// a stub, whether it looked at its CargoUses, and the IDs of the RUNs whose programs a
+// command needed. An ID is empty if the shim could not tell.
+func ReadState(dir string) (stubbed, readUses bool, needs []string, err error) {
 	entries, err := os.ReadDir(dir)
 	for _, entry := range entries {
 		if id, ok := strings.CutPrefix(entry.Name(), reportFile); ok {
 			needs = append(needs, id[:max(0, strings.LastIndex(id, "-"))])
 		}
 		stubbed = stubbed || strings.HasPrefix(entry.Name(), stubFile)
+		readUses = readUses || strings.HasPrefix(entry.Name(), usesFile)
 	}
-	return stubbed, needs, err
+	return stubbed, readUses, needs, err
 }
 
 // needProgram reports that a command needs the program behind a stub. The engine then
@@ -120,11 +131,14 @@ func execELFReader(name string, args []string) error {
 // inspect reports the stubs that an argument of an ELF reader names. Only scanelf
 // searches directories.
 func inspect(reader, arg string) error {
+	unknown := reader == "scanelf" && scanelfSearch.MatchString(arg)
 	if list, ok := strings.CutPrefix(arg, "@"); ok {
-		if _, err := os.Stat(list); err == nil {
-			// The list can name anything, so only the engine knows if that can be a stub.
-			return note(reportFile + "-")
-		}
+		_, err := os.Stat(list)
+		unknown = err == nil
+	}
+	if unknown {
+		// The files can be anything, so only the engine knows if one can be a stub.
+		return note(reportFile + "-")
 	}
 	info, err := os.Stat(arg)
 	if err != nil {

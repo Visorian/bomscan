@@ -85,9 +85,10 @@ const (
 	// only after the RUN. Engines before it would take such a result for compiled
 	// programs. Bump it when the stubs or their reports change.
 	stubMarker = "stub-v1"
-	// cargoStubMarker is in the key of a RUN that may stub its Cargo command,
-	// followed by what decides it. Bump it when the Cargo stub changes.
-	cargoStubMarker = "cargostub-v1"
+	// cargoStubMarker is in the key of a RUN that may stub its Cargo command. What the
+	// recipe uses is only in the key of a result that depends on it. Bump it when the
+	// Cargo stub changes.
+	cargoStubMarker = "cargostub-v2"
 )
 
 type Options struct {
@@ -252,6 +253,8 @@ type state struct {
 	// SawStubs is true if the RUN of this state had a cache mount with stubs, which it
 	// can have copied.
 	SawStubs bool `json:",omitempty"`
+	// readUses is true if the RUN of this state looked at its shim.CargoUses.
+	readUses bool
 	// Stubs are the RUNs whose stubs Layers can contain.
 	Stubs []stubSource `json:"-"`
 }
@@ -1160,7 +1163,7 @@ func pathsOverlap(a, b string) bool {
 
 func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, runID string, cargoUses *shim.CargoUses, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
-	s.Remapped, s.StubID, s.SawStubs = 0, "", false
+	s.Remapped, s.StubID, s.SawStubs, s.readUses = 0, "", false, false
 	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
 		if _, isArg := command.(*instructions.ArgCommand); !isArg {
@@ -1348,7 +1351,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			keyData += "\n" + sbomShimMarker
 			shims = true
 			if cargoUses != nil {
-				keyData += fmt.Sprintf("\n%s:%t%q%t%q", cargoStubMarker, cargoUses.Shipped, cargoUses.Copies, cargoUses.Later, cargoUses.Named)
+				keyData += "\n" + cargoStubMarker
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
@@ -1426,14 +1429,22 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	if mutate == nil {
 		return s, false, nil
 	}
+	// Only the RUN tells which of these keys its result gets.
+	stubKey, usesKey := s.Key, s.Key
+	if shims {
+		stubKey = key(keyData + "\n" + stubMarker)
+		usesKey = stubKey
+		if cargoUses != nil {
+			usesKey = key(keyData + fmt.Sprintf("\n%s:%t%q%t%q", stubMarker, cargoUses.Shipped, cargoUses.Copies, cargoUses.Later, cargoUses.Named))
+		}
+	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)
-	stubKey := key(keyData + "\n" + stubMarker)
-	stubDirectory := filepath.Join(e.options.Cache, "snapshots", stubKey)
-	find := func() (state, string, error) {
-		cached, err := e.readSnapshot(s.Key)
-		if shims && errors.Is(err, os.ErrNotExist) {
-			cached, err = e.readSnapshot(stubKey)
-			return cached, stubDirectory, err
+	find := func() (cached state, directory string, err error) {
+		for _, key := range slices.Compact([]string{s.Key, stubKey, usesKey}) {
+			directory = filepath.Join(e.options.Cache, "snapshots", key)
+			if cached, err = e.readSnapshot(key); !errors.Is(err, os.ErrNotExist) {
+				break
+			}
 		}
 		return cached, directory, err
 	}
@@ -1445,7 +1456,8 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		fmt.Fprintf(e.log, "  cached %s\n", command.Name())
 		return cached, false, nil
 	}
-	return e.options.Batch.runStepSingleflight(ctx, e.options.Cache, s.Key, func() (_ state, missed bool, err error) {
+	// Targets of a batch can use different files of the same stage.
+	return e.options.Batch.runStepSingleflight(ctx, e.options.Cache, usesKey, func() (_ state, missed bool, err error) {
 		unlock, err := cachefs.Lock(ctx, filepath.Join(e.options.Cache, "locks", s.Key))
 		if err != nil {
 			return s, false, err
@@ -1548,9 +1560,12 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			mounted = false
 		}
 
-		if s.StubID != "" || s.SawStubs {
-			s.Key, directory = stubKey, stubDirectory
+		if s.readUses {
+			s.Key = usesKey
+		} else if s.StubID != "" || s.SawStubs {
+			s.Key = stubKey
 		}
+		directory = filepath.Join(e.options.Cache, "snapshots", s.Key)
 		layer := filepath.Join(directory, "upper")
 		if e.options.Layers == kernel.LayersCopy {
 			s.Layers = []string{layer}
@@ -1841,7 +1856,7 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-// run executes a RUN. It sets s.StubID and s.SawStubs.
+// run executes a RUN. It sets s.StubID, s.SawStubs and s.readUses.
 func (e *engine) run(ctx context.Context, root string, s *state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, runID string, cargoUses *shim.CargoUses) error {
 	if _, _, err := e.userIDs(root, s.Config.User); err != nil {
 		return err
@@ -1991,10 +2006,11 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 	}
 	err = kernel.Run(runCtx, spec, e.log)
 	if stateDir != "" {
-		stubbed, needs, stateErr := shim.ReadState(stateDir)
+		stubbed, readUses, needs, stateErr := shim.ReadState(stateDir)
 		if stateErr != nil {
 			return errors.Join(err, stateErr)
 		}
+		s.readUses = readUses
 		if stubbed {
 			s.StubID = e.stubID(runID)
 			e.noteStubs(runID, *s)

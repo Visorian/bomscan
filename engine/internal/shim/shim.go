@@ -272,8 +272,9 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 			return false, nil
 		}
 	} else {
-		// Like go build, replace a file, which can have hard links and another mode.
-		if info, err := os.Lstat(absOut); err == nil && info.Mode().IsRegular() && os.Remove(absOut) != nil {
+		// Like go build, replace a link, or a file with hard links or another mode, but
+		// not /dev/null.
+		if info, err := os.Lstat(absOut); err == nil && info.Mode().Type()&^os.ModeSymlink == 0 && os.Remove(absOut) != nil {
 			return false, nil
 		}
 		if err := os.WriteFile(absOut, elf, 0o755); err != nil {

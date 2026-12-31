@@ -269,6 +269,18 @@ func TestGoStubReadsFlagsLikeGo(t *testing.T) {
 	if stub, err := os.Stat("stub"); err != nil || stub.Mode()&0o100 == 0 {
 		t.Errorf("kept the mode of the old file: %v, %v", stub, err)
 	}
+	if err := errors.Join(os.Remove("stub"), os.Symlink("other-name", "stub")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "-buildvcs=false", "-o", "stub", "."}); !ok || err != nil {
+		t.Errorf("symlink: handled=%t err=%v", ok, err)
+	}
+	if old, err := os.Stat("other-name"); err != nil || old.Size() != 0 {
+		t.Errorf("wrote through a symlink: %v, %v", old, err)
+	}
+	if stub, err := os.Lstat("stub"); err != nil || !stub.Mode().IsRegular() {
+		t.Errorf("kept the symlink: %v, %v", stub, err)
+	}
 	// Go takes a flag after a package for another package.
 	if ok, err := tryGoBuildStub("go", []string{"build", ".", "-o", "stub"}); ok || err != nil {
 		t.Errorf("flag after a package: handled=%t err=%v", ok, err)
@@ -303,6 +315,18 @@ func TestReadersReportStubs(t *testing.T) {
 	} {
 		if err := inspect(tc.reader, filepath.Join(dir, tc.arg)); (err != nil) != tc.want {
 			t.Errorf("%s %s: %v", tc.reader, tc.arg, err)
+		}
+	}
+	// Outside of a RUN, a report is an error.
+	for arg, want := range map[string]bool{
+		"-p": true, "-l": true, "-Rp": true, "-qlB": true, "-f": true, "--path": true, "--ldpath": true, "--from=list": true,
+		"-R": false, "-F%p": false, "-qF%p": false, "-n": false, "--needed": false, "--format=%p": false, "--recursive": false, "-": false,
+	} {
+		if err := inspect("scanelf", arg); (err != nil) != want {
+			t.Errorf("scanelf %s: %v", arg, err)
+		}
+		if err := inspect("ldd", arg); err != nil {
+			t.Errorf("ldd %s: %v", arg, err)
 		}
 	}
 }

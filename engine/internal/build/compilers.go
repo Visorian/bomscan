@@ -113,7 +113,7 @@ func (e *engine) compilersFor(run string, s state, command instructions.Command,
 	if failure.sawStubs {
 		stubs = append(stubs, stubSource{run: run})
 	}
-	add := func(match func(stubSource) bool) {
+	add := func(stubs []stubSource, match func(stubSource) bool) {
 		for _, stub := range stubs {
 			if match(stub) && !e.compiles(stub.run) && !slices.Contains(runs, stub.run) {
 				runs = append(runs, stub.run)
@@ -121,20 +121,21 @@ func (e *engine) compilersFor(run string, s state, command instructions.Command,
 		}
 	}
 	copied := func(stub stubSource) bool { return stub.id == "" }
+	all := stubs
 	if slices.ContainsFunc(stubs, copied) {
 		e.shimMu.Lock()
-		stubs = append(stubs, e.stubs...)
+		all = slices.Concat(stubs, e.stubs)
 		e.shimMu.Unlock()
 	}
 	if len(failure.needs) > 0 && !slices.Contains(failure.needs, "") {
-		add(func(stub stubSource) bool { return slices.Contains(failure.needs, stub.id) })
+		add(all, func(stub stubSource) bool { return slices.Contains(failure.needs, stub.id) })
 		if len(runs) == 0 {
 			// That RUN compiles already, but another one still has a copy of the stub.
-			add(copied)
+			add(stubs, copied)
 		}
 	}
 	if len(runs) == 0 {
-		add(func(stubSource) bool { return true })
+		add(all, func(stubSource) bool { return true })
 	}
 	return runs
 }
@@ -288,7 +289,7 @@ func stopOnReport(ctx context.Context, stop context.CancelFunc, stateDir string,
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if stubbed, needs, _ := shim.ReadState(stateDir); len(needs) > 0 && (stubbed || exposed) {
+			if stubbed, _, needs, _ := shim.ReadState(stateDir); len(needs) > 0 && (stubbed || exposed) {
 				stop()
 				return
 			}
@@ -338,9 +339,9 @@ func removeStubs(cacheMounts []string) error {
 	return nil
 }
 
-// removeSince deletes what a failed attempt created in cache mounts, so that no later RUN
-// takes a partial result for a finished one. Older files stay, even if the attempt changed
-// them. The caller holds the locks of the caches.
+// removeSince deletes the files that a failed attempt created or wrote to in cache mounts,
+// so that no later RUN takes a partial result for a finished one. A build has to work
+// without them, since a cache can be empty. The caller holds the locks of the caches.
 func removeSince(cacheMounts []string, start unix.StatxTimestamp) error {
 	since := func(t unix.StatxTimestamp) bool {
 		return t.Sec > start.Sec || t.Sec == start.Sec && t.Nsec >= start.Nsec
@@ -351,14 +352,15 @@ func removeSince(cacheMounts []string, start unix.StatxTimestamp) error {
 				return err
 			}
 			var stat unix.Statx_t
-			if err := unix.Statx(unix.AT_FDCWD, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_CTIME|unix.STATX_BTIME, &stat); err != nil {
+			if err := unix.Statx(unix.AT_FDCWD, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_MTIME|unix.STATX_CTIME|unix.STATX_BTIME, &stat); err != nil {
 				return err
 			}
 			created := stat.Btime
 			if stat.Mask&unix.STATX_BTIME == 0 {
 				created = stat.Ctime // The filesystem does not tell, so delete too much.
 			}
-			if !since(created) {
+			// The time of a directory also changes with its entries.
+			if !since(created) && (entry.IsDir() || !since(stat.Mtime)) {
 				return nil
 			}
 			if err := os.RemoveAll(name); err != nil || !entry.IsDir() {

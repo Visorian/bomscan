@@ -128,24 +128,24 @@ func TestCacheKeysDependOnTheEscapeCharacter(t *testing.T) {
 	}
 }
 
-// The Cargo stub depends on what later stages copy, so two recipes that differ
-// only there must not share the snapshot of the RUN.
-func TestCargoStubCacheKeyDependsOnUses(t *testing.T) {
-	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN cargo build --release\n"))
+// An earlier RUN that names Cargo, such as cargo fetch, must not run again because a later
+// stage copies something else.
+func TestCacheKeyDoesNotDependOnCargoUses(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN cargo fetch\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &engine{options: Options{Cache: t.TempDir()}, recipe: parsed, warmCheckOnly: true}
 	keys := make(map[string]bool)
-	for _, uses := range []*shim.CargoUses{nil, {}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}, {Later: true}, {Later: true, Named: []string{"target"}}} {
+	for _, uses := range []*shim.CargoUses{{}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}, {Later: true}, {Later: true, Named: []string{"target"}}} {
 		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", uses, true)
 		if !errors.Is(err, errWarmMiss) {
 			t.Fatal(err)
 		}
 		keys[s.Key] = true
 	}
-	if len(keys) != 7 {
-		t.Errorf("7 different uses gave %d snapshot keys", len(keys))
+	if len(keys) != 1 {
+		t.Errorf("one RUN has %d snapshot keys", len(keys))
 	}
 }
 
