@@ -2,6 +2,7 @@ package build
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +72,9 @@ func TestSliceCargoUses(t *testing.T) {
 	taken := func(sources ...string) *shim.CargoUses {
 		return &shim.CargoUses{Copies: append([]string{binary}, sources...)}
 	}
-	unknown := &shim.CargoUses{Copies: []string{binary}, Shipped: true}
+	named := func(sources ...string) *shim.CargoUses {
+		return &shim.CargoUses{Copies: slices.Sorted(slices.Values(append(sources, binary))), Shipped: true}
+	}
 	for _, tc := range []struct {
 		name, dockerfile string
 		strict, noShims  bool
@@ -101,13 +104,20 @@ func TestSliceCargoUses(t *testing.T) {
 		{name: "variable copy", dockerfile: "RUN cargo build --release\nFROM scratch\nARG DIR=/src\nCOPY --from=builder $DIR/target/release/app /\n", want: &shim.CargoUses{Shipped: true}},
 		{name: "whole stage", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder / /\n", want: &shim.CargoUses{Shipped: true}},
 
-		{name: "unknown command", dockerfile: "RUN cargo build --release && ./check.sh\n" + final, want: unknown},
-		{name: "unknown command in a pipe", dockerfile: "RUN cargo build --release && ls | tee log\n" + final, want: unknown},
-		{name: "unknown command in a substitution", dockerfile: "RUN cargo build --release && echo \"$(cat notes)\"\n" + final, want: unknown},
-		{name: "unknown command in backticks", dockerfile: "RUN cargo build --release && echo `cat notes`\n" + final, want: unknown},
+		{name: "unknown command", dockerfile: "RUN cargo build --release && ./check.sh\n" + final, want: named()},
+		{name: "unknown command in a pipe", dockerfile: "RUN cargo build --release && ls | tee log\n" + final, want: named("log")},
+		{name: "unknown command in a substitution", dockerfile: "RUN cargo build --release && echo \"$(cat notes)\"\n" + final, want: named("notes")},
+		{name: "unknown command in backticks", dockerfile: "RUN cargo build --release && echo `cat notes`\n" + final, want: named("notes")},
+		{name: "search for build output", dockerfile: "RUN cargo build --release && find target/release/build -name '*.so' -exec cp {} dist/ \\;\n" + final,
+			want: named("*.so", "cp", "dist", "target/release/build", "{}")},
+		{name: "search from the project", dockerfile: "RUN cargo build --release\nRUN find . -type f\n" + final, want: named(".", "f")},
+		{name: "list of build output", dockerfile: "RUN cargo build --release && ls target/release && ls target/release/build/*/out/*.so | xargs cp -t /out\n" + final,
+			want: named("/out", "cp", "target/release/build/*/out/*.so")},
+		{name: "loop over build output", dockerfile: "RUN cargo build --release && for f in target/release/build/*/out; do cp $f/x.so /out; done\n" + final,
+			want: named("/out", "cp", "f", "in", "target/release/build/*/out")},
 		{name: "unknown source", dockerfile: "RUN cargo build --release && cp $FILE /app\n" + final, want: &shim.CargoUses{Copies: []string{"*", binary}, Shipped: true}},
 		{name: "source outside of the project", dockerfile: "RUN cargo build --release && cp ../notes /app\n" + final, want: &shim.CargoUses{Copies: []string{"../notes", binary}, Shipped: true}},
-		{name: "option for the destination", dockerfile: "RUN cargo build --release && cp -t /out notes\n" + final, want: unknown},
+		{name: "option for the destination", dockerfile: "RUN cargo build --release && cp -t /out notes\n" + final, want: named("/out", "notes")},
 		{name: "options of install", dockerfile: "RUN cargo build --release && install -Dm755 -o root -m 0755 a b /out/\n" + final, want: taken("a", "b")},
 		{name: "directory", dockerfile: "RUN cargo build --release && cd crates/app && cp notes /app && cd /srv && cp log /log\n" + final, want: &shim.CargoUses{Copies: []string{binary, "/srv/log", "crates/app/notes"}}},
 		{name: "unknown directory", dockerfile: "RUN cargo build --release && cd $DIR && cp notes /app\n" + final, want: &shim.CargoUses{Copies: []string{"*/notes", binary}, Shipped: true}},
@@ -115,7 +125,7 @@ func TestSliceCargoUses(t *testing.T) {
 		{name: "source above an unknown directory", dockerfile: "RUN cargo build --release && cp $DIR/../notes /app\n" + final, want: &shim.CargoUses{Copies: []string{"*", binary}, Shipped: true}},
 		{name: "later RUN", dockerfile: "RUN cargo build --release\nRUN set -e; \\\n  cp \"target/release/app\" /app\n" + final, want: taken("target/release/app")},
 		{name: "later heredoc", dockerfile: "RUN cargo build --release\nRUN <<EOF\ncp target/release/*.so /out || true\nEOF\n" + final, want: taken("target/release/*.so")},
-		{name: "RUN in a stage built from this one", dockerfile: "RUN cargo build --release\nFROM builder AS mid\nRUN dir=target/debug sh check.sh\nFROM scratch\nCOPY --from=mid " + binary + " /app\n", want: unknown},
+		{name: "RUN in a stage built from this one", dockerfile: "RUN cargo build --release\nFROM builder AS mid\nRUN dir=target/debug sh check.sh\nFROM scratch\nCOPY --from=mid " + binary + " /app\n", want: named("check.sh")},
 		{name: "cleanup", dockerfile: "RUN cargo build --release && rm -rf target/release/deps\nRUN cargo clean --release\n" + final, want: copied},
 		{name: "two builds", dockerfile: "RUN cargo build && cp target/debug/x /x; cargo build --release\n" + final, want: taken("target/debug/x")},
 		{name: "RUN before Cargo", dockerfile: "RUN ./clean.sh target\nRUN cargo build --release\n" + final, want: copied},

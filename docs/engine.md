@@ -437,14 +437,17 @@ Cargo compiles as usual in these cases:
 - `rustc` gets an argument that the engine cannot handle, such as `--print` in
   `RUSTFLAGS`.
 - A later command or stage copies the output of a build script from the target
-  directory.
+  directory, or `find` searches that directory.
 - The project has a build script of its own, and the script could write a file that a
   later command uses, a later stage copies or the final image contains. Programs that
-  Cargo writes do not count, unless a real build already left a file at that path.
+  Cargo writes do not count, unless the path ends in a wildcard or a real build
+  already left a file there.
   The engine knows what common commands such as `cp`, `mv` and `strip` use. It
   assumes that any other command can use every file.
 - A script of the recipe runs Cargo, so the `RUN` does not name it, and the project
   has a build script of its own.
+- The registry of a crate is not certain. The crate is vendored or from a private
+  registry or mirror, and `Cargo.lock` does not have it.
 - Cargo is older than 1.53 and the environment does not set `RUSTC_WRAPPER`.
 
 If the engine finds such a case during the build, it removes the files it wrote and

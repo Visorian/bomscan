@@ -29,8 +29,6 @@ const (
 	envCargoInstall = "BOMSCAN_SHIM_CARGO_INSTALL"
 	// envCargoTarget is the target directory. Cargo can compile in another one.
 	envCargoTarget = "BOMSCAN_SHIM_CARGO_TARGET"
-	// envCargoMirror is set if Cargo takes the crates of crates.io from elsewhere.
-	envCargoMirror = "BOMSCAN_SHIM_CARGO_MIRROR"
 	// envRustcWrapper is the wrapper of the project, if it has one.
 	envRustcWrapper = "BOMSCAN_SHIM_RUSTC_WRAPPER"
 	// rustcWrapper is the name of the shim that Cargo runs instead of rustc. It is
@@ -59,7 +57,8 @@ func execCargoShim(args []string) error {
 	}
 	env := os.Environ()
 	command, local := cargoCommand(args)
-	if command == "build" || command == "install" || command == "chef" {
+	builds := command == "build" || command == "install" || command == "chef"
+	if builds {
 		defaults := map[string]string{
 			"CARGO_PROFILE_RELEASE_OPT_LEVEL":     "0",
 			"CARGO_PROFILE_RELEASE_LTO":           "false",
@@ -78,7 +77,21 @@ func execCargoShim(args []string) error {
 			return err
 		}
 	}
-	return unix.Exec(realCargo, append([]string{realCargo}, args...), env)
+	if !builds {
+		return unix.Exec(realCargo, append([]string{realCargo}, args...), env)
+	}
+	cmd := exec.Command(realCargo, args...)
+	cmd.Env = env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = cmd.Run()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		// The project can need its own profile, which the engine uses in the next attempt.
+		if err := markStub(); err != nil {
+			return err
+		}
+		os.Exit(exit.ExitCode())
+	}
+	return err
 }
 
 // cargoCommand returns the subcommand, and whether it only builds programs of the
@@ -243,7 +256,6 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	if err != nil {
 		return false, nil
 	}
-	mirror := cargoQuery(realCargo, args, "config", "get", "source.crates-io.replace-with").Run() == nil
 	// The name tells the engine that the RUN has stubs, also if Cargo finds fresh ones.
 	report, err := os.MkdirTemp(dir, stubFile)
 	if err != nil {
@@ -264,7 +276,7 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	// script that is fresh for one recipe can write what another one copies.
 	stubID := fmt.Sprintf("%s %t %q", rustcStubID, uses.Shipped, uses.Copies)
 	cmd.Env = append(env, "RUSTC_WRAPPER="+wrapper, envRustcWrapper+"="+own, envCargoReport+"="+report, envCargoInstall+"="+installDir,
-		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv), fmt.Sprintf("%s=%t", envCargoMirror, mirror),
+		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv),
 		// A cached answer of rustc does not depend on the wrapper of the project.
 		"CARGO_CACHE_RUSTC_INFO=0", "__CARGO_DEFAULT_LIB_METADATA="+stubID)
 	if err = cmd.Run(); errors.Is(err, exec.ErrWaitDelay) {

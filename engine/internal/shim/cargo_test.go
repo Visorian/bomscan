@@ -214,7 +214,7 @@ func TestCargoStubListsCratesWithoutCompiling(t *testing.T) {
 		{name: "shipped stage", changes: noBuildScripts, args: release, uses: CargoUses{Shipped: true}, want: noHelper},
 		{name: "existing output", changes: map[string]string{"target/release/app": "old", "dep/Cargo.toml": noBuildScripts["dep/Cargo.toml"]}, args: release, want: noHelper},
 		{name: "target directory", outputs: []string{"out/release/app"}, args: append(release, "--target-dir", "out"), want: want},
-		{name: "wildcard", args: release, uses: CargoUses{Copies: []string{"target/release/a*"}}, want: want},
+		{name: "wildcard", changes: noBuildScripts, args: release, uses: CargoUses{Copies: []string{"target/release/a*"}}, want: noHelper},
 		{name: "two binaries", outputs: []string{"target/release/app", "target/release/other"}, changes: map[string]string{"src/bin/other.rs": "fn main() {}\n"}, args: release, want: want},
 		{name: "cdylib", outputs: []string{"target/release/app", "target/release/libapp.so"}, changes: map[string]string{"Cargo.toml": cargoManifest + "[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n"}, args: release, want: want},
 		// Cargo passes all types of the library to rustc, although only the program needs it.
@@ -271,6 +271,7 @@ func TestCargoShimCompiles(t *testing.T) {
 		{name: "copied build directory", uses: &CargoUses{Copies: []string{"target/release/build"}}},
 		{name: "copied target directory", uses: &CargoUses{Copies: []string{"target"}}},
 		{name: "wildcard for a build directory", uses: &CargoUses{Copies: []string{"target/release/*"}}},
+		{name: "wildcard that a generated file matches", changes: script(`std::fs::write("target/release/app.json", "").unwrap()`), uses: &CargoUses{Copies: []string{"target/release/app*"}}},
 		{name: "generated file", changes: script(`std::fs::write("assets/index.html", "new").unwrap()`), uses: &CargoUses{Copies: []string{"assets/index.html"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -312,6 +313,32 @@ func TestCargoShimCompiles(t *testing.T) {
 				t.Error(err)
 			}
 		})
+	}
+}
+
+// Cargo compiles a build script for the host, but runs it in the directory of the target.
+func TestBuildScriptOfDependency(t *testing.T) {
+	dir := t.TempDir()
+	crate := filepath.Join(dir, "registry/src/index.crates.io-1949cf8c6b5b557f/zstd-sys-2.0.0")
+	for name, want := range map[string]bool{
+		"release/build/zstd-sys-*/out/lib.a":      true,
+		"x86_64-unknown-linux-musl/release":       true,
+		"x86_64-unknown-linux-musl/release/build": true,
+		"*/release/build/*/out/*.so":              true,
+		"release/app*":                            false,
+		"x86_64-unknown-linux-musl/release/app":   false,
+		"*/release/app":                           false,
+	} {
+		uses, err := json.Marshal(CargoUses{Copies: []string{filepath.Join(dir, "target", name)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(EnvCargoUses, string(uses))
+		for _, outDir := range []string{"target/release/build/zstd-sys-0123", "target/release/build/zstd-sys/0123/out"} {
+			if err := buildScriptUses(crate, filepath.Join(dir, outDir)); (err != nil) != want {
+				t.Errorf("%s in %s: %v", name, outDir, err)
+			}
+		}
 	}
 }
 
@@ -815,10 +842,25 @@ func TestRegistryInstallCompiles(t *testing.T) {
 	runProgram(t, filepath.Join(dir, ".test/home/bin/tool"), "0\n")
 }
 
+// The directory of a vendored crate does not tell which registry it is from.
+func TestCargoCompilesWithUnknownSource(t *testing.T) {
+	files := maps.Clone(installFixture)
+	for _, name := range []string{"old", "new", "extra"} {
+		files["vendor/"+name+"/.cargo-checksum.json"] = `{"files":{},"package":"00"}`
+	}
+	dir := writeCargoFixture(t, files)
+	if log := runCargoShim(t, dir, []string{"install", "--path", "."}, &CargoUses{Copies: []string{filepath.Join(dir, ".test/home/bin/app")}}); !compiled(log) {
+		t.Errorf("Cargo did not compile:\n%s", log)
+	}
+	runProgram(t, filepath.Join(dir, ".test/home/bin/app"), "42\n")
+}
+
 // An install before Cargo 1.100 selects versions that Cargo.lock does not have. The
-// directory of a crate from a mirror does not name crates.io.
+// directory of a crate from a mirror does not name crates.io, but a locked crate from
+// there does.
 func TestCargoInstallStubFromMirror(t *testing.T) {
 	files := maps.Clone(installFixture)
+	files["Cargo.toml"] = strings.Replace(files["Cargo.toml"], "picked = \"1\"\n", "picked = \"1\"\nextra = \"2\"\n", 1)
 	files[".cargo/config.toml"] = "[source.crates-io]\nreplace-with = \"mirror\"\n[source.mirror]\nlocal-registry = \"mirror\"\n"
 	for _, c := range []struct{ dir, name, version, deps, index string }{
 		{"old", "picked", "1.1.0", "", "pi/ck/picked"},
@@ -851,7 +893,7 @@ func TestCargoInstallStubFromMirror(t *testing.T) {
 	}
 	want := []string{"extra@2.0.0", "picked@1.2.0"}
 	if cargoMinor(t) >= 100 {
-		want = []string{"picked@1.1.0"}
+		want = []string{"extra@2.0.0", "picked@1.1.0"}
 	}
 	var got []string
 	for _, pkg := range readAuditPackages(t, output) {
@@ -921,9 +963,9 @@ version = "0.1.0"
 	for directory, want := range map[string]string{
 		"/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230": "crates.io",
 		"/usr/local/cargo/registry/src/github.com-1ecc6299db9ec823/serde-1.0.100":      "crates.io",
-		"/usr/local/cargo/registry/src/crates.example.org-0123456789abcdef/a-1.0.0":    "registry",
+		"/usr/local/cargo/registry/src/crates.example.org-0123456789abcdef/a-1.0.0":    "",
 		"/usr/local/cargo/git/checkouts/fork-0123456789abcdef/0123456/crates/fork":     "git",
-		filepath.Join(dir, "registry"): "crates.io",
+		filepath.Join(dir, "registry"): "",
 		filepath.Join(dir, "git"):      "git",
 		"/src/app":                     "local",
 	} {

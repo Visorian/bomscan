@@ -197,12 +197,20 @@ func takenPaths(script string) (paths []string, known bool) {
 		for i := 0; i < len(args); i++ {
 			if slices.Contains([]string{"-g", "-m", "-o"}, args[i]) {
 				i++
-			} else if !strings.HasPrefix(args[i], "-") {
+			} else if !strings.HasPrefix(args[i], "-") && args[i] != "\\" {
 				files = append(files, args[i])
 			}
 		}
 		switch name {
-		case "apk", "apt", "apt-get", "cargo", "chmod", "chown", "echo", "ls", "mkdir", "rm", "set", "strip", "true", "uname", "xx-cargo", "xx-verify":
+		case "apk", "apt", "apt-get", "cargo", "chmod", "chown", "mkdir", "rm", "set", "strip", "true", "uname", "xx-cargo", "xx-verify":
+			continue
+		case "echo", "ls":
+			// Another command can get the names from them.
+			for _, file := range files {
+				if strings.Contains(joinPath(dir, file)+"/", "/build/") {
+					paths = append(paths, joinPath(dir, file))
+				}
+			}
 			continue
 		case "cd":
 			if len(files) == 1 {
@@ -224,6 +232,12 @@ func takenPaths(script string) (paths []string, known bool) {
 			}
 		}
 		known = false
+		// Such a command can do without files that it does not find.
+		for _, file := range files {
+			if file = joinPath(dir, file); name == "find" || file != "." && !strings.HasPrefix(file, "*") {
+				paths = append(paths, file)
+			}
+		}
 	}
 	return paths, known
 }

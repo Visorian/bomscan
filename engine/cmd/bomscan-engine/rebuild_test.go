@@ -61,6 +61,9 @@ func runFixtureTool(tool string, args []string) error {
 		}
 		wrapper := os.Getenv("RUSTC_WRAPPER")
 		if wrapper == "" {
+			if _, err := os.Stat("needs-optimization"); err == nil && os.Getenv("CARGO_PROFILE_RELEASE_OPT_LEVEL") == "0" {
+				return errors.New("this program needs optimization")
+			}
 			return compile("target/release/app")
 		}
 		if err := os.MkdirAll("target/release/deps", 0o755); err != nil {
@@ -408,6 +411,11 @@ func TestRebuildWithCompilers(t *testing.T) {
 				t.Errorf("%s is the wrong program: %v, %v", name, info, err)
 			}
 		}
+		t.Run("optimization", func(t *testing.T) {
+			files := source(t)
+			files["needs-optimization"] = ""
+			check(t, f.buildContext(t, nil, f.context(t, build+all, files)), "target/release/app", true, true)
+		})
 		t.Run("changed", func(t *testing.T) {
 			check(t, f.buildContext(t, nil, f.context(t, build+app, source(t))), "app", true, false)
 			check(t, f.buildContext(t, nil, f.context(t, build+"RUN echo target/release/app\n"+app, source(t))), "app", false, false)

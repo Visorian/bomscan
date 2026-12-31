@@ -357,11 +357,16 @@ func buildScriptUses(dir, outDir string) error {
 	}
 	for _, copied := range uses.Copies {
 		p := resolvePath(copied)
-		if pathsMeet(p, filepath.Join(profile, "build")) {
+		// With --target, the script runs in another directory than the one it is built in.
+		if pathsMeet(p, filepath.Join(profile, "build")) || pathsMeet(p, filepath.Join(filepath.Dir(profile), "*", filepath.Base(profile), "build")) {
 			return fmt.Errorf("the recipe copies build script output from %s", copied)
 		}
 		if !local {
 			continue
+		}
+		// The programs match the pattern even if a file from the script is missing.
+		if strings.ContainsAny(filepath.Base(p), "*?[") {
+			return fmt.Errorf("a build script can write a file that matches %s", copied)
 		}
 		existing, err := filepath.Glob(p)
 		if err != nil {
@@ -389,11 +394,11 @@ func ownDir(outDir string) bool {
 }
 
 // pathsMeet reports whether an absolute pattern matches p, a parent of it or
-// something that could be below it.
+// something that could be below it. A part of p can be a wildcard too.
 func pathsMeet(pattern, p string) bool {
 	a, b := strings.Split(filepath.Clean(pattern), "/"), strings.Split(filepath.Clean(p), "/")
 	for i := range min(len(a), len(b)) {
-		if ok, err := filepath.Match(a[i], b[i]); err == nil && !ok && a[i] != "" && b[i] != "" {
+		if ok, err := filepath.Match(a[i], b[i]); err == nil && !ok && a[i] != "" && b[i] != "" && b[i] != "*" {
 			return false
 		}
 	}
@@ -424,6 +429,9 @@ func programStub(list []listedCrate, self crate) ([]byte, error) {
 		pkg := auditPackage{Name: used.Name, Version: used.Version, Root: used.crate == self}
 		// Before Cargo 1.100, an install can select versions that are not locked.
 		pkg.Source = cmp.Or(source(used.crate), registries[registryDir(used.Dir)], crateSource(used.Dir))
+		if pkg.Source == "" {
+			return nil, fmt.Errorf("unknown source of %s %s", used.Name, used.Version)
+		}
 		if used.Build {
 			pkg.Kind = "build" // The format omits the default kind, runtime.
 		}
@@ -485,13 +493,13 @@ func registryDir(dir string) string {
 }
 
 // crateSource derives the source of a package from the directory where Cargo or
-// `cargo vendor` put it.
+// `cargo vendor` put it. It is empty if that does not tell the registry.
 func crateSource(dir string) string {
 	if _, rest, ok := strings.Cut(dir, "/registry/src/"); ok {
-		if strings.HasPrefix(rest, "index.crates.io-") || strings.HasPrefix(rest, "github.com-1ecc6299db9ec823/") || os.Getenv(envCargoMirror) == "true" {
+		if strings.HasPrefix(rest, "index.crates.io-") || strings.HasPrefix(rest, "github.com-1ecc6299db9ec823/") {
 			return "crates.io"
 		}
-		return "registry"
+		return "" // Of a private registry or a mirror.
 	}
 	if strings.Contains(dir, "/git/checkouts/") {
 		return "git"
@@ -502,7 +510,7 @@ func crateSource(dir string) string {
 		if json.Unmarshal(data, &checksum) == nil && checksum.Package == nil {
 			return "git"
 		}
-		return "crates.io"
+		return ""
 	}
 	return "local"
 }
