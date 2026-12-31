@@ -7,7 +7,7 @@
 `actions/image-sbom` is a composite action, so it runs in your build job after registry login and reads images using the same credentials:
 
 ```yaml
-- uses: Visorian/bomscan/actions/image-sbom@9a0be2709e3490461968d28ea69fdb6f41e946e8 # engine v0.12.0
+- uses: Visorian/bomscan/actions/image-sbom@07637e000cda7a745457794c8ab84100869c1d8f # engine v0.12.1
   with:
     images: >-
       [{"service": "api", "reference": "registry.example.com/api@sha256:…"},
@@ -72,7 +72,7 @@ Replace the SBOM step with the step below. Start with [a read-only preview](find
 
 ```yaml
 - name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@9a0be2709e3490461968d28ea69fdb6f41e946e8
+  uses: Visorian/bomscan/actions/image-sbom@07637e000cda7a745457794c8ab84100869c1d8f
   with:
     images: >-
       [{"service": "api",
