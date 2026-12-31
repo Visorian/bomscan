@@ -316,17 +316,14 @@ function provenanceOf(value: unknown): ComputedProvenance {
     return { sha256: string(entry.get('sha256')), version: string(entry.get('version')) }
   }
   const target = data.get('target')
-  const rawDepCache = data.get('depCacheGoproxy')
-  const depCacheGoproxy =
-    rawDepCache === undefined || rawDepCache === null
-      ? null
-      : (() => {
-          const entry = fields(rawDepCache)
-          return {
-            scope: string(entry.get('scope')),
-            upstream: string(entry.get('upstream')),
-          }
-        })()
+  const depCache = (name: string): { readonly scope: string; readonly upstream: string } | null => {
+    const raw = data.get(name)
+    if (raw === undefined || raw === null) {
+      return null
+    }
+    const entry = fields(raw)
+    return { scope: string(entry.get('scope')), upstream: string(entry.get('upstream')) }
+  }
   const rawRuntime = data.get('runtime')
   const runtime =
     rawRuntime === undefined || rawRuntime === null ? null : guestRuntimeOf(rawRuntime)
@@ -334,7 +331,8 @@ function provenanceOf(value: unknown): ComputedProvenance {
     approach: runtime === null ? 'bomscan-engine native build' : 'bomscan-engine unkernel build',
     commit: string(data.get('commit')),
     context: string(data.get('context')),
-    depCacheGoproxy,
+    depCacheCrates: depCache('depCacheCrates'),
+    depCacheGoproxy: depCache('depCacheGoproxy'),
     dockerfile: string(data.get('dockerfile')),
     engine: tool('engine'),
     filesystemDigest: string(data.get('filesystemDigest')),

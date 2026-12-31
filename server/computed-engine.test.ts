@@ -8,9 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { fields, parse, string } from '../shared/json.ts'
 import {
-  DEFAULT_GOPROXY_UPSTREAM,
-  depCacheScopeFor,
-  effectiveGoProxyDepCache,
+  effectiveDepCaches,
   engineFromEnvironment,
   missingPrerequisites,
   runtimeChoice,
@@ -116,6 +114,10 @@ function makeEngine(
     syftPin,
     timeout: 60_000,
   }
+}
+
+function caches(repository: string): unknown {
+  return effectiveDepCaches(engineFromEnvironment('/repo', '/data').depCaches, repository)
 }
 
 describe('computed-engine Syft verification', () => {
@@ -251,39 +253,42 @@ describe('computed-engine Syft verification', () => {
     expect(missing).toContain('flock on PATH')
   })
 
-  it('parses operator-controlled Go module proxy cache settings and derives isolated trust scopes', () => {
-    vi.stubEnv('BOMSCAN_GOPROXY_CACHE', '')
-    vi.stubEnv('BOMSCAN_GOPROXY_UPSTREAM', '')
-    const disabled = engineFromEnvironment('/repo', '/data')
-    expect(disabled.depCache).toBeUndefined()
-    expect(depCacheScopeFor(disabled.depCache, 'Visorian/bomscan')).toBeUndefined()
+  it.each([
+    ['BOMSCAN_GOPROXY', 'goproxy', 'https://proxy.golang.org'],
+    ['BOMSCAN_CRATES', 'crates', 'https://index.crates.io'],
+  ] as const)('derives isolated trust scopes from %s_CACHE', (name, cache, defaultUpstream) => {
+    const off = { crates: null, goproxy: null }
+    for (const variable of ['BOMSCAN_GOPROXY', 'BOMSCAN_CRATES']) {
+      vi.stubEnv(`${variable}_CACHE`, '')
+      vi.stubEnv(`${variable}_UPSTREAM`, '')
+    }
+    expect(caches('Visorian/bomscan')).toStrictEqual(off)
 
-    vi.stubEnv('BOMSCAN_GOPROXY_CACHE', 'repository')
-    vi.stubEnv('BOMSCAN_GOPROXY_UPSTREAM', 'https://proxy.example.test/')
-    const perRepo = engineFromEnvironment('/repo', '/data')
-    expect(perRepo.depCache).toStrictEqual({
-      goproxyMode: 'repository',
-      goproxyUpstream: 'https://proxy.example.test',
+    vi.stubEnv(`${name}_CACHE`, 'repository')
+    vi.stubEnv(`${name}_UPSTREAM`, 'https://proxy.example.test/')
+    const upstream = 'https://proxy.example.test'
+    expect(caches('Visorian/Alpha')).toStrictEqual({
+      ...off,
+      [cache]: { scope: 'repo:visorian/alpha', upstream },
     })
-    expect(depCacheScopeFor(perRepo.depCache, 'Visorian/Alpha')).toBe('repo:visorian/alpha')
-    expect(depCacheScopeFor(perRepo.depCache, 'Visorian/Beta')).toBe('repo:visorian/beta')
-    expect(effectiveGoProxyDepCache(perRepo.depCache, 'Visorian/Alpha')).toStrictEqual({
-      scope: 'repo:visorian/alpha',
-      upstream: 'https://proxy.example.test',
-    })
-
-    vi.stubEnv('BOMSCAN_GOPROXY_CACHE', 'owner')
-    vi.stubEnv('BOMSCAN_GOPROXY_UPSTREAM', '')
-    const perOwner = engineFromEnvironment('/repo', '/data')
-    expect(depCacheScopeFor(perOwner.depCache, 'Visorian/Alpha')).toBe('owner:visorian')
-    expect(depCacheScopeFor(perOwner.depCache, 'Other/Alpha')).toBe('owner:other')
-    expect(effectiveGoProxyDepCache(perOwner.depCache, 'Visorian/Alpha')).toStrictEqual({
-      scope: 'owner:visorian',
-      upstream: DEFAULT_GOPROXY_UPSTREAM,
+    expect(caches('Visorian/Beta')).toStrictEqual({
+      ...off,
+      [cache]: { scope: 'repo:visorian/beta', upstream },
     })
 
-    vi.stubEnv('BOMSCAN_GOPROXY_CACHE', 'global')
-    expect(() => engineFromEnvironment('/repo', '/data')).toThrow('BOMSCAN_GOPROXY_CACHE')
+    vi.stubEnv(`${name}_CACHE`, 'owner')
+    vi.stubEnv(`${name}_UPSTREAM`, '')
+    expect(caches('Visorian/Alpha')).toStrictEqual({
+      ...off,
+      [cache]: { scope: 'owner:visorian', upstream: defaultUpstream },
+    })
+    expect(caches('Other/Alpha')).toStrictEqual({
+      ...off,
+      [cache]: { scope: 'owner:other', upstream: defaultUpstream },
+    })
+
+    vi.stubEnv(`${name}_CACHE`, 'global')
+    expect(() => engineFromEnvironment('/repo', '/data')).toThrow(`${name}_CACHE`)
 
     // Invalid upstream values must never echo embedded passwords, tokens, or raw URLs.
     for (const [badUpstream, secret] of [
@@ -292,8 +297,8 @@ describe('computed-engine Syft verification', () => {
       ['not-a-url-s3cr3t-raw', 's3cr3t-raw'],
       ['ftp://proxy.example.test/s3cr3t-ftp', 's3cr3t-ftp'],
     ] as const) {
-      vi.stubEnv('BOMSCAN_GOPROXY_CACHE', 'repository')
-      vi.stubEnv('BOMSCAN_GOPROXY_UPSTREAM', badUpstream)
+      vi.stubEnv(`${name}_CACHE`, 'repository')
+      vi.stubEnv(`${name}_UPSTREAM`, badUpstream)
       let caught: unknown = null
       try {
         engineFromEnvironment('/repo', '/data')
@@ -302,7 +307,7 @@ describe('computed-engine Syft verification', () => {
       }
       expect(caught).toBeInstanceOf(Error)
       const text = caught instanceof Error ? caught.message : ''
-      expect(text).toContain('BOMSCAN_GOPROXY_UPSTREAM')
+      expect(text).toContain(`${name}_UPSTREAM`)
       expect(text).not.toContain(secret)
       expect(text).not.toContain(badUpstream)
     }

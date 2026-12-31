@@ -103,6 +103,8 @@ interface ComputedProvenance {
   readonly filesystemDigest: string
   /** Logical Go proxy dependency cache config applied during build; null or omitted when off. */
   readonly depCacheGoproxy?: { readonly scope: string; readonly upstream: string } | null
+  /** The same for the crates.io dependency cache. */
+  readonly depCacheCrates?: { readonly scope: string; readonly upstream: string } | null
   /** The engine's receipt as it wrote it. */
   readonly receipt: unknown
 }
