@@ -15,6 +15,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// inheritedFD is a descriptor of the workspace that the engine's caller left open.
+const inheritedFD = 100
+
 // TestMain lets the test binary be the worker, the RUN child and the command that
 // RUN starts, which all need a process of their own.
 func TestMain(m *testing.M) {
@@ -51,9 +54,9 @@ func runProbe(workspace string) error {
 	if err != nil {
 		return errors.Join(err, unmount(root))
 	}
-	err = kernel.Run(ctx, kernel.RunSpec{
+	spec := kernel.RunSpec{
 		Root:       root,
-		WorkingDir: "/",
+		WorkingDir: fmt.Sprintf("/proc/self/fd/%d", inheritedFD),
 		Args:       []string{"/probe", "__probe", workspace},
 		Mounts: []kernel.Mount{
 			{Source: self, Target: "/probe", ReadOnly: true},
@@ -62,8 +65,12 @@ func runProbe(workspace string) error {
 		SingleID: true,
 		Network:  kernel.NetworkNone,
 		Layers:   kernel.LayersCopy,
-	}, os.Stderr)
-	return errors.Join(err, unmount(root))
+	}
+	if err := kernel.Run(ctx, spec, io.Discard); err == nil {
+		return errors.Join(errors.New("RUN starts in a directory of the engine's caller"), unmount(root))
+	}
+	spec.WorkingDir = "/"
+	return errors.Join(kernel.Run(ctx, spec, os.Stderr), unmount(root))
 }
 
 // probe reports each protection of RUN that is missing where it runs.
@@ -77,6 +84,8 @@ func probe(workspace string) error {
 	expect(os.Getpid() == 1, "runs as PID %d", os.Getpid())
 	_, err := os.Lstat(workspace)
 	expect(errors.Is(err, os.ErrNotExist), "sees the worker's files: %v", err)
+	_, err = unix.FcntlInt(inheritedFD, unix.F_GETFD, 0)
+	expect(errors.Is(err, unix.EBADF), "inherits a descriptor of the engine's caller: %v", err)
 	for _, name := range []string{"/input/file", "/probe", "/etc/resolv.conf"} {
 		var stat unix.Statfs_t
 		err := unix.Statfs(name, &stat)
@@ -114,6 +123,15 @@ func TestCopiedLayersKeepRunIsolated(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	directory, err := os.Open(workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer directory.Close()
+	if err := unix.Dup3(int(directory.Fd()), inheritedFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(inheritedFD)
 	var logs bytes.Buffer
 	if err := kernel.Enter(t.Context(), kernel.MapSingle, []string{workspace}, nil, io.Discard, &logs); err != nil {
 		t.Fatalf("%v\n%s", err, &logs)

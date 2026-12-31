@@ -204,11 +204,33 @@ func InitMapped() error {
 	if poll[0].Revents&(unix.POLLHUP|unix.POLLERR) != 0 {
 		return errors.New("engine process exited before the builder started")
 	}
+	if err := closeFilesOnExec(); err != nil {
+		return fmt.Errorf("close inherited files: %w", err)
+	}
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return unavailable("make build mounts private: %w", err)
 	}
 	if err := unix.Sethostname([]byte("bomscan")); err != nil {
 		return unavailable("set build hostname: %w", err)
+	}
+	return nil
+}
+
+// closeFilesOnExec keeps files that the engine's caller left open away from the RUN child. An image
+// could reach the host through them, even with a WORKDIR that the child enters before its command.
+func closeFilesOnExec() error {
+	files, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return err
+	}
+	for _, file := range files {
+		fd, err := strconv.Atoi(file.Name())
+		if err != nil {
+			return err
+		}
+		if fd > 2 {
+			unix.CloseOnExec(fd)
+		}
 	}
 	return nil
 }
