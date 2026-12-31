@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.13.0](https://github.com/Visorian/bomscan/compare/v0.12.2...v0.13.0) (2026-12-31)
+
+
+### Features
+
+* **engine:** cache crates from crates.io ([#124](https://github.com/Visorian/bomscan/issues/124)) ([b6c946a](https://github.com/Visorian/bomscan/commit/b6c946ae755a32aa96b40c6c25a0d93a6431eb6d)), closes [#117](https://github.com/Visorian/bomscan/issues/117)
+
+
+### Performance Improvements
+
+* **engine:** build again with the compiler when a stub is not enough ([#122](https://github.com/Visorian/bomscan/issues/122)) ([c8e372d](https://github.com/Visorian/bomscan/commit/c8e372d4ca224e0d1a804bcdab0747e6834b034a)), closes [#114](https://github.com/Visorian/bomscan/issues/114) [#115](https://github.com/Visorian/bomscan/issues/115)
+* **engine:** list crates through Cargo's compiler wrapper ([#123](https://github.com/Visorian/bomscan/issues/123)) ([f77dc0a](https://github.com/Visorian/bomscan/commit/f77dc0adcee7d239db847e963caf08611233c71f)), closes [#116](https://github.com/Visorian/bomscan/issues/116)
+* **engine:** reuse COPY --from after an edit ([#120](https://github.com/Visorian/bomscan/issues/120)) ([d97600b](https://github.com/Visorian/bomscan/commit/d97600b22bd6ed6470d79b4e8203ff39b14a565e))
+* **engine:** skip stages that only build files for a Go program ([#125](https://github.com/Visorian/bomscan/issues/125)) ([8e8a0d6](https://github.com/Visorian/bomscan/commit/8e8a0d6b01a22626844eafe7b11987a9643c5806)), closes [#118](https://github.com/Visorian/bomscan/issues/118)
+
 ## [0.12.2](https://github.com/Visorian/bomscan/compare/v0.12.1...v0.12.2) (2026-12-31)
 
 
