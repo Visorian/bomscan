@@ -268,6 +268,7 @@ type engine struct {
 	states        []state
 	mountMu       sync.Mutex
 	roots         []string
+	rootKeys      [][]string // See stageKeys.
 	mountedRoots  []string
 	baseMu        sync.Mutex
 	bases         map[string]cachedBase
@@ -335,6 +336,7 @@ func (e *engine) stageRoot(index int) (string, error) {
 	if e.roots[index] != "" {
 		return e.roots[index], nil
 	}
+	e.stageKeys(index)
 	root, err := e.mount(context.Background(), e.states[index], "")
 	if err != nil {
 		return "", err
@@ -342,6 +344,24 @@ func (e *engine) stageRoot(index int) (string, error) {
 	e.roots[index] = root
 	e.mountedRoots = append(e.mountedRoots, root)
 	return root, nil
+}
+
+// stageKeys returns the identity that the layers of a stage had before this build first
+// read their files. The caller holds mountMu.
+func (e *engine) stageKeys(index int) []string {
+	if e.rootKeys[index] == nil {
+		e.rootKeys[index] = layerCatalogKeys(e.options.Cache, e.states[index].Layers)
+	}
+	return e.rootKeys[index]
+}
+
+// stageUnchanged reports whether these are still the layers in the cache. A mount keeps
+// the old files if another build replaces them.
+func (e *engine) stageUnchanged(index int) ([]string, bool) {
+	e.mountMu.Lock()
+	keys := e.stageKeys(index)
+	e.mountMu.Unlock()
+	return keys, sameLayers(e.options.Cache, e.states[index].Layers, keys)
 }
 
 // TryWarmPrecheck checks on the host (without entering Linux user namespaces or
@@ -463,6 +483,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	}
 	e.states = make([]state, len(r.Stages))
 	e.roots = make([]string, len(r.Stages))
+	e.rootKeys = make([][]string, len(r.Stages))
 	e.slice = analyzeSlice(r, plan, options.Strict, options.NoShims)
 	order := plan.Order
 	if !warmCheckOnly {
@@ -1141,6 +1162,8 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	}
 	var mutate func(string) error
 	var directUpper func(string) error
+	var from *stageCopy
+	var copyInputs string // The key data of a COPY --from without its stage.
 	var remapped atomic.Int64
 	switch c := command.(type) {
 	case *instructions.ArgCommand:
@@ -1277,9 +1300,12 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	case *instructions.CopyCommand, *instructions.AddCommand:
 		var key string
 		var err error
-		key, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy, &remapped)
+		key, from, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy, &remapped)
 		if err != nil {
 			return s, false, err
+		}
+		if from != nil {
+			copyInputs = keyData + from.inputs
 		}
 		keyData += key
 	case *instructions.RunCommand:
@@ -1365,18 +1391,17 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	if err != nil {
 		return s, false, err
 	}
-	s.Key = sum([]byte(snapshotKeyVersion + layersKey(e.options.Layers) + "\n" + keyData + "\n" + string(metadata)))
+	key := func(data string) string {
+		return sum([]byte(snapshotKeyVersion + layersKey(e.options.Layers) + "\n" + data + "\n" + string(metadata)))
+	}
+	s.Key = key(keyData)
 	if mutate == nil {
 		return s, false, nil
 	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)
 	if e.warmCheckOnly {
-		data, err := os.ReadFile(filepath.Join(directory, "state.json"))
-		if err != nil {
-			return s, false, errWarmMiss
-		}
-		var cached state
-		if err := json.Unmarshal(data, &cached); err != nil || cached.CommitID == "" {
+		cached, err := e.readSnapshot(s.Key)
+		if err != nil || cached.CommitID == "" {
 			return s, false, errWarmMiss
 		}
 		fmt.Fprintf(e.log, "  cached %s\n", command.Name())
@@ -1388,11 +1413,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		defer unlock()
-		if data, err := os.ReadFile(filepath.Join(directory, "state.json")); err == nil {
-			var cached state
-			if err := json.Unmarshal(data, &cached); err != nil {
-				return s, false, err
-			}
+		if cached, err := e.readSnapshot(s.Key); err == nil {
 			if cached.CommitID == "" {
 				commitID, err := newCommitID()
 				if err != nil {
@@ -1417,6 +1438,35 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		defer func() { err = errors.Join(err, os.RemoveAll(tmp)) }()
+		publish := func(result state) error {
+			data, err := json.Marshal(result)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(filepath.Join(tmp, "state.json"), data, 0644); err != nil {
+				return err
+			}
+			// Only a reference to a result that is gone can be here. It has no other files.
+			for _, stale := range []string{filepath.Join(directory, "state.json"), directory} {
+				if err := os.Remove(stale); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			return os.Rename(tmp, directory)
+		}
+		if from != nil {
+			result, ok, err := e.reuseCopy(ctx, key(copyInputs), from)
+			if err != nil {
+				return s, false, err
+			}
+			if ok {
+				if err := publish(result); err != nil {
+					return s, false, err
+				}
+				fmt.Fprintf(e.log, "  cached %s\n", command.Name())
+				return result, false, nil
+			}
+		}
 		upper := filepath.Join(tmp, "upper")
 		if err := os.Mkdir(upper, 0755); err != nil {
 			return s, false, err
@@ -1472,18 +1522,35 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		s.CommitID = commitID
 		s.Remapped = remapped.Load()
-		data, err := json.Marshal(s)
-		if err != nil {
+		if err := publish(s); err != nil {
 			return s, false, err
 		}
-		if err := os.WriteFile(filepath.Join(tmp, "state.json"), data, 0644); err != nil {
-			return s, false, err
+		if from != nil {
+			err = e.recordCopy(key(copyInputs), from, s)
 		}
-		if err := os.Rename(tmp, directory); err != nil {
-			return s, false, err
-		}
-		return s, true, nil
+		return s, true, err
 	})
+}
+
+// readSnapshot returns the committed state of a snapshot. An entry with the key of
+// another snapshot refers to it, because a COPY --from found the same files again.
+func (e *engine) readSnapshot(key string) (state, error) {
+	read := func(key string) (cached state, err error) {
+		data, err := os.ReadFile(filepath.Join(e.options.Cache, "snapshots", key, "state.json"))
+		if err == nil {
+			err = json.Unmarshal(data, &cached)
+		}
+		return cached, err
+	}
+	cached, err := read(key)
+	if err != nil || cached.Key == key {
+		return cached, err
+	}
+	result, err := read(cached.Key)
+	if err == nil && (result.Key != cached.Key || result.CommitID != cached.CommitID) {
+		err = os.ErrNotExist
+	}
+	return result, err
 }
 
 func (e *engine) mount(ctx context.Context, s state, upper string) (string, error) {

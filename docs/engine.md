@@ -644,8 +644,16 @@ COPY plans hash live selected inputs with ownership normalized to the image's
 COPY semantics. A cache miss hashes the bytes actually written. Relevant edits
 between observations fail the build rather than storing an incorrect snapshot.
 
-An unchanged instruction can reuse its snapshot. When every reachable stage and
-final filesystem snapshot is a cache hit, the engine can reuse the recorded
+An unchanged instruction can reuse its snapshot. `COPY --from` can also reuse one
+after an edit that rebuilds the source stage. The engine compares the selected
+files with those of the last copy by content, mode, owner, link target, hard links
+and extended attributes, but not by timestamp. If they are the same, it reuses that
+copy and the instructions after it. An edit to a comment, for example, does not
+repeat the final stage if the copied files stay the same. The first copy of a stage
+is only recorded, so a build with an empty cache compares nothing.
+
+When every reachable stage and final filesystem snapshot is a cache hit, the
+engine can reuse the recorded
 canonical tar-stream fingerprint for that exact committed snapshot stack and
 engine executable identity (distinguishing replacement snapshots committed under
 the same instruction key via per-commit snapshot IDs and filesystem metadata),

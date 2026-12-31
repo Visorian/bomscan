@@ -27,9 +27,16 @@ func TestMain(m *testing.M) {
 	var err error
 	switch os.Args[1] {
 	case "__mapped":
-		if err = kernel.InitMapped(); err == nil {
+		if err = kernel.InitMapped(); err != nil {
+			break
+		}
+		if len(os.Args) > 3 {
+			err = runCopyReuse(os.Args[2], kernel.Layers(os.Args[3]))
+		} else {
 			err = runProbe(os.Args[2])
 		}
+	case "__worker":
+		err = kernel.InitWorker()
 	case "__run":
 		err = kernel.ExecRun()
 	case "__probe":
