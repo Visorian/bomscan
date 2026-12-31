@@ -60,11 +60,12 @@ COPY --link --from=build /tool /bin/
 		}
 	}
 	e := &engine{
-		recipe:  parsed,
-		options: Options{Cache: cache},
-		states:  []state{{Layers: []string{src}, Key: "build"}},
-		roots:   []string{src},
-		log:     &syncWriter{w: io.Discard},
+		recipe:   parsed,
+		options:  Options{Cache: cache},
+		states:   []state{{Layers: []string{src}, Key: "build"}},
+		roots:    []string{src},
+		rootKeys: make([][]string, 1),
+		log:      &syncWriter{w: io.Discard},
 	}
 	s := state{Layers: []string{lower}, Key: "base"}
 	s, _, err = e.step(t.Context(), shell.NewLex(parsed.EscapeToken), s, parsed.Stages[1].Commands[0])
@@ -102,11 +103,12 @@ COPY --link --from=build /tool /bin/
 	keys := make(map[string]kernel.Layers)
 	for _, layers := range []kernel.Layers{kernel.LayersOverlay, kernel.LayersCopy} {
 		e := &engine{
-			recipe:  parsed,
-			options: Options{Cache: cache, Layers: layers},
-			states:  []state{{Layers: []string{src}, Key: "build"}},
-			roots:   []string{src},
-			log:     &syncWriter{w: io.Discard},
+			recipe:   parsed,
+			options:  Options{Cache: cache, Layers: layers},
+			states:   []state{{Layers: []string{src}, Key: "build"}},
+			roots:    []string{src},
+			rootKeys: make([][]string, 1),
+			log:      &syncWriter{w: io.Discard},
 		}
 		s, _, err := e.step(t.Context(), shell.NewLex(parsed.EscapeToken), state{Layers: []string{lower}, Key: "base"}, parsed.Stages[1].Commands[0])
 		if err != nil {

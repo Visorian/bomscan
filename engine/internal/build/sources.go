@@ -304,10 +304,18 @@ func (e *engine) copyRecordFile(inputs string) string {
 	return filepath.Join(e.options.Cache, "copies", inputs)
 }
 
+// sameLayers reports whether committed layers still have these layerCatalogKeys.
+func sameLayers(cache string, layers, keys []string) bool {
+	return !slices.Contains(keys, "") && slices.Equal(layerCatalogKeys(cache, layers), keys)
+}
+
 // recordCopy remembers the files that result was copied from, for reuseCopy.
 func (e *engine) recordCopy(inputs string, from *stageCopy, result state) error {
-	source := e.states[from.stage].Layers
-	data, err := json.Marshal(copyRecord{Key: result.Key, CommitID: result.CommitID, Source: source, SourceKeys: layerCatalogKeys(e.options.Cache, source)})
+	keys, ok := e.stageUnchanged(from.stage)
+	if !ok {
+		return nil
+	}
+	data, err := json.Marshal(copyRecord{Key: result.Key, CommitID: result.CommitID, Source: e.states[from.stage].Layers, SourceKeys: keys})
 	if err != nil {
 		return err
 	}
@@ -322,6 +330,10 @@ func (e *engine) recordCopy(inputs string, from *stageCopy, result state) error 
 // stage held the same files. An error only costs the reuse, since the COPY then runs
 // and reports what is wrong with its own files.
 func (e *engine) reuseCopy(ctx context.Context, inputs string, from *stageCopy) (_ state, ok bool, err error) {
+	// The COPY that may follow does not have to mount the stage.
+	if _, ok := e.stageUnchanged(from.stage); !ok {
+		return state{}, false, nil
+	}
 	data, err := os.ReadFile(e.copyRecordFile(inputs))
 	if err != nil {
 		return state{}, false, nil
@@ -330,11 +342,7 @@ func (e *engine) reuseCopy(ctx context.Context, inputs string, from *stageCopy) 
 	if json.Unmarshal(data, &record) != nil {
 		return state{}, false, nil
 	}
-	result, err := e.readSnapshot(record.Key)
-	if err != nil || result.CommitID == "" || result.CommitID != record.CommitID {
-		return state{}, false, nil
-	}
-	if keys := layerCatalogKeys(e.options.Cache, record.Source); slices.Contains(keys, "") || !slices.Equal(keys, record.SourceKeys) {
+	if !sameLayers(e.options.Cache, record.Source, record.SourceKeys) {
 		return state{}, false, nil
 	}
 	current, err := e.stageRoot(from.stage)
@@ -347,7 +355,13 @@ func (e *engine) reuseCopy(ctx context.Context, inputs string, from *stageCopy) 
 	}
 	defer func() { err = errors.Join(err, unmount(previous)) }()
 	same, err := rootfs.SameSources(ctx, previous, current, from.sources)
-	return result, err == nil && same, ctx.Err()
+	_, unchanged := e.stageUnchanged(from.stage)
+	if err != nil || !same || !unchanged || !sameLayers(e.options.Cache, record.Source, record.SourceKeys) {
+		return state{}, false, ctx.Err()
+	}
+	// Another build can replace any of these entries during the comparison.
+	result, err := e.readSnapshot(record.Key)
+	return result, err == nil && result.CommitID != "" && result.CommitID == record.CommitID, ctx.Err()
 }
 
 // writeFile sets the mode regardless of the umask.

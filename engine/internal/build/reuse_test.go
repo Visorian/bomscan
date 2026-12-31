@@ -94,9 +94,12 @@ func runCopyReuse(workspace string, layers kernel.Layers) (err error) {
 		}
 	}
 	for name, check := range map[string]func(*copyCache) error{
-		"replaced source": (*copyCache).checkReplacedSource, "replaced result": (*copyCache).checkReplacedResult, "parallel": (*copyCache).checkParallel,
+		"replaced source": (*copyCache).checkReplacedSource, "replaced mount": (*copyCache).checkReplacedMount,
+		"replaced result": (*copyCache).checkReplacedResult, "result replaced while comparing": (*copyCache).checkResultReplacedWhileComparing,
+		"parallel": (*copyCache).checkParallel,
 	} {
-		c, err := newCopyCache(filepath.Join(workspace, name), layers, "/out /in")
+		// With an exclusion, the COPY reads the mounted stage.
+		c, err := newCopyCache(filepath.Join(workspace, name), layers, "--exclude=dir /out /in")
 		if err == nil {
 			err = check(c)
 		}
@@ -112,6 +115,26 @@ type copyCache struct {
 	layers kernel.Layers
 	copy   string
 	batch  *BatchCache
+	// mounted is called once a build has mounted the source stage.
+	mounted func() error
+	// comparing is called once a build compares the files of two stages.
+	comparing func() error
+}
+
+// comparingContext calls the hook at the first check for cancellation after a stage is mounted.
+type comparingContext struct {
+	context.Context
+	engine *engine
+	hook   func() error
+}
+
+func (c *comparingContext) Err() error {
+	if c.hook == nil || len(c.engine.mountedRoots) == 0 {
+		return nil
+	}
+	hook := c.hook
+	c.hook = nil
+	return hook()
 }
 
 func newCopyCache(dir string, layers kernel.Layers, copy string) (*copyCache, error) {
@@ -153,7 +176,7 @@ func (c *copyCache) engine(source state, warm bool) (*engine, error) {
 	}
 	e := &engine{
 		recipe: parsed, options: Options{Cache: c.dir, Layers: c.layers, Batch: c.batch},
-		states: []state{source, {}}, roots: make([]string, 2), warmCheckOnly: warm, log: &syncWriter{w: io.Discard},
+		states: []state{source, {}}, roots: make([]string, 2), rootKeys: make([][]string, 2), warmCheckOnly: warm, log: &syncWriter{w: io.Discard},
 	}
 	if !warm {
 		e.workspace, err = os.MkdirTemp(filepath.Join(c.dir, "work"), "build-")
@@ -172,11 +195,22 @@ func (c *copyCache) run(source state) (result state, missed bool, digest string,
 			err = errors.Join(err, unmount(root))
 		}
 	}()
+	if c.mounted != nil {
+		if _, err := e.stageRoot(0); err != nil {
+			return result, false, "", err
+		}
+		if err := c.mounted(); err != nil {
+			return result, false, "", err
+		}
+	}
 	parent, err := e.readSnapshot("parent")
 	if err != nil {
 		return result, false, "", err
 	}
 	ctx, lex := context.Background(), shell.NewLex(e.recipe.EscapeToken)
+	if c.comparing != nil {
+		ctx = &comparingContext{ctx, e, c.comparing}
+	}
 	if result, missed, err = e.step(ctx, lex, parent, e.recipe.Stages[1].Commands[0]); err != nil {
 		return result, missed, "", err
 	}
@@ -265,6 +299,51 @@ func (c *copyCache) checkReplacedSource() error {
 	return nil
 }
 
+func (c *copyCache) checkReplacedMount() error {
+	none := func(func(string) string) error { return nil }
+	changed := func(at func(string) string) error { return os.WriteFile(at("out/b.txt"), []byte("B"), 0o644) }
+	replace := func(key string, change func(func(string) string) error) func() error {
+		return func() error {
+			// The mount keeps the old files.
+			directory := filepath.Join(c.dir, "snapshots", key)
+			if err := os.Rename(directory, directory+"-old"); err != nil {
+				return err
+			}
+			_, err := c.stage(key, change)
+			return err
+		}
+	}
+	before, err := c.stage("before", none)
+	if err != nil {
+		return err
+	}
+	c.mounted = replace("before", changed)
+	if _, _, _, err := c.run(before); err != nil {
+		return err
+	}
+	c.mounted = nil
+	after, err := c.stage("after", changed)
+	if err != nil {
+		return err
+	}
+	result, missed, _, err := c.run(after)
+	if err != nil {
+		return err
+	}
+	if data, err := os.ReadFile(filepath.Join(result.Layers[0], "in/b.txt")); err != nil || string(data) != "B" || !missed {
+		return errors.Join(err, fmt.Errorf("copy of the new files has %q and ran: %t", data, missed))
+	}
+	next, err := c.stage("next", changed)
+	if err != nil {
+		return err
+	}
+	c.mounted = replace("next", none)
+	if _, missed, _, err := c.run(next); err != nil || !missed {
+		return errors.Join(err, fmt.Errorf("copy from a stage replaced after the mount ran: %t", missed))
+	}
+	return nil
+}
+
 func (c *copyCache) checkReplacedResult() error {
 	none := func(func(string) string) error { return nil }
 	before, err := c.stage("before", none)
@@ -305,6 +384,38 @@ func (c *copyCache) checkReplacedResult() error {
 		if first, _, _, err = c.run(before); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (c *copyCache) checkResultReplacedWhileComparing() error {
+	none := func(func(string) string) error { return nil }
+	before, err := c.stage("before", none)
+	if err != nil {
+		return err
+	}
+	first, _, _, err := c.run(before)
+	if err != nil {
+		return err
+	}
+	after, err := c.stage("after", none)
+	if err != nil {
+		return err
+	}
+	replaced := false
+	c.comparing = func() error {
+		replaced = true
+		_, err := c.stage(first.Key, func(at func(string) string) error {
+			return errors.Join(os.Mkdir(at("in"), 0o755), os.WriteFile(at("in/b.txt"), []byte("other"), 0o644))
+		})
+		return err
+	}
+	result, missed, _, err := c.run(after)
+	if err != nil || !replaced || !missed {
+		return errors.Join(err, fmt.Errorf("replaced the result: %t, copy ran: %t", replaced, missed))
+	}
+	if data, err := os.ReadFile(filepath.Join(result.Layers[0], "in/b.txt")); err != nil || string(data) != "b" {
+		return errors.Join(err, fmt.Errorf("copied %q", data))
 	}
 	return nil
 }

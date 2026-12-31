@@ -268,6 +268,7 @@ type engine struct {
 	states        []state
 	mountMu       sync.Mutex
 	roots         []string
+	rootKeys      [][]string // See stageKeys.
 	mountedRoots  []string
 	baseMu        sync.Mutex
 	bases         map[string]cachedBase
@@ -335,6 +336,7 @@ func (e *engine) stageRoot(index int) (string, error) {
 	if e.roots[index] != "" {
 		return e.roots[index], nil
 	}
+	e.stageKeys(index)
 	root, err := e.mount(context.Background(), e.states[index], "")
 	if err != nil {
 		return "", err
@@ -342,6 +344,24 @@ func (e *engine) stageRoot(index int) (string, error) {
 	e.roots[index] = root
 	e.mountedRoots = append(e.mountedRoots, root)
 	return root, nil
+}
+
+// stageKeys returns the identity that the layers of a stage had before this build first
+// read their files. The caller holds mountMu.
+func (e *engine) stageKeys(index int) []string {
+	if e.rootKeys[index] == nil {
+		e.rootKeys[index] = layerCatalogKeys(e.options.Cache, e.states[index].Layers)
+	}
+	return e.rootKeys[index]
+}
+
+// stageUnchanged reports whether these are still the layers in the cache. A mount keeps
+// the old files if another build replaces them.
+func (e *engine) stageUnchanged(index int) ([]string, bool) {
+	e.mountMu.Lock()
+	keys := e.stageKeys(index)
+	e.mountMu.Unlock()
+	return keys, sameLayers(e.options.Cache, e.states[index].Layers, keys)
 }
 
 // TryWarmPrecheck checks on the host (without entering Linux user namespaces or
@@ -463,6 +483,7 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	}
 	e.states = make([]state, len(r.Stages))
 	e.roots = make([]string, len(r.Stages))
+	e.rootKeys = make([][]string, len(r.Stages))
 	e.slice = analyzeSlice(r, plan, options.Strict, options.NoShims)
 	order := plan.Order
 	if !warmCheckOnly {
