@@ -24,10 +24,15 @@ const EnvCargoUses = "BOMSCAN_SHIM_CARGO_USES"
 // CargoUses says what the rest of the recipe takes from the stage that runs
 // Cargo. The build plan knows these paths, but only Cargo knows its output path.
 type CargoUses struct {
-	// Copies are the absolute sources of every COPY --from that reads the stage.
+	// Copies are the absolute sources of every COPY --from and bind mount that reads
+	// the stage.
 	Copies []string `json:"copies,omitempty"`
 	// Shipped is true when the final image contains the whole stage.
 	Shipped bool `json:"shipped,omitempty"`
+	// Later is true when a command can read the stage after Cargo.
+	Later bool `json:"later,omitempty"`
+	// Named are the words of these commands that can be paths in a target directory.
+	Named []string `json:"named,omitempty"`
 	// Mounts are the mount targets of the RUN. The stage does not keep their files.
 	Mounts []string `json:"mounts,omitempty"`
 }
@@ -163,10 +168,8 @@ func tryCargoStub(realCargo string, args, env []string) bool {
 	if err != nil {
 		return false
 	}
-	// The build plan allows no later command that could run this file. There is
-	// no recipe to realize it, so running it fails.
-	elf, err := encodeStubELF(".dep-v0", section, EngineMountPath, filepath.Join(StateMountDir, "cargo"), runtime.GOARCH)
-	if err != nil || os.MkdirAll(filepath.Dir(output), 0o755) != nil {
+	elf, err := encodeStubELF(".dep-v0", section, EngineMountPath, os.Getenv(EnvRunID), runtime.GOARCH)
+	if err != nil || inRun() && readersBypassShim() || markStub() != nil || os.MkdirAll(filepath.Dir(output), 0o755) != nil {
 		return false
 	}
 	f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
@@ -481,15 +484,17 @@ func (uses CargoUses) onlyBinary(output string, written []string, localBuildScri
 	overlaps := func(p string) bool {
 		return slices.ContainsFunc(written, func(w string) bool { return isWithin(w, p) || isWithin(p, w) })
 	}
-	if uses.Shipped && localBuildScript {
+	if (uses.Shipped || uses.Later) && localBuildScript {
 		return false
 	}
-	for _, copied := range uses.Copies {
-		p := resolvePath(copied)
-		if p == output {
-			continue
+	for _, name := range uses.Named {
+		// It can be relative to any directory, or below the target of a bind mount.
+		if !strings.HasSuffix(output, "/"+strings.TrimLeft(path.Clean(name), "/")) && !strings.HasSuffix(name, output) {
+			return false
 		}
-		if _, err := os.Stat(p); err != nil || localBuildScript || overlaps(p) {
+	}
+	for _, copied := range uses.Copies {
+		if p := resolvePath(copied); p != output && (localBuildScript || overlaps(p)) {
 			return false
 		}
 	}

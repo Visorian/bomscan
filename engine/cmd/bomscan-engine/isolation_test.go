@@ -27,6 +27,13 @@ import (
 // TestMain lets the test binary run the engine, prepare a restricted worker and
 // remove files owned by other IDs, all of which need a process of their own.
 func TestMain(m *testing.M) {
+	if tool := filepath.Base(os.Args[0]); slices.Contains(fixtureTools, tool) {
+		if err := runFixtureTool(tool, os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "%s: %v\n", tool, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
 	if len(os.Args) > 2 {
 		var err error
 		switch os.Args[1] {
@@ -170,6 +177,7 @@ func TestIsolationOptions(t *testing.T) {
 // restrictedWorkers builds in one cache, as different kinds of worker.
 type restrictedWorkers struct {
 	binary, workspace, cache string
+	timeout                  time.Duration
 	// restricted has no_new_privs, no capabilities and no helpers. ranged is
 	// root in a user namespace with a range of IDs, also without helpers.
 	restricted, ranged []string
@@ -193,6 +201,7 @@ func newRestrictedWorkers(t *testing.T) *restrictedWorkers {
 		binary:     filepath.Join(workspace, "bomscan"),
 		workspace:  workspace,
 		cache:      filepath.Join(workspace, "cache"),
+		timeout:    3 * time.Minute,
 		restricted: []string{self, "__restrict", ""},
 		ranged:     []string{unshare, "--map-auto", "--map-root-user", self, "__restrict", ""},
 	}
@@ -217,7 +226,7 @@ func limited(worker []string, limits string) []string {
 
 func (w *restrictedWorkers) run(t *testing.T, worker []string, args ...string) (stdout, stderr string, err error) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), w.timeout)
 	defer cancel()
 	line := append(append(slices.Clone(worker), w.binary), args...)
 	command := exec.CommandContext(ctx, line[0], line[1:]...)

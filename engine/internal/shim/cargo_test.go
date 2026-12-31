@@ -212,7 +212,6 @@ func TestCargoShimCompiles(t *testing.T) {
 		{name: "copied target directory", changes: noBuildScript, args: release, uses: binary("target/release")},
 		{name: "copied project directory", changes: noBuildScript, args: release, uses: binary(".")},
 		{name: "copied library", changes: noBuildScript, args: release, uses: binary("target/release/libapp.rlib")},
-		{name: "copied file that does not exist yet", changes: noBuildScript, args: release, uses: binary("generated")},
 		{name: "copied files a build script can write", args: release, uses: binary("assets")},
 		{name: "shipped files a build script can write", args: release, uses: &CargoUses{Shipped: true}},
 		{name: "mounted target directory", args: release, uses: &CargoUses{Copies: []string{"target/release/app"}, Mounts: []string{"target"}}},
@@ -541,6 +540,30 @@ func TestParsePackageID(t *testing.T) {
 	for _, id := range []string{"", "serde", "path+file:///src/app", "other+https://example.org#a@1.0.0"} {
 		if got, ok := parsePackageID(id); ok {
 			t.Errorf("parsePackageID(%q) = %+v, want a refusal", id, got)
+		}
+	}
+}
+
+func TestCargoUsesOnlyBinary(t *testing.T) {
+	const output = "/nowhere/target/release/app"
+	for _, tc := range []struct {
+		name   string
+		uses   CargoUses
+		script bool
+		want   bool
+	}{
+		{name: "copy", uses: CargoUses{Copies: []string{output}}, script: true, want: true},
+		{name: "copy of what a later command writes", uses: CargoUses{Copies: []string{"/generated", output}, Later: true}, want: true},
+		{name: "copy of what a build script can write", uses: CargoUses{Copies: []string{"/generated", output}}, script: true},
+		{name: "later command after a build script", uses: CargoUses{Later: true}, script: true},
+		{name: "names of the program", uses: CargoUses{Later: true, Named: []string{output, "./target/release/app", "release/app", "/mounted" + output}}, want: true},
+		{name: "directory", uses: CargoUses{Later: true, Named: []string{"target/release"}}},
+		{name: "other output", uses: CargoUses{Later: true, Named: []string{"target/release/libapp.so"}}},
+		{name: "wildcard", uses: CargoUses{Later: true, Named: []string{"target/release/*"}}},
+		{name: "variable", uses: CargoUses{Later: true, Named: []string{"$TARGET/release/app"}}},
+	} {
+		if got := tc.uses.onlyBinary(output, []string{"/nowhere/target"}, tc.script); got != tc.want {
+			t.Errorf("%s: %t", tc.name, got)
 		}
 	}
 }

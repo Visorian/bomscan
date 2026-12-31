@@ -365,8 +365,9 @@ example, a library archive can contain a package in a CLI chunk that the
 deployed application never uses. Minified code without identifying metadata
 can still go unrecognized.
 
-For eligible Linux Go builds with `CGO_ENABLED=0`, the engine can use
-`go list -deps` to record module information without linking the executable.
+For eligible Linux Go builds, the engine can use `go list -deps` to record module
+information without linking the executable. It writes a small ELF file in place of
+the program.
 For a single main package built without `-o`, the engine takes the output
 name from Go's target path. It leaves existing files, ambiguous targets and
 uncertain module versions to the compiler. A scan can produce a different
@@ -377,6 +378,17 @@ evidence from linked code, such as Syft's Go cryptography settings. If a
 Dockerfile copies an executable built outside the recipe, provide that file
 in the build context.
 
+A Go build is eligible with and without cgo, and with `-buildmode=pie`. Go compiles
+as usual in these cases:
+
+- The command has a flag that the engine does not recognize, or `GOFLAGS` contains
+  quotes.
+- `GOEXPERIMENT` is set.
+- A build with cgo, with `-buildmode=pie` or without `-o` runs in a Git repository
+  with tags, or in one where the engine cannot tell the module version.
+- Any other build runs in a Git repository where an earlier commit has a version tag
+  and the current one has none, or where the current commit has several version tags.
+
 For eligible Linux Rust builds, the engine can use `cargo build --unit-graph` to
 record crates without compiling them. It runs the project's own Cargo, which
 still resolves and downloads the crates, and writes a small ELF file with a
@@ -385,8 +397,8 @@ same format. Build scripts, procedural macros and their dependencies are recorde
 as build dependencies. The unit graph is an unstable Cargo feature, so the engine
 sets `RUSTC_BOOTSTRAP=1`, but only for Cargo calls that do not compile.
 
-A Rust build is eligible if it builds one binary and nothing else uses the build
-output:
+A Rust build is eligible if it builds one binary and the recipe uses no other file of
+the build output:
 
 ```dockerfile
 FROM rust:alpine AS builder
@@ -427,15 +439,12 @@ Cargo compiles as usual in these cases:
   dependencies.
 - The command has a flag that the engine does not recognize, such as
   `--target-dir`, or targets another operating system or CPU.
-- The Cargo command is not the last command in the last `RUN` of its stage, or the
-  same `RUN` first runs anything other than package manager, file or environment
-  commands.
-- A later stage has any `RUN` after it copies from or mounts the build stage. A
-  final `RUN` that only changes file owners does not count.
-- A later stage copies other files from the target directory, a file that does not
-  exist before the build, or a path with a wildcard or variable.
+- A script or Makefile runs Cargo, so the `RUN` does not contain its name.
+- A later command names another file in the target directory.
+- A later stage copies or mounts other files from the target directory, or a path
+  with a wildcard or variable.
 - A build script of the project itself could have changed other files that a later
-  stage copies or the final image contains.
+  command can read, a later stage copies or the final image contains.
 - The `RUN` mounts the target directory, for example as a cache.
 
 These cases apply only to `cargo install`:
@@ -459,6 +468,35 @@ only crates from crates.io a package URL. Local, Git and private registry crates
 keep their name and version, but advisory matching skips them. As with
 Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
 binary.
+
+A command of the build can need a program that the engine did not compile, for
+example to run it. The engine then stops, writes the reason to the log and builds
+again. This time it compiles in the `RUN` that should have built the program, as
+with `--no-shims`. It starts from the unchanged snapshots and repeats only that `RUN`
+and what depends on it. This happens in these cases:
+
+- A command starts the program, in the same `RUN`, a later one or another stage. It
+  does not matter if the program was copied, renamed or mounted, or if a script ignores
+  the error.
+- `ldd`, `lddtree`, `objdump`, `patchelf`, `readelf`, `scanelf` or `upx` reads the
+  program.
+- An instruction fails that could have used the program, for example a `COPY` of a
+  file that only a real build writes. If the build also fails with the compiler, that
+  error is the result.
+
+After the second attempt succeeds, the cache keeps the decision for this Dockerfile
+and target. Later builds compile right away, also after an edit of the source. A
+change of the Dockerfile starts without a decision. A failed or cancelled build stores
+none.
+
+A Rust program that the engine had to compile lists its crates only if the recipe uses
+`cargo-auditable`, as with `--no-shims`.
+
+The engine compiles from the start if a `RUN` could read a program in a way that the
+engine does not see. This is the case if the `RUN` names one of these tools by its path,
+names one that the image does not have yet, or also changes `PATH`, and if one of its
+mounts covers the files of the engine. The engine does not notice a script that calls
+such a tool by its absolute path. Use `--no-shims` for such a build.
 
 Unless the image sets them, the engine also passes `PIP_COMPILE=0` and
 `npm_config_audit=false` to `RUN`. An exported image then has no bytecode for

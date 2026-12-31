@@ -9,136 +9,6 @@ import (
 	"github.com/Visorian/bomscan/engine/internal/shim"
 )
 
-func TestSliceDisablesGoStubOnLaterSameStageOrInheritedRun(t *testing.T) {
-	// Same-stage execution of a built tool must disable stubbing for the earlier RUN
-	// while still permitting stubbing for the final RUN when safe.
-	df := `FROM scratch AS builder
-RUN go build -o /out/tool ./cmd/tool
-RUN /out/tool generate
-RUN go build -o /out/app ./cmd/app
-FROM scratch AS production
-COPY --from=builder /out/app /app
-`
-	r, err := recipe.Parse(strings.NewReader(df))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan, err := r.PlanGraph("production")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := analyzeSlice(r, plan, false, false)
-	if a.cmdAllowGoStub[0][0] {
-		t.Fatal("earlier RUN in builder stage must NOT allow Go stub when later RUNs exist in the same stage")
-	}
-	if a.cmdAllowGoStub[0][1] {
-		t.Fatal("middle RUN in builder stage must NOT allow Go stub when a later RUN exists")
-	}
-	if !a.cmdAllowGoStub[0][2] {
-		t.Fatal("final RUN in builder stage should allow Go stub when production has no RUN")
-	}
-
-	// FROM inheritance with a downstream RUN must disable Go stubbing in the parent stage.
-	dfInherit := `FROM scratch AS builder
-RUN go build -o /out/tool ./cmd/tool
-FROM builder AS derived
-RUN /out/tool --version
-`
-	r2, err := recipe.Parse(strings.NewReader(dfInherit))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan2, err := r2.PlanGraph("derived")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a2 := analyzeSlice(r2, plan2, false, false)
-	if a2.cmdAllowGoStub[0][0] {
-		t.Fatal("parent stage inherited via FROM by a stage with RUN must NOT allow Go stub")
-	}
-
-	// Indirect invocation (make/protoc/sh) after COPY --from must disable Go stubbing.
-	dfIndirect := `FROM scratch AS builder
-RUN go build -o /go/bin/protoc-gen-foo ./cmd/gen
-FROM scratch AS gen
-COPY --from=builder /go/bin/ /usr/local/bin/
-RUN protoc --foo_out=. api.proto
-`
-	r3, err := recipe.Parse(strings.NewReader(dfIndirect))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan3, err := r3.PlanGraph("gen")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a3 := analyzeSlice(r3, plan3, false, false)
-	if a3.cmdAllowGoStub[0][0] {
-		t.Fatal("builder consumed by COPY --from before arbitrary RUN (protoc) must NOT allow Go stub")
-	}
-
-	// Safe package-manager-only RUN after COPY --from (like Mailpit's apk add tzdata) stays stubbable.
-	dfSafe := `FROM scratch AS builder
-RUN go build -o /mailpit .
-FROM scratch AS final
-COPY --from=builder /mailpit /mailpit
-RUN apk upgrade --no-cache && apk add --no-cache tzdata
-`
-	r4, err := recipe.Parse(strings.NewReader(dfSafe))
-	if err != nil {
-		t.Fatal(err)
-	}
-	plan4, err := r4.PlanGraph("final")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a4 := analyzeSlice(r4, plan4, false, false)
-	if !a4.cmdAllowGoStub[0][0] {
-		t.Fatal("builder consumed before pure apk RUN should still allow Go stub")
-	}
-
-	// Multi-hop chains (COPY->FROM->RUN, COPY->COPY->RUN, COPY->RUN --mount=from) must all disable stubbing.
-	for name, chainDF := range map[string]string{
-		"copy-then-from-then-run": `FROM scratch AS builder
-RUN go build -o /app .
-FROM scratch AS runtime
-COPY --from=builder /app /app
-FROM runtime AS final
-RUN /app --check
-`,
-		"copy-chain-to-run": `FROM scratch AS builder
-RUN go build -o /app .
-FROM scratch AS collect
-COPY --from=builder /app /app
-FROM scratch AS final
-COPY --from=collect /app /app
-RUN /app --check
-`,
-		"copy-then-mount-from": `FROM scratch AS builder
-RUN go build -o /app .
-FROM scratch AS collect
-COPY --from=builder /app /app
-FROM scratch AS final
-RUN --mount=from=collect,source=/app,target=/tmp/app /tmp/app --check
-`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			rc, err := recipe.Parse(strings.NewReader(chainDF))
-			if err != nil {
-				t.Fatal(err)
-			}
-			pl, err := rc.PlanGraph("final")
-			if err != nil {
-				t.Fatal(err)
-			}
-			an := analyzeSlice(rc, pl, false, false)
-			if an.cmdAllowGoStub[0][0] {
-				t.Fatalf("%s: transitive downstream consumer must disable Go stub", name)
-			}
-		})
-	}
-}
-
 func TestSliceNeverSkipsUserCreationOrChmod(t *testing.T) {
 	// adduser followed by USER + WORKDIR must NEVER be skipped.
 	dfUser := `FROM scratch AS final
@@ -198,6 +68,9 @@ func TestSliceCargoUses(t *testing.T) {
 	const binary = "/src/target/release/app"
 	const final = "FROM scratch\nCOPY --from=builder " + binary + " /app\n"
 	copied := &shim.CargoUses{Copies: []string{binary}}
+	used := func(named ...string) *shim.CargoUses {
+		return &shim.CargoUses{Copies: []string{binary}, Later: true, Named: named}
+	}
 	for _, tc := range []struct {
 		name, dockerfile string
 		strict, noShims  bool
@@ -214,30 +87,29 @@ func TestSliceCargoUses(t *testing.T) {
 		{name: "local install", dockerfile: "RUN cargo install --path .\n" + final, want: copied},
 		{name: "local install in a subdirectory", dockerfile: "RUN cargo install --locked --path=./crates/app\n" + final, want: copied},
 
-		{name: "strict install", dockerfile: "RUN cargo install --path .\n" + final, strict: true},
-		{name: "install without shims", dockerfile: "RUN cargo install --path .\n" + final, noShims: true},
-		{name: "registry install", dockerfile: "RUN cargo install app\n" + final},
-		{name: "Git install", dockerfile: "RUN cargo install --git https://example.org/app\n" + final},
-		{name: "later command runs the installed binary", dockerfile: "RUN cargo install --path . && app --version\n" + final},
-		{name: "later RUN after an install", dockerfile: "RUN cargo install --path .\nRUN app --version\n" + final},
-		{name: "RUN in a consumer of an install", dockerfile: "RUN cargo install --path .\n" + final + "RUN /app --version\n"},
+		{name: "toolchain", dockerfile: "RUN cargo +nightly build --release\n" + final, want: copied},
+		{name: "cargo chef", dockerfile: "RUN cargo chef cook --release --recipe-path recipe.json\nRUN true\n" + final, want: used()},
+		{name: "xx", dockerfile: "RUN xx-cargo build --release --target-dir ./target && xx-verify target/release/app && cp target/release/app /app\n" + final, want: used("target/release/app")},
+
 		{name: "strict", dockerfile: "RUN cargo build --release\n" + final, strict: true},
 		{name: "no shims", dockerfile: "RUN cargo build --release\n" + final, noShims: true},
-		{name: "later command runs the binary", dockerfile: "RUN cargo build --release && target/release/app --version\n" + final},
-		{name: "later command copies output", dockerfile: "RUN cargo build --release; cp target/release/*.so /out\n" + final},
-		{name: "piped build", dockerfile: "RUN cargo build --release 2>&1 | tee log\n" + final},
-		{name: "background build", dockerfile: "RUN cargo build --release & wait\n" + final},
-		{name: "script before the build", dockerfile: "RUN ./generate.sh && cargo build --release\n" + final},
-		{name: "build inside a script", dockerfile: "RUN ./build.sh\n" + final},
-		{name: "here-document", dockerfile: "RUN <<EOF\ncargo build --release\nEOF\n" + final},
-		{name: "later RUN in the stage", dockerfile: "RUN cargo build --release\nRUN cp target/release/app /app\n" + final},
-		{name: "RUN in a consumer", dockerfile: "RUN cargo build --release\n" + final + "RUN /app --version\n"},
-		// Unlike a Go stub, a Cargo stub cannot turn into the real binary when it runs.
-		{name: "binary named like a package command", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder " + binary + " /usr/local/bin/install\nRUN /usr/local/bin/install\n"},
-		{name: "project script named like a package command", dockerfile: "RUN ./install && cargo build --release\n" + final},
-		{name: "RUN that mounts the stage", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN --mount=from=builder,target=/b /b/src/target/release/app\n"},
+		{name: "RUN without Cargo", dockerfile: "RUN ./build.sh\n" + final},
 		{name: "wildcard copy", dockerfile: "RUN cargo build --release\nFROM scratch\nCOPY --from=builder /src/target/release/a* /\n"},
 		{name: "variable copy", dockerfile: "RUN cargo build --release\nFROM scratch\nARG DIR=/src\nCOPY --from=builder $DIR/target/release/app /\n"},
+
+		{name: "later command", dockerfile: "RUN cargo build --release && target/release/app --version | tee log\n" + final, want: used("target/release/app")},
+		{name: "later command that names nothing", dockerfile: "RUN cargo build --release && ./check.sh\n" + final, want: used()},
+		{name: "later RUN", dockerfile: "RUN cargo build --release\nRUN cp \"target/release/app\" /app\n" + final, want: used("target/release/app")},
+		{name: "later heredoc", dockerfile: "RUN cargo build --release\nRUN <<EOF\ncp target/release/*.so /out || true\nEOF\n" + final, want: used("target/release/*.so")},
+		{name: "RUN in a stage built from this one", dockerfile: "RUN cargo build --release\nFROM builder AS mid\nRUN dir=target/debug sh check.sh\nFROM scratch\nCOPY --from=mid " + binary + " /app\n",
+			want: used("target/debug")},
+		{name: "cleanup", dockerfile: "RUN cargo build --release && rm -rf target/release/deps\nRUN cargo clean --release\n" + final, want: used()},
+		{name: "two builds", dockerfile: "RUN cargo build && cp target/debug/x /x; cargo build --release\n" + final, want: used("target/debug/x")},
+		{name: "RUN before Cargo", dockerfile: "RUN ./clean.sh target\nRUN cargo build --release\n" + final, want: copied},
+		{name: "RUN in a consumer", dockerfile: "RUN cargo build --release\n" + final + "RUN target/release/app\n", want: copied},
+		{name: "RUN that mounts the binary", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN --mount=from=builder,source=" + binary + ",target=/app /app release\n", want: copied},
+		{name: "RUN that mounts the stage", dockerfile: "RUN cargo build --release\nFROM scratch\nRUN --mount=from=builder,target=/b /b" + binary + "\n",
+			want: &shim.CargoUses{Later: true, Named: []string{"/b" + binary}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := recipe.Parse(strings.NewReader("FROM scratch AS builder\n" + tc.dockerfile))
