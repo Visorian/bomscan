@@ -72,7 +72,7 @@ func (s Sources) key() string {
 	return key
 }
 
-const globCharacters = "*?[\\"
+const GlobCharacters = "*?[\\"
 
 // Literal quotes a path so that it only matches itself.
 func Literal(name string) string {
@@ -505,7 +505,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 	shared := slices.ContainsFunc(srcLayers, func(layer string) bool { return dstLayerSet[layer] })
 
 	for _, pattern := range sources {
-		if strings.ContainsAny(pattern, globCharacters) {
+		if strings.ContainsAny(pattern, GlobCharacters) {
 			return ErrFallbackCopy
 		}
 		if _, err := archivePath(strings.TrimPrefix(pattern, "/")); err != nil {
@@ -1268,8 +1268,8 @@ func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternm
 			below = strings.TrimPrefix(path.Clean("/"+below), "/")
 		}
 		// Like BuildKit, only a path without wildcards has to exist.
-		optional := strings.ContainsAny(source, globCharacters)
-		matches, err := expandGlob(f, path.Clean(strings.TrimPrefix(root, "/")))
+		optional := strings.ContainsAny(source, GlobCharacters)
+		matches, err := ExpandGlob(f, path.Clean(strings.TrimPrefix(root, "/")))
 		if err != nil {
 			return nil, err
 		}
@@ -1325,8 +1325,9 @@ func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternm
 	return selected, nil
 }
 
-func expandGlob(f *FS, pattern string) ([]string, error) {
-	if !strings.ContainsAny(pattern, globCharacters) {
+// ExpandGlob returns what the path of a COPY source matches. It follows links to directories.
+func ExpandGlob(f *FS, pattern string) ([]string, error) {
+	if !strings.ContainsAny(pattern, GlobCharacters) {
 		return []string{pattern}, nil
 	}
 	parts := strings.Split(pattern, "/")
@@ -1391,7 +1392,7 @@ func (w *sourceWalk) visitBelow(pattern string) error {
 		return err
 	}
 	for part := range strings.SplitSeq(pattern, "/") {
-		if strings.ContainsAny(part, globCharacters) {
+		if strings.ContainsAny(part, GlobCharacters) {
 			break
 		}
 		if !info.IsDir() {

@@ -85,6 +85,11 @@ const (
 	// only after the RUN. Engines before it would take such a result for compiled
 	// programs. Bump it when the stubs or their reports change.
 	stubMarker = "stub-v1"
+	// emptyDirMarker is in the key of an omitted COPY.
+	emptyDirMarker = "empty-dir-v1"
+	// emptyDirFile is in the directory of an omitted COPY, so that a copy of the directory
+	// always changes its target.
+	emptyDirFile = ".bomscan-empty"
 )
 
 type Options struct {
@@ -252,6 +257,10 @@ type state struct {
 	SawStubs bool `json:",omitempty"`
 	// readUses is true if the RUN of this state looked at its cargo uses.
 	readUses bool
+	// EmptyDirs has the directory that each omitted COPY left empty, by its StubID.
+	EmptyDirs map[string]string `json:",omitempty"`
+	// BuildLayers are from the builds after the first omitted COPY.
+	BuildLayers []string `json:",omitempty"`
 	// Stubs are the RUNs whose stubs Layers can contain.
 	Stubs []stubSource `json:"-"`
 }
@@ -297,6 +306,7 @@ type engine struct {
 	cratesInst    *depcache.CratesProxy
 	dockerfileSum string
 	compile       map[string]bool // The shim.RunID of each RUN that needs a compiler.
+	omitted       map[string]bool // See omitCopies.
 	shimMu        sync.Mutex
 	stubs         []stubSource // Of the instructions so far.
 }
@@ -545,6 +555,11 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 	e.states = make([]state, len(r.Stages))
 	e.roots = make([]string, len(r.Stages))
 	e.rootKeys = make([][]string, len(r.Stages))
+	if shim.CurrentArchSupported() {
+		if plan, e.omitted, err = omitCopies(r, options.Target, plan, e.compiles); err != nil {
+			return nil, err
+		}
+	}
 	e.slice = analyzeSlice(r, plan, options.Strict, options.NoShims)
 	order := plan.Order
 	if !warmCheckOnly {
@@ -1365,6 +1380,14 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		return s, false, nil
 	case *instructions.CopyCommand, *instructions.AddCommand:
+		if e.omitted[runID] {
+			keyData += "\n" + emptyDirMarker
+			s.StubID = e.stubID(runID)
+			c := command.(*instructions.CopyCommand)
+			dest := imagePath(s.Config.WorkingDir, c.DestPath)
+			mutate = func(root string) error { return s.createEmptyDir(root, dest, c.Link) }
+			break
+		}
 		var key string
 		var err error
 		key, from, mutate, directUpper, err = e.copyFiles(ctx, s, command, trailingCopy, allowHardlinkCopy, &remapped)
@@ -1514,6 +1537,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return s, false, err
 		}
+		if err := cmp.Or(s.checkDest(command), e.checkSources(command)); err != nil {
+			return s, false, asStepFailure(err)
+		}
 		tmp, err := os.MkdirTemp(filepath.Join(e.options.Cache, "snapshots"), "pending-")
 		if err != nil {
 			return s, false, err
@@ -1602,6 +1628,11 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			s.Layers = []string{layer}
 		} else {
 			s.Layers = append([]string{layer}, s.Layers...)
+		}
+		if c, ok := command.(*instructions.RunCommand); ok && len(s.EmptyDirs) > 0 {
+			if _, builds := buildsGo(c); builds {
+				s.BuildLayers = append(slices.Clone(s.BuildLayers), layer)
+			}
 		}
 		commitID, err := newCommitID()
 		if err != nil {
@@ -1947,6 +1978,9 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 		}
 		return err
 	}
+	if len(s.EmptyDirs) > 0 {
+		spec.Env = setEnv(spec.Env, shim.EnvEmptyDirs, strings.Join(slices.Sorted(maps.Keys(s.EmptyDirs)), " "), false)
+	}
 	if !e.compiles(runID) {
 		// Skip work that never changes which packages a build installs.
 		for _, setting := range []string{
@@ -2012,11 +2046,19 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 		return err
 	}
 	defer fs.Close()
+	if err := checkGoFiles(fs, *s); err != nil {
+		return err
+	}
 	var missing []string
 	for _, target := range append([]string{"/proc", "/dev", "/etc/resolv.conf"}, mountTargets(spec.Mounts)...) {
 		rel, err := fs.Resolve(target, true)
 		if err != nil {
 			return err
+		}
+		for _, dir := range s.EmptyDirs {
+			if pathsOverlap("/"+rel, dir) {
+				return s.missesFiles(target + " can add files to a Go package")
+			}
 		}
 		for ; rel != "."; rel = path.Dir(rel) {
 			if _, err := fs.Root.Lstat(rel); errors.Is(err, os.ErrNotExist) {
@@ -2072,7 +2114,8 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 			return fmt.Errorf("remove temporary mount point: %w", err)
 		}
 	}
-	return nil
+	// A script can have written Go files itself.
+	return checkGoFiles(fs, *s)
 }
 
 // cacheMountOwner returns the mode and owner of a new cache.

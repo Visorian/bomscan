@@ -28,6 +28,8 @@ const (
 
 	EnvGoStub = "BOMSCAN_SHIM_GO_STUB"
 	EnvRunID  = "BOMSCAN_SHIM_RUN_ID"
+	// EnvEmptyDirs has the ID of each omitted COPY that left a directory of the project empty.
+	EnvEmptyDirs = "BOMSCAN_SHIM_EMPTY_DIRS"
 )
 
 // PrepareToolsDir ensures a shim directory exists containing ONLY the
@@ -106,6 +108,15 @@ func execGoShim(args []string) error {
 	}
 	if sub != "build" && sub != "install" {
 		return unix.Exec(realGo, append([]string{realGo}, args...), os.Environ())
+	}
+
+	emptyDirs := strings.Fields(os.Getenv(EnvEmptyDirs))
+	if len(emptyDirs) > 0 && slices.ContainsFunc(args, func(arg string) bool { return strings.Contains(arg, "...") }) {
+		// Go skips the packages that the directories should have.
+		for _, id := range emptyDirs {
+			err = errors.Join(err, needProgram(id, "go "+sub))
+		}
+		return err
 	}
 
 	// Fast SBOM stub path for `go build` when stubbing is allowed.
@@ -202,7 +213,7 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		return false, nil
 	}
 
-	listCmd := exec.Command(realGo, parsed.listArgs(true)...)
+	listCmd := exec.Command(realGo, parsed.listArgs(os.Getenv(EnvEmptyDirs) == "")...)
 	listCmd.Stderr = os.Stderr
 	listCmd.Env = moduleEnv()
 	listOut, err := listCmd.Output()

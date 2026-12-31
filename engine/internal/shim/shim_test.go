@@ -591,6 +591,10 @@ func TestGoListWithoutGeneratedAssets(t *testing.T) {
 	if ok, err := tryGoBuildStub("go", args); ok || err != nil {
 		t.Fatalf("native build ignored a missing embedded file: handled=%t err=%v", ok, err)
 	}
+	t.Setenv(EnvEmptyDirs, "1:2@id")
+	if ok, err := tryGoBuildStub("go", args); err != nil || !ok {
+		t.Fatalf("build with an omitted COPY: handled=%t err=%v", ok, err)
+	}
 }
 
 func TestGoStubDeclinesQuotedFlags(t *testing.T) {

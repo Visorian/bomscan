@@ -21,7 +21,7 @@ import (
 )
 
 // In the images of rebuildFixture, the test binary has these names.
-var fixtureTools = []string{"sh", "go", "cargo", "ldd", "scanelf"}
+var fixtureTools = []string{"sh", "go", "cargo", "ldd", "scanelf", "make"}
 
 // runFixtureTool is a shell for lists such as `a > file && b || true`, or a compiler that
 // takes its answers and the program from files. So the images need no download, and what
@@ -87,6 +87,9 @@ func runFixtureTool(tool string, args []string) error {
 			return err
 		}
 		return copyFile("target/release/deps/app", "target/release/app")
+	case "make":
+		script, err := os.ReadFile("Makefile")
+		return errors.Join(err, runFixtureTool("sh", []string{"-c", string(script)}))
 	case "ldd":
 		// The size stands for the list of libraries.
 		info, err := os.Stat(args[0])
@@ -121,11 +124,18 @@ func runFixtureTool(tool string, args []string) error {
 			fmt.Fprintln(os.Stderr, "echo", words[1])
 			return nil
 		case "cp":
+			if words[1] == "-R" {
+				return os.CopyFS(words[3], os.DirFS(words[2]))
+			}
 			return copyFile(words[1], words[2])
+		case "chmod":
+			return os.Chmod(words[2], 0o755)
 		case "stubs":
 			stubs, err := filepath.Glob("/.bomscan-shim-state/stub*")
 			fmt.Fprintln(os.Stderr, "stubs", len(stubs))
 			return err
+		case "ln":
+			return os.Symlink(words[1], words[2])
 		case "bounded":
 			var root, state unix.Stat_t
 			entries, err := os.ReadDir("/proc")
@@ -616,6 +626,137 @@ func TestRebuildWithCompilers(t *testing.T) {
 	}); err != nil {
 		t.Error(err)
 	}
+}
+
+func TestRebuildWithOmittedCopies(t *testing.T) {
+	f := newRebuildFixture(t)
+	const (
+		// Only this stage has the file page, as if it were the source of the UI.
+		ui     = "FROM tools AS ui\nCOPY page /src/\nRUN echo ui-built && cp page /dist/index.html\n"
+		build  = "FROM tools AS build\nCOPY --from=ui /dist web/dist\n"
+		goRun  = "RUN go build -o /out/app .\n"
+		final  = "FROM scratch\nCOPY --from=build /out/app /app\n"
+		script = "RUN make\n"
+		copies = "go build -o /out/app . && cp -R web/dist "
+		web    = "COPY --from=build /src/web /web\n"
+	)
+	context := func(t *testing.T, dockerfile, page string, source map[string]string) string {
+		files := map[string]string{"../page": page}
+		maps.Copy(files, source)
+		return f.context(t, dockerfile, files)
+	}
+	built := func(b isolatedBuild) bool { return strings.Contains(b.logs, "echo ui-built") }
+	// The compiled build comes last, so that this one finds none of its files.
+	run := func(t *testing.T, dockerfile string, source map[string]string, restarts int) isolatedBuild {
+		t.Helper()
+		dir := context(t, dockerfile+"# "+t.Name()+"\n", t.Name(), source) // The engine remembers decisions by the Dockerfile.
+		b := f.buildContext(t, nil, dir)
+		if b.err != nil || strings.Count(b.logs, restarted) != restarts || built(b) != (restarts > 0) {
+			t.Fatalf("build: %v, want %d restarts\n%s", b.err, restarts, b.logs)
+		}
+		compiled := f.buildContext(t, nil, dir, "--no-shims")
+		if compiled.err != nil || !slices.Equal(b.purls, compiled.purls) || len(b.purls) == 0 {
+			t.Errorf("packages %v, but %v with --no-shims: %v\n%s", b.purls, compiled.purls, compiled.err, compiled.logs)
+		}
+		return b
+	}
+
+	t.Run("not needed", func(t *testing.T) {
+		b := run(t, ui+build+goRun+final, nil, 0)
+		if stages := b.receipt.Build.Stages; !slices.Equal(stages, []string{"shell", "tools", "build", "4"}) {
+			t.Errorf("stages %v", stages)
+		}
+	})
+	t.Run("only stubs and other files", func(t *testing.T) {
+		// Like Gitea, with a mount next to the directory and a chmod of files from the context.
+		run(t, ui+"FROM tools AS build\nCOPY source /files/\nCOPY --from=ui /dist web/dist\nRUN --mount=type=bind,source=source,target=.git make\n"+
+			"COPY source /tmp/local/\nRUN chmod 755 /tmp/local/main\n"+final+"COPY --from=build /out/ap* /out/\nCOPY --from=build /tmp/local /files/ /local/\n",
+			map[string]string{"Makefile": "go build -o /out/app ."}, 0)
+	})
+	for name, tc := range map[string]struct {
+		dockerfile string
+		source     map[string]string
+	}{
+		"Go file that comes later": {ui + "FROM tools AS build\nCOPY --from=ui /dist cmd/server/\nCOPY later/ .\n" + goRun + final, map[string]string{"../later/cmd/server/main.go": "package main\n"}},
+		"Go file that make writes": {ui + build + script + final, map[string]string{"Makefile": "cp main web/dist/web.go && go build -o /out/app ."}},
+		"output directory":         {ui + build + goRun + final + "COPY --from=build /out/ /out/\n", nil},
+		"copy next to a stub":      {ui + build + script + final + "COPY --from=build /out/* /out/\n", map[string]string{"Makefile": copies + "/out"}},
+		"copy with a similar name": {ui + build + script + final + "COPY --from=build /out/ap* /out/\n", map[string]string{"Makefile": copies + "/out"}},
+		"copy into a directory that exists": {ui + "FROM tools AS build\nWORKDIR /www\nWORKDIR /src\nCOPY --from=ui /dist web/dist\n" + script + final + "COPY --from=build /www/ /www/\n",
+			map[string]string{"Makefile": copies + "/www"}},
+		"mounted Go file": {ui + "FROM tools AS build\nCOPY --from=ui /dist cmd/server\nRUN --mount=type=bind,source=source/main,target=/src/cmd/server/main.go go build -o /out/app .\n" + final, nil},
+		"link that COPY --link replaces": {ui + "FROM tools AS build\nWORKDIR /src/release\nWORKDIR /src\nRUN ln /elsewhere release/public\nCOPY --link --from=ui /dist release/public/\n" + goRun + final +
+			"COPY --from=build /src/release/ /release/\n", nil},
+		"link in the directory": {"FROM tools AS ui\nCOPY page /src/\nRUN echo ui-built && cp page /dist/index.html && ln /www /dist/public\n" +
+			"FROM tools AS build\nWORKDIR /www\nWORKDIR /src\nCOPY --from=ui /dist web\nCOPY source/main web/public/\n" + goRun + final + "COPY --from=build /www/ /www/\n", nil},
+		"two copies into the directory": {ui + build + "COPY --from=ui /dist web/dist\n" + goRun + final + web, nil},
+		"link that comes later": {ui + "FROM tools AS links\nRUN cp main /links/main && ln /src/web/dist /links/public\n" + build + "COPY --from=links /links/ /\n" + goRun + final +
+			"COPY --from=build /public/ /public/\n", nil},
+		"link behind a wildcard":       {ui + "FROM tools AS build\nRUN cp main /srv/main/index.html && ln /src/web/dist /srv/public\nCOPY --from=ui /dist web/dist\n" + goRun + final + "COPY --from=build /srv/*/index.html /\n", nil},
+		"any depth":                    {ui + build + goRun + final + "COPY --parents --from=build /src/./**/index.html /\n", nil},
+		"file, not a directory":        {ui + "FROM tools AS build\nCOPY --from=ui /dist/index.html VERSION\n" + goRun + final, map[string]string{"VERSION": "1"}},
+		"Go file in the directory":     {ui + build + goRun + final, map[string]string{"web/dist/dist.go": "package dist\n"}},
+		"module in the directory":      {ui + build + goRun + final, map[string]string{"web/dist/sub/go.mod": "module example.org/sub\n"}},
+		"directory is copied":          {ui + build + goRun + final + web, nil},
+		"file of the directory":        {ui + build + goRun + final + "COPY --from=build /src/web/dist/*.html /\n", nil},
+		"directory is mounted":         {ui + build + goRun + "FROM shell AS use\nRUN --mount=from=build,source=/src/web,target=/web cp /web/dist/index.html /ran\n" + final + "COPY --from=use /ran /ran\n", nil},
+		"link to the directory":        {ui + "FROM tools AS build\nRUN ln /src/web/dist /www\nCOPY --from=ui /dist web/dist\n" + goRun + final + "COPY --from=build /www /www\n", nil},
+		"pattern for several packages": {ui + build + "RUN go build -o /out/app ./...\n" + final, nil},
+		"missing file":                 {ui + build + script + goRun + final, map[string]string{"Makefile": "cp web/dist/index.html /index.html"}},
+		"program that is used":         {ui + build + goRun + "FROM shell AS use\nCOPY --from=build /out/app /app\nRUN /app /ran\n" + final + "COPY --from=use /ran /ran\n", nil},
+	} {
+		t.Run(name, func(t *testing.T) { run(t, tc.dockerfile, tc.source, 1) })
+	}
+	t.Run("stub stays", func(t *testing.T) {
+		b := run(t, ui+build+"ENV NAME=stub\n"+goRun+final+web, nil, 1)
+		if strings.Contains(b.logs, "compiled stub") {
+			t.Errorf("the build needs no compiler:\n%s", b.logs)
+		}
+	})
+	t.Run("remembered", func(t *testing.T) {
+		dockerfile := ui + build + goRun + final + web + "# remembered\n"
+		if b := f.buildContext(t, nil, context(t, dockerfile, "one", nil)); b.err != nil || strings.Count(b.logs, restarted) != 1 {
+			t.Fatalf("first build: %v\n%s", b.err, b.logs)
+		}
+		b := f.buildContext(t, nil, context(t, dockerfile, "two", nil))
+		if b.err != nil || strings.Contains(b.logs, restarted) || !built(b) {
+			t.Errorf("build after an edit: %v\n%s", b.err, b.logs)
+		}
+		if data, err := os.ReadFile(f.file(t, b, "web/dist/index.html")); err != nil || string(data) != "two" {
+			t.Errorf("the file has %q, %v", data, err)
+		}
+	})
+	t.Run("bounded", func(t *testing.T) {
+		// The check of the inputs covers a stage that does not run.
+		worker := limited(f.restricted, "mount-api,init-kill,rename,devpts,procfs")
+		options := []string{"--id-map", "single", "--layers", "copy", "--run-network", "none", "--bounded"}
+		for download, want := range map[string]bool{"": false, "ADD https://example.org/file /file\n": true} {
+			b := f.buildContext(t, worker, context(t, ui+download+build+goRun+final+"# bounded\n", "", nil), options...)
+			if (b.err != nil) != want || built(b) {
+				t.Errorf("build with %q: %v\n%s", download, b.err, b.logs)
+			}
+		}
+	})
+	t.Run("edit of the UI", func(t *testing.T) {
+		// The stage of the Go build does not see the edit, so its results are all cached.
+		source := map[string]string{"main": "edit"}
+		dockerfile := ui + build + goRun + final
+		first := f.buildContext(t, nil, context(t, dockerfile, "one", source))
+		edited := f.buildContext(t, nil, context(t, dockerfile, "two", source))
+		if first.err != nil || edited.err != nil || built(first) || built(edited) || !edited.receipt.SBOM.Cached {
+			t.Fatalf("builds: %v, %v\n%s\n%s", first.err, edited.err, first.logs, edited.logs)
+		}
+		// These builds share every step before the last one with those above.
+		for _, options := range [][]string{nil, {"--no-shims"}, {"--strict"}} {
+			full := f.buildContext(t, nil, context(t, dockerfile+web, "two", source), options...)
+			if full.err != nil || !slices.Contains(full.receipt.Build.Stages, "ui") || !slices.Equal(full.purls, edited.purls) {
+				t.Errorf("packages %v, but %v with %v: %v\n%s", edited.purls, full.purls, options, full.err, full.logs)
+			}
+			if data, err := os.ReadFile(f.file(t, full, "web/dist/index.html")); err != nil || string(data) != "two" {
+				t.Errorf("with %v the file has %q, %v", options, data, err)
+			}
+		}
+	})
 }
 
 func TestRebuildDecision(t *testing.T) {
