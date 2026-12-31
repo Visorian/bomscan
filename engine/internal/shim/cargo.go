@@ -33,13 +33,16 @@ const (
 	envCargoTarget = "BOMSCAN_SHIM_CARGO_TARGET"
 	// envCargoUnlocked is set if the versions can be others than those of Cargo.lock.
 	envCargoUnlocked = "BOMSCAN_SHIM_CARGO_UNLOCKED"
+	// envCargoAdded names the variables that the shim adds for Cargo.
+	envCargoAdded = "BOMSCAN_SHIM_CARGO_ADDED"
 	// envRustcWrapper is the wrapper of the project, if it has one.
 	envRustcWrapper = "BOMSCAN_SHIM_RUSTC_WRAPPER"
 	// rustcWrapper is the name of the shim that Cargo runs instead of rustc. It is
 	// on PATH, so it must not be called rustc.
 	rustcWrapper = "bomscan-rustc"
-	// rustcStubID marks the artifacts of a stub build. Change it with their format.
-	rustcStubID = "bomscan-stub-1"
+	// CargoStubID marks the artifacts and snapshots of a stub build. Bump it when the
+	// Cargo stub changes.
+	CargoStubID = "bomscan-stub-2"
 )
 
 func execCargoShim(args []string) error {
@@ -49,7 +52,7 @@ func execCargoShim(args []string) error {
 	}
 	env := os.Environ()
 	command, local := cargoCommand(args)
-	builds := command == "build" || command == "install" || command == "chef"
+	builds := os.Getenv(EnvCompile) == "" && (command == "build" || command == "install" || command == "chef")
 	if builds {
 		defaults := map[string]string{
 			"CARGO_PROFILE_RELEASE_OPT_LEVEL":     "0",
@@ -63,9 +66,10 @@ func execCargoShim(args []string) error {
 			}
 		}
 	}
+	env = append(env, cratesEnv(realCargo, args, StateMountDir)...)
 	// A Cargo command below one with the wrapper belongs to that one.
-	if _, nested := os.LookupEnv(envCargoReport); local && !nested {
-		if done, err := runCargoStub(realCargo, args, env); done || err != nil {
+	if _, nested := os.LookupEnv(envCargoReport); (local || command == "fetch") && !nested {
+		if done, err := runCargoStub(realCargo, args, env, allowsShallowGit(realCargo, args)); done || err != nil {
 			return err
 		}
 	}
@@ -202,15 +206,22 @@ func flagValue(args []string, flag string) (value string) {
 // cargoInstallDir returns where `cargo install` puts programs, unless a
 // configuration file changes it.
 func cargoInstallDir(args []string) (string, error) {
-	root := cmp.Or(flagValue(args, "--root"), os.Getenv("CARGO_INSTALL_ROOT"), os.Getenv("CARGO_HOME"), filepath.Join(os.Getenv("HOME"), ".cargo"))
+	root := cmp.Or(flagValue(args, "--root"), os.Getenv("CARGO_INSTALL_ROOT"), cargoHome())
 	return filepath.Abs(filepath.Join(root, "bin"))
 }
 
+func cargoHome() string {
+	return cmp.Or(os.Getenv("CARGO_HOME"), filepath.Join(os.Getenv("HOME"), ".cargo"))
+}
+
 // runCargoStub runs Cargo with a wrapper that writes lists of crates instead of
-// compiling. It is not done if the real compiler has to do the build.
-func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
+// compiling. It is not done if the real compiler has to do the build. A fetch only
+// needs it for shallow clones. The RUN then counts as one with stubs, because a compiled
+// offline build needs the engine to repeat it with full clones.
+func runCargoStub(realCargo string, args, env []string, shallow bool) (done bool, err error) {
 	var uses []string
-	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil {
+	command, local := cargoCommand(args)
+	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil || !local && !shallow {
 		return false, nil
 	}
 	wrapper, err := exec.LookPath(rustcWrapper)
@@ -224,8 +235,10 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 		}
 		dir = StateMountDir
 	}
-	if err := markUses(); err != nil {
-		return false, err
+	if local {
+		if err := markUses(); err != nil {
+			return false, err
+		}
 	}
 	for i, name := range uses {
 		if uses[i], err = filepath.Abs(name); err != nil {
@@ -266,15 +279,24 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	// Cargo hashes the last variable into every file name, also where the version of
 	// rustc does not count: for a nightly and for a cdylib of the project. A build
 	// script that is fresh for one recipe can write what another one copies.
-	stubID := fmt.Sprintf("%s %q", rustcStubID, uses)
+	stubID := fmt.Sprintf("%s %q", CargoStubID, uses)
 	cmd.Env = append(env, "RUSTC_WRAPPER="+wrapper, envRustcWrapper+"="+own, envCargoReport+"="+report, envCargoInstall+"="+installDir,
 		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv),
 		// A cached answer of rustc does not depend on the wrapper of the project.
 		"CARGO_CACHE_RUSTC_INFO=0", "__CARGO_DEFAULT_LIB_METADATA="+stubID)
 	// Before Cargo 1.100, such an install ignores Cargo.lock.
-	if command, _ := cargoCommand(args); command == "install" && !slices.Contains(args, "--locked") && !slices.Contains(args, "--frozen") {
+	if command == "install" && !slices.Contains(args, "--locked") && !slices.Contains(args, "--frozen") {
 		cmd.Env = append(cmd.Env, envCargoUnlocked+"=1")
 	}
+	if shallow {
+		cmd.Env = append(cmd.Env, shallowGitEnv...)
+	}
+	var added []string
+	for _, entry := range cmd.Env[len(os.Environ()):] {
+		name, _, _ := strings.Cut(entry, "=")
+		added = append(added, name)
+	}
+	cmd.Env = append(cmd.Env, envCargoAdded+"="+strings.Join(added, " "))
 	if err = cmd.Run(); errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}
@@ -282,6 +304,9 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	if !os.IsNotExist(readErr) {
 		fmt.Fprintf(os.Stderr, "bomscan: Cargo compiles this build: %s\n", reason)
 		return false, errors.Join(removeStubs(report), os.RemoveAll(report))
+	}
+	if shallow && err != nil { // Not every Git server hands out a single commit.
+		return runCargoStub(realCargo, args, env, false)
 	}
 	_, writeErr := os.Stdout.Write(stdout.Bytes())
 	_, heldErr := os.Stderr.Write(stderr.held)

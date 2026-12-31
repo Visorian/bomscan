@@ -85,10 +85,6 @@ const (
 	// only after the RUN. Engines before it would take such a result for compiled
 	// programs. Bump it when the stubs or their reports change.
 	stubMarker = "stub-v1"
-	// cargoStubMarker is in the key of a RUN that names Cargo. What the
-	// recipe uses is only in the key of a result that depends on it. Bump it when the
-	// Cargo stub changes.
-	cargoStubMarker = "cargostub-v3"
 )
 
 type Options struct {
@@ -113,6 +109,7 @@ type Options struct {
 	Layers           kernel.Layers
 	Bounded          bool
 	GoProxyCache     depcache.GoProxyConfig
+	CratesCache      depcache.CratesConfig
 	TryWarmReuse     func(ctx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, ok bool, err error)
 }
 
@@ -293,9 +290,11 @@ type engine struct {
 	context       *rootfs.ContextInputs
 	log           *syncWriter
 	goProxyCfg    depcache.GoProxyConfig
+	cratesCfg     depcache.CratesConfig
 	proxyCtx      context.Context
 	proxyMu       sync.Mutex
 	goProxyInst   *depcache.GoProxy
+	cratesInst    *depcache.CratesProxy
 	dockerfileSum string
 	compile       map[string]bool // The shim.RunID of each RUN that needs a compiler.
 	shimMu        sync.Mutex
@@ -316,20 +315,41 @@ func (e *engine) goProxy() (*depcache.GoProxy, error) {
 	return inst, nil
 }
 
-func (e *engine) closeGoProxy() error {
+func (e *engine) cratesProxy() (*depcache.CratesProxy, error) {
 	e.proxyMu.Lock()
-	inst := e.goProxyInst
-	e.goProxyInst = nil
+	defer e.proxyMu.Unlock()
+	if e.cratesInst != nil {
+		return e.cratesInst, nil
+	}
+	inst, err := depcache.StartCratesProxy(e.proxyCtx, e.cratesCfg)
+	if err != nil {
+		return nil, err
+	}
+	e.cratesInst = inst
+	return inst, nil
+}
+
+func (e *engine) closeProxies() (err error) {
+	e.proxyMu.Lock()
+	goProxy, crates := e.goProxyInst, e.cratesInst
+	e.goProxyInst, e.cratesInst = nil, nil
 	e.proxyMu.Unlock()
-	if inst == nil {
-		return nil
+	if goProxy != nil {
+		e.logProxy("goproxy", goProxy.Stats())
+		err = goProxy.Close()
 	}
-	stats := inst.Stats()
+	if crates != nil {
+		e.logProxy("crates", crates.Stats())
+		err = errors.Join(err, crates.Close())
+	}
+	return err
+}
+
+func (e *engine) logProxy(name string, stats depcache.Stats) {
 	if stats.Hits > 0 || stats.Misses > 0 || stats.Passthroughs > 0 {
-		fmt.Fprintf(e.log, "dep-cache goproxy: hits=%d misses=%d passthrough=%d\n",
-			stats.Hits, stats.Misses, stats.Passthroughs)
+		fmt.Fprintf(e.log, "dep-cache %s: hits=%d misses=%d passthrough=%d\n",
+			name, stats.Hits, stats.Misses, stats.Passthroughs)
 	}
-	return inst.Close()
 }
 
 func (e *engine) stageRoot(index int) (string, error) {
@@ -463,6 +483,15 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 	if err != nil {
 		return nil, err
 	}
+	cratesCfg := options.CratesCache
+	if options.Strict || options.NoShims {
+		cratesCfg = depcache.CratesConfig{} // Only the Cargo shim can use it.
+	}
+	cratesCfg.CacheRoot = cmp.Or(cratesCfg.CacheRoot, options.Cache)
+	cratesCfg, err = cratesCfg.Normalize()
+	if err != nil {
+		return nil, err
+	}
 	e := &engine{
 		options:       options,
 		recipe:        r,
@@ -471,12 +500,13 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 		baseCalls:     make(map[string]*baseCall),
 		log:           newSyncWriter(options.Log),
 		goProxyCfg:    goProxyCfg,
+		cratesCfg:     cratesCfg,
 		proxyCtx:      ctx,
 		dockerfileSum: sum(data),
 		compile:       compile,
 	}
 	defer func() {
-		err = errors.Join(err, e.closeGoProxy())
+		err = errors.Join(err, e.closeProxies())
 	}()
 	parseLex := shell.NewLex(r.EscapeToken)
 	e.global = map[string]string{"TARGETOS": "linux", "TARGETARCH": runtime.GOARCH, "TARGETPLATFORM": options.Platform.String(), "BUILDPLATFORM": "linux/" + runtime.GOARCH, "BUILDOS": "linux", "BUILDARCH": runtime.GOARCH, "TARGETVARIANT": options.Platform.Variant}
@@ -671,7 +701,7 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 		},
 		nil,
 	)
-	if proxyErr := e.closeGoProxy(); proxyErr != nil {
+	if proxyErr := e.closeProxies(); proxyErr != nil {
 		err = errors.Join(err, proxyErr)
 	}
 	if err != nil {
@@ -1350,8 +1380,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if !e.compiles(runID) {
 			keyData += "\n" + sbomShimMarker
 			shims = true
+			// What the recipe uses is only in the key of a result that depends on it.
 			if strings.Contains(runText(c), "cargo") {
-				keyData += "\n" + cargoStubMarker
+				keyData += "\n" + shim.CargoStubID
 			}
 		}
 		if err := recipe.ValidateMounts(c); err != nil {
@@ -1364,6 +1395,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		}
 		if e.goProxyCfg.Enabled() && !hasEffectiveEnv(s, "GOPROXY") {
 			keyData += "\n" + e.goProxyCfg.SnapshotKey()
+		}
+		if e.cratesCfg.Enabled() {
+			keyData += "\n" + e.cratesCfg.SnapshotKey()
 		}
 		if len(c.Files) > 0 {
 			keyData += fmt.Sprintf("\n%#v", c.Files)
@@ -1433,7 +1467,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	stubKey, usesKey := s.Key, s.Key
 	if shims {
 		stubKey = key(keyData + "\n" + stubMarker)
-		usesKey = key(keyData + fmt.Sprintf("\n%s:%q", stubMarker, cargoUses))
+		usesKey = key(keyData + fmt.Sprintf("\n%s:%s:%q", stubMarker, shim.CargoStubID, cargoUses))
 	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)
 	find := func() (cached state, directory string, err error) {

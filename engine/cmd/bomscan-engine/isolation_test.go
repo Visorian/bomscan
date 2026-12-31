@@ -153,6 +153,7 @@ func TestIsolationOptions(t *testing.T) {
 		{"--run-network", "bridge"},
 		{"--layers", "auto"},
 		{"--run-network", "none", "--dep-cache-goproxy-scope", "test"},
+		{"--run-network", "none", "--dep-cache-crates-scope", "test"},
 		{"--bounded"},
 		{"--bounded", "--layers", "copy", "--run-network", "none"},
 		{"--bounded", "--id-map", "single", "--run-network", "none"},
@@ -164,6 +165,19 @@ func TestIsolationOptions(t *testing.T) {
 		err := run(t.Context(), command, nil, &bytes.Buffer{}, &bytes.Buffer{})
 		if _, ok := err.(*usageError); !ok {
 			t.Errorf("%v: %v, want a usage error", args, err)
+		}
+	}
+	workspace := t.TempDir()
+	manifest := filepath.Join(workspace, "batch.json")
+	for _, option := range []string{"depCacheGoproxyScope", "depCacheCratesScope"} {
+		data := fmt.Sprintf(`{"schemaVersion": %q, %q: "test", "targets": [{"id": "a", "context": %q, "dockerfile": "Dockerfile", "output": %q}]}`,
+			batchManifestSchema, option, workspace, filepath.Join(workspace, "out"))
+		if err := os.WriteFile(manifest, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := run(t.Context(), []string{"build-batch", "--manifest", manifest, "--run-network", "none"}, nil, &bytes.Buffer{}, &bytes.Buffer{})
+		if _, ok := err.(*usageError); !ok || !strings.Contains(err.Error(), "needs --run-network host") {
+			t.Errorf("batch manifest with %s: %v, want a usage error", option, err)
 		}
 	}
 	for _, args := range [][]string{{"build-batch", "--bounded"}, {"fetch", "--bounded"}, {"check-namespaces", "--bounded"}} {

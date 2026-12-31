@@ -30,15 +30,19 @@ const DEFAULT_BUILD_MINUTES = 60
 // setTimeout takes at most a signed 32-bit number of milliseconds.
 const MAX_TIMEOUT = 2_147_483_647
 
-/** Operator-controlled trust scope for opt-in read-through Go module proxy caching. */
-type GoProxyCacheMode = 'off' | 'repository' | 'owner'
-
 /** How BOMSCAN_ENGINE_RUNTIME selects where computed builds run: one runtime, or `auto`. */
 type RuntimeSetting = EngineRuntime | 'auto'
 
+/** Operator-controlled trust scope and upstream of an opt-in read-through dependency cache. */
 interface DependencyCacheConfig {
-  readonly goproxyMode: GoProxyCacheMode
-  readonly goproxyUpstream?: string
+  readonly mode: 'repository' | 'owner'
+  readonly upstream: string
+}
+
+/** The settings of each dependency cache; null when it is off. */
+interface DependencyCaches<T> {
+  readonly crates: T | null
+  readonly goproxy: T | null
 }
 
 interface ComputedEngine {
@@ -58,8 +62,8 @@ interface ComputedEngine {
   readonly syftPin: string
   /** How long one engine run may take, in milliseconds, before it is stopped as failed. */
   readonly timeout: number
-  /** Operator-controlled opt-in dependency cache configuration; disabled when omitted or `off`. */
-  readonly depCache?: DependencyCacheConfig
+  /** Operator-controlled opt-in dependency cache configuration; disabled when omitted. */
+  readonly depCaches?: DependencyCaches<DependencyCacheConfig>
   /** Stops the checkout and engine runs of the refresh this engine computes for. */
   readonly signal?: AbortSignal
   /** Where a repository's build context is fetched from; its GitHub HTTPS remote by default. */
@@ -139,25 +143,8 @@ function buildTimeout(value?: string): number {
   return minutes * MINUTE
 }
 
-function parseGoProxyCacheMode(value?: string): GoProxyCacheMode {
-  if (value === undefined) {
-    return 'off'
-  }
-  const normalized = value.trim().toLowerCase()
-  if (normalized === '' || normalized === 'off' || normalized === 'false' || normalized === '0') {
-    return 'off'
-  }
-  if (normalized === 'repository' || normalized === 'owner') {
-    return normalized
-  }
-  throw new Error(
-    `BOMSCAN_GOPROXY_CACHE must be "off", "repository", or "owner", got ${JSON.stringify(value)}.`,
-  )
-}
-
-const DEFAULT_GOPROXY_UPSTREAM = 'https://proxy.golang.org'
-
-function parseGoProxyUpstream(value?: string): string | undefined {
+function parseCacheUpstream(variable: string): string | undefined {
+  const value = process.env[variable]
   if (value === undefined || value.trim() === '') {
     return undefined
   }
@@ -165,59 +152,62 @@ function parseGoProxyUpstream(value?: string): string | undefined {
   try {
     parsed = new URL(value.trim())
   } catch {
-    throw new Error('BOMSCAN_GOPROXY_UPSTREAM must be a valid http(s) URL.')
+    throw new Error(`${variable} must be a valid http(s) URL.`)
   }
   if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.host === '') {
-    throw new Error('BOMSCAN_GOPROXY_UPSTREAM must be an http or https URL with a host.')
+    throw new Error(`${variable} must be an http or https URL with a host.`)
   }
   if (parsed.username !== '' || parsed.password !== '') {
-    throw new Error('BOMSCAN_GOPROXY_UPSTREAM must not embed credentials.')
+    throw new Error(`${variable} must not embed credentials.`)
   }
   if (parsed.search !== '' || parsed.hash !== '') {
-    throw new Error('BOMSCAN_GOPROXY_UPSTREAM must not include a query or fragment.')
+    throw new Error(`${variable} must not include a query or fragment.`)
   }
   return parsed.toString().replace(TRAILING_SLASH, '')
 }
 
-/** Normalized logical Go proxy cache configuration applied to one repository build. */
-interface EffectiveGoProxyDepCache {
+/** Reads `<name>_CACHE` and `<name>_UPSTREAM`; null when the cache is off. */
+function cacheFromEnvironment(name: string, defaultUpstream: string): DependencyCacheConfig | null {
+  const value = process.env[`${name}_CACHE`]
+  const upstream = parseCacheUpstream(`${name}_UPSTREAM`) ?? defaultUpstream
+  const mode = value?.trim().toLowerCase() ?? ''
+  if (mode === '' || mode === 'off' || mode === 'false' || mode === '0') {
+    return null
+  }
+  if (mode === 'repository' || mode === 'owner') {
+    return { mode, upstream }
+  }
+  throw new Error(
+    `${name}_CACHE must be "off", "repository", or "owner", got ${JSON.stringify(value)}.`,
+  )
+}
+
+/** Normalized logical identity of one dependency cache in one repository build. */
+interface EffectiveDepCache {
   readonly scope: string
   readonly upstream: string
 }
 
-/** Derives the operator-controlled Go proxy cache trust scope for one repository. */
-function depCacheScopeFor(
-  depCache: DependencyCacheConfig | undefined,
-  repository: string,
-): string | undefined {
-  const mode = depCache?.goproxyMode ?? 'off'
-  if (mode === 'off') {
-    return undefined
-  }
-  const normalized = repository.trim().toLowerCase()
-  if (normalized === '') {
-    return undefined
-  }
-  if (mode === 'owner') {
-    const slash = normalized.indexOf('/')
-    if (slash > 0) {
-      return `owner:${normalized.slice(0, slash)}`
-    }
-  }
-  return `repo:${normalized}`
-}
+type EffectiveDepCaches = DependencyCaches<EffectiveDepCache>
 
-/** Derives the canonical logical Go proxy cache identity for one repository, or null when off. */
-function effectiveGoProxyDepCache(
-  depCache: DependencyCacheConfig | undefined,
+/** Derives the operator-controlled dependency cache trust scopes for one repository. */
+function effectiveDepCaches(
+  depCaches: DependencyCaches<DependencyCacheConfig> | undefined,
   repository: string,
-): EffectiveGoProxyDepCache | null {
-  const scope = depCacheScopeFor(depCache, repository)
-  if (scope === undefined) {
-    return null
+): EffectiveDepCaches {
+  const normalized = repository.trim().toLowerCase()
+  const effective = (config: DependencyCacheConfig | null = null): EffectiveDepCache | null => {
+    if (config === null || normalized === '') {
+      return null
+    }
+    const slash = normalized.indexOf('/')
+    const scope =
+      config.mode === 'owner' && slash > 0
+        ? `owner:${normalized.slice(0, slash)}`
+        : `repo:${normalized}`
+    return { scope, upstream: config.upstream }
   }
-  const upstream = parseGoProxyUpstream(depCache?.goproxyUpstream) ?? DEFAULT_GOPROXY_UPSTREAM
-  return { scope, upstream }
+  return { crates: effective(depCaches?.crates), goproxy: effective(depCaches?.goproxy) }
 }
 
 function guestRuntime(answer: ReadonlyMap<string, unknown>): GuestRuntime {
@@ -241,22 +231,16 @@ function runtimeFromEnvironment(root: string): Pick<ComputedEngine, 'runtime' | 
  * The engine of a checkout: `engine/bin` and `.tools`, unless BOMSCAN_ENGINE_PATH or
  * BOMSCAN_SYFT_PATH name others, engine-vm for computed builds when BOMSCAN_ENGINE_RUNTIME is
  * `unkernel` or `auto` (BOMSCAN_ENGINE_VM_PATH names another), a cache beside the database unless BOMSCAN_CACHE_DIR names one,
- * the run limit of BOMSCAN_BUILD_TIMEOUT_MINUTES, and opt-in Go module proxy caching from
- * BOMSCAN_GOPROXY_CACHE.
+ * the run limit of BOMSCAN_BUILD_TIMEOUT_MINUTES, and opt-in dependency caching from
+ * BOMSCAN_GOPROXY_CACHE and BOMSCAN_CRATES_CACHE.
  */
 function engineFromEnvironment(root: string, data: string): ComputedEngine {
-  const goproxyMode = parseGoProxyCacheMode(process.env['BOMSCAN_GOPROXY_CACHE'])
-  const goproxyUpstream = parseGoProxyUpstream(process.env['BOMSCAN_GOPROXY_UPSTREAM'])
   return {
     cache: process.env['BOMSCAN_CACHE_DIR'] ?? join(data, 'engine-cache'),
-    ...(goproxyMode === 'off'
-      ? {}
-      : {
-          depCache: {
-            goproxyMode,
-            ...(goproxyUpstream === undefined ? {} : { goproxyUpstream }),
-          },
-        }),
+    depCaches: {
+      crates: cacheFromEnvironment('BOMSCAN_CRATES', 'https://index.crates.io'),
+      goproxy: cacheFromEnvironment('BOMSCAN_GOPROXY', 'https://proxy.golang.org'),
+    },
     executable: process.env['BOMSCAN_ENGINE_PATH'] ?? join(root, 'engine/bin/bomscan-engine'),
     ...runtimeFromEnvironment(root),
     syft: process.env['BOMSCAN_SYFT_PATH'] ?? join(root, '.tools/syft'),
@@ -759,13 +743,11 @@ export {
   chosenEngine,
   computedExecutable,
   computedPlatform,
-  DEFAULT_GOPROXY_UPSTREAM,
-  depCacheScopeFor,
-  effectiveGoProxyDepCache,
+  effectiveDepCaches,
   engineFromEnvironment,
   engineLabel,
   missingPrerequisites,
   runtimeChoice,
   toolIdentities,
 }
-export type { ComputedEngine, EffectiveGoProxyDepCache, ToolIdentities }
+export type { ComputedEngine, EffectiveDepCache, EffectiveDepCaches, ToolIdentities }

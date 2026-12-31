@@ -56,6 +56,8 @@ const BUILD_VALUE_FLAGS: ReadonlySet<string> = new Set([
   'build-arg',
   'cache',
   'cataloger',
+  'dep-cache-crates-scope',
+  'dep-cache-crates-upstream',
   'dep-cache-goproxy-scope',
   'dep-cache-goproxy-upstream',
   'file',
@@ -68,6 +70,8 @@ const BUILD_VALUE_FLAGS: ReadonlySet<string> = new Set([
 const BATCH_VALUE_FLAGS: ReadonlySet<string> = new Set([
   'cache',
   'cataloger',
+  'dep-cache-crates-scope',
+  'dep-cache-crates-upstream',
   'dep-cache-goproxy-scope',
   'dep-cache-goproxy-upstream',
   'manifest',

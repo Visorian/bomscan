@@ -90,7 +90,7 @@ it('keeps reconstructed and published subjects distinct', () => {
   ).toThrow('invalid receipt')
 })
 
-it('passes the stage limit of a batch target in the manifest without changing engine arguments', async () => {
+it('passes the stage limit of a batch target and the dependency caches in the manifest without changing engine arguments', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'bomscan-engine-arguments-'))
   try {
     const executable = join(directory, 'probe')
@@ -114,13 +114,32 @@ exit 1
       output: join(directory, 'out'),
       stageConcurrency: 4,
     }
-    const batch = { manifestPath: join(directory, 'batch.json'), targets: [target] }
+    const caches = {
+      depCacheCratesScope: 'repo:acme/app',
+      depCacheCratesUpstream: 'https://index.example.test',
+      depCacheGoproxyScope: 'repo:acme/app',
+    }
+    const batch = { ...caches, manifestPath: join(directory, 'batch.json'), targets: [target] }
     const args = async (): Promise<string> => await readFile(`${executable}.args`, 'utf8')
     const manifest = async (): Promise<string> => await readFile(`${executable}.manifest`, 'utf8')
 
     await expect(collectInventoryBatch(batch, engine)).rejects.toThrow('status 1')
     await expect(args()).resolves.not.toContain('-concurrency')
     await expect(manifest()).resolves.toContain('"stageConcurrency": 4')
+    expect(JSON.parse(await manifest())).toMatchObject(caches)
+
+    const source = {
+      context: directory,
+      dockerfile: 'Dockerfile',
+      kind: 'build',
+      ...caches,
+    } as const
+    await expect(collectInventory({ output: target.output, source }, engine)).rejects.toThrow(
+      'status 1',
+    )
+    await expect(args()).resolves.toContain(
+      '--dep-cache-crates-scope\nrepo:acme/app\n--dep-cache-crates-upstream\nhttps://index.example.test\n--dep-cache-goproxy-scope\nrepo:acme/app\n',
+    )
   } finally {
     await removeFixture(directory)
   }

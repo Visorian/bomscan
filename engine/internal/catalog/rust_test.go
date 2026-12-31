@@ -45,11 +45,11 @@ func TestOnlyRegistryCratesHaveRegistryIdentity(t *testing.T) {
 		"bin/app": auditableELF(t, `{"packages":[
 			{"name":"app","version":"1.0.0","source":"local","root":true},
 			{"name":"helper","version":"1.0.0","source":"local"},
-			{"name":"fork","version":"2.0.0+fork","source":"git"},
+			{"name":"fork","version":"2.0.0+fork","source":"git","revision":"0123456789abcdef"},
 			{"name":"private","version":"3.0.0","source":"registry"},
 			{"name":"unknown","version":"4.0.0"},
 			{"name":"cc","version":"1.2.3","source":"crates.io","kind":"build"},
-			{"name":"shared","version":"1.2.3","source":"git"},
+			{"name":"shared","version":"1.2.3","source":"git","revision":"fedcba9876543210"},
 			{"name":"shared","version":"1.2.3","source":"crates.io"}]}`),
 		"bin/tool": auditableELF(t, `{"packages":[
 			{"name":"helper","version":"1.0.0","source":"local"},
@@ -70,7 +70,13 @@ func TestOnlyRegistryCratesHaveRegistryIdentity(t *testing.T) {
 	var got []string
 	refs := make(map[string]bool)
 	for _, c := range bom.Components {
-		got = append(got, c.Name+"@"+c.Version+" "+c.PURL)
+		line := c.Name + "@" + c.Version + " " + c.PURL
+		for _, p := range c.Properties {
+			if p.Name == "bomscan:cargo:git.revision" {
+				line += "#" + p.Value
+			}
+		}
+		got = append(got, line)
 		refs[c.BOMRef] = true
 		if (c.Name == "helper" || c.Name == "cc") && len(c.Evidence.Occurrences) != 2 {
 			t.Errorf("%s: expected both binaries, got %v", c.Name, c.Evidence.Occurrences)
@@ -79,10 +85,10 @@ func TestOnlyRegistryCratesHaveRegistryIdentity(t *testing.T) {
 	want := []string{
 		"app@1.0.0 ",
 		"cc@1.2.3 pkg:cargo/cc@1.2.3",
-		"fork@2.0.0+fork ",
+		"fork@2.0.0+fork #0123456789abcdef",
 		"helper@1.0.0 ",
 		"private@3.0.0 ",
-		"shared@1.2.3 pkg:cargo/shared@1.2.3",
+		"shared@1.2.3 pkg:cargo/shared@1.2.3#fedcba9876543210",
 		"unknown@4.0.0 ",
 	}
 	if !slices.Equal(got, want) {

@@ -144,6 +144,8 @@ async function refreshOn(
   }
 }
 
+const NO_CACHES = { crates: null, goproxy: null }
+
 /** Stores the recorded computation, as a refresh that computed it would, with the switch on. */
 async function storeRecorded(tools = recorded.tools): Promise<void> {
   const { checkout, dockerfile } = recorded
@@ -363,65 +365,64 @@ it('reuses inventories without Syft and recomputes when the available tools chan
   await storeRecorded(tools)
   const before = await imageInventory(database, repository)
   expect(before.inventory?.images[0]?.computed).not.toHaveProperty('syft')
-  expect(covers(before, commit, target, tools, null)).toBe(true)
-  expect(covers(before, commit, target, withSyft, null)).toBe(false)
+  expect(covers(before, commit, target, tools, NO_CACHES)).toBe(true)
+  expect(covers(before, commit, target, withSyft, NO_CACHES)).toBe(false)
   await storeRecorded(withSyft)
   const after = await imageInventory(database, repository)
-  expect(covers(after, commit, target, tools, null)).toBe(false)
-  expect(covers(after, commit, target, withSyft, null)).toBe(true)
+  expect(covers(after, commit, target, tools, NO_CACHES)).toBe(false)
+  expect(covers(after, commit, target, withSyft, NO_CACHES)).toBe(true)
 })
 
-it('invalidates stored computed inventories when the operator Go proxy configuration changes', async () => {
-  await storeRecorded()
-  const target = [{ ...recorded.dockerfile, context: '.' }]
-  const offState = await imageInventory(database, repository)
-  expect(covers(offState, recorded.checkout.commit, target, recorded.tools, null)).toBe(true)
-  expect(
-    covers(offState, recorded.checkout.commit, target, recorded.tools, {
-      scope: 'repo:visorian/bomscan',
-      upstream: 'https://proxy.golang.org',
-    }),
-  ).toBe(false)
+it.each(['crates', 'goproxy'] as const)(
+  'invalidates stored computed inventories when the operator %s cache configuration changes',
+  async (cache) => {
+    await storeRecorded()
+    const target = [{ ...recorded.dockerfile, context: '.' }]
+    const covered = async (depCaches: Parameters<typeof covers>[4]): Promise<boolean> =>
+      covers(
+        await imageInventory(database, repository),
+        recorded.checkout.commit,
+        target,
+        recorded.tools,
+        depCaches,
+      )
+    const config = { scope: 'repo:visorian/bomscan', upstream: 'https://proxy.one.example' }
+    const wanted = { ...NO_CACHES, [cache]: config }
+    await expect(covered(NO_CACHES)).resolves.toBe(true)
+    await expect(covered(wanted)).resolves.toBe(false)
 
-  // Persisting a build computed with a specific scope + upstream round-trips through SQLite.
-  const proxyConfig = {
-    scope: 'repo:visorian/bomscan',
-    upstream: 'https://proxy.one.example',
-  }
-  const withProxy = computedImage(
-    { ...recorded.dockerfile, context: '.' },
-    { document: recorded.document, receipt: parseReceipt(recorded.receipt) },
-    recorded.checkout,
-    recorded.tools,
-    proxyConfig,
-  )
-  await saveInventory(
-    database,
-    { branch: 'main', repository },
-    {
-      artifactId: null,
-      build: { runId: null, runUrl: null, sha: recorded.checkout.commit },
-      contract: COMPUTED,
-      images: [withProxy],
-      scannedAt: Date.now(),
-    },
-  )
-  const onState = await imageInventory(database, repository)
-  expect(covers(onState, recorded.checkout.commit, target, recorded.tools, proxyConfig)).toBe(true)
-  expect(covers(onState, recorded.checkout.commit, target, recorded.tools, null)).toBe(false)
-  expect(
-    covers(onState, recorded.checkout.commit, target, recorded.tools, {
-      scope: 'owner:visorian',
-      upstream: 'https://proxy.one.example',
-    }),
-  ).toBe(false)
-  expect(
-    covers(onState, recorded.checkout.commit, target, recorded.tools, {
-      scope: 'repo:visorian/bomscan',
-      upstream: 'https://proxy.two.example',
-    }),
-  ).toBe(false)
-})
+    // Persisting a build computed with a specific scope + upstream round-trips through SQLite.
+    const image = computedImage(
+      { ...recorded.dockerfile, context: '.' },
+      { document: recorded.document, receipt: parseReceipt(recorded.receipt) },
+      recorded.checkout,
+      recorded.tools,
+      wanted,
+    )
+    await saveInventory(
+      database,
+      { branch: 'main', repository },
+      {
+        artifactId: null,
+        build: { runId: null, runUrl: null, sha: recorded.checkout.commit },
+        contract: COMPUTED,
+        images: [image],
+        scannedAt: Date.now(),
+      },
+    )
+    await expect(covered(wanted)).resolves.toBe(true)
+    await expect(covered(NO_CACHES)).resolves.toBe(false)
+    await expect(
+      covered({ ...NO_CACHES, [cache]: { ...config, scope: 'owner:visorian' } }),
+    ).resolves.toBe(false)
+    await expect(
+      covered({ ...NO_CACHES, [cache]: { ...config, upstream: 'https://proxy.two.example' } }),
+    ).resolves.toBe(false)
+    await expect(
+      covered({ ...NO_CACHES, [cache === 'crates' ? 'goproxy' : 'crates']: config }),
+    ).resolves.toBe(false)
+  },
+)
 
 /** The guest an unkernel build runs in, as engine-vm's `runtime` names it. */
 const GUEST = {
@@ -447,7 +448,7 @@ async function storeUnkernel(tools: ToolIdentities): Promise<void> {
     { document: recorded.document, receipt: parseReceipt(arm64Receipt()) },
     recorded.checkout,
     tools,
-    null,
+    NO_CACHES,
     'linux/arm64',
   )
   await saveDockerfiles(database, repository, [recorded.dockerfile.path], true)
@@ -476,15 +477,15 @@ it('records the platform and guest of an unkernel build and computes again when 
   })
   const target = [{ ...recorded.dockerfile, context: '.' }]
   const { commit } = recorded.checkout
-  expect(covers(state, commit, target, tools, null)).toBe(true)
-  expect(covers(state, commit, target, recorded.tools, null)).toBe(false)
+  expect(covers(state, commit, target, tools, NO_CACHES)).toBe(true)
+  expect(covers(state, commit, target, recorded.tools, NO_CACHES)).toBe(false)
   expect(
     covers(
       state,
       commit,
       target,
       { ...tools, runtime: { ...GUEST, sdk: { version: '0.3.0' } } },
-      null,
+      NO_CACHES,
     ),
   ).toBe(false)
   expect(
@@ -493,15 +494,15 @@ it('records the platform and guest of an unkernel build and computes again when 
       commit,
       target,
       { ...tools, runtime: { ...GUEST, distro: { ...GUEST.distro, sha256: 'e'.repeat(64) } } },
-      null,
+      NO_CACHES,
     ),
   ).toBe(false)
 
   await storeRecorded()
   const native = await imageInventory(database, repository)
   expect(native.inventory?.images[0]?.computed).not.toHaveProperty('runtime')
-  expect(covers(native, commit, target, recorded.tools, null)).toBe(true)
-  expect(covers(native, commit, target, tools, null)).toBe(false)
+  expect(covers(native, commit, target, recorded.tools, NO_CACHES)).toBe(true)
+  expect(covers(native, commit, target, tools, NO_CACHES)).toBe(false)
 })
 
 it('takes the coverage of a computed image from its receipt, unknown for an earlier engine', () => {
@@ -527,7 +528,7 @@ it('refuses an engine receipt for another platform than the one requested', () =
       { document: recorded.document, receipt: parseReceipt(recorded.receipt) },
       recorded.checkout,
       { ...recorded.tools, runtime: GUEST },
-      null,
+      NO_CACHES,
       'linux/arm64',
     ),
   ).toThrow('the engine built linux/amd64, not the requested linux/arm64')
@@ -647,9 +648,9 @@ it.skipIf(process.env['BOMSCAN_E2E'] !== '1')(
       // Changing the operator Go proxy cache config at the same commit must rebuild, not skip.
       const withProxyEngine: ComputedEngine = {
         ...engine,
-        depCache: {
-          goproxyMode: 'repository',
-          goproxyUpstream: 'https://proxy.one.example',
+        depCaches: {
+          crates: null,
+          goproxy: { mode: 'repository', upstream: 'https://proxy.one.example' },
         },
       }
       const proxyEnabled = await refreshOn('image-sboms.json', 'main', commit, withProxyEngine)
@@ -663,9 +664,9 @@ it.skipIf(process.env['BOMSCAN_E2E'] !== '1')(
       expect(proxyUnchanged.computed).toStrictEqual({ problem: null, status: 'unchanged' })
       const proxyUpstreamChanged = await refreshOn('image-sboms.json', 'main', commit, {
         ...engine,
-        depCache: {
-          goproxyMode: 'repository',
-          goproxyUpstream: 'https://proxy.two.example',
+        depCaches: {
+          crates: null,
+          goproxy: { mode: 'repository', upstream: 'https://proxy.two.example' },
         },
       })
       expect(proxyUpstreamChanged.computed).toStrictEqual({ problem: null, status: 'computed' })

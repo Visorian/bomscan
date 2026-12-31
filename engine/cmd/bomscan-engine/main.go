@@ -133,7 +133,31 @@ func (i *isolation) registerBounded(flags *flag.FlagSet) {
 	flags.BoolVar(&i.bounded, "bounded", false, "keep all files of RUN on the cache filesystem and download nothing; needs --id-map single, --layers copy and --run-network none")
 }
 
-func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
+// depCaches holds the opt-in dependency caches of a build.
+type depCaches struct {
+	goProxy depcache.GoProxyConfig
+	crates  depcache.CratesConfig
+}
+
+func (d *depCaches) register(flags *flag.FlagSet) {
+	flags.StringVar(&d.goProxy.Scope, "dep-cache-goproxy-scope", "", "opt-in trust scope for local read-through Go module proxy caching")
+	flags.StringVar(&d.goProxy.Upstream, "dep-cache-goproxy-upstream", "", "upstream Go module proxy URL when --dep-cache-goproxy-scope is set")
+	flags.StringVar(&d.crates.Scope, "dep-cache-crates-scope", "", "opt-in trust scope for local read-through crates.io caching")
+	flags.StringVar(&d.crates.Upstream, "dep-cache-crates-upstream", "", "upstream sparse index URL when --dep-cache-crates-scope is set")
+}
+
+func (d *depCaches) normalize(cache string) (err error) {
+	d.goProxy.CacheRoot, d.crates.CacheRoot = cache, cache
+	if d.goProxy, err = d.goProxy.Normalize(); err != nil {
+		return &usageError{err.Error()}
+	}
+	if d.crates, err = d.crates.Normalize(); err != nil {
+		return &usageError{err.Error()}
+	}
+	return nil
+}
+
+func (i *isolation) validate(caches depCaches) error {
 	switch i.idMap {
 	case kernel.MapHelpers, kernel.MapDirect, kernel.MapSingle:
 	default:
@@ -145,8 +169,11 @@ func (i *isolation) validate(goProxy depcache.GoProxyConfig) error {
 	switch i.network {
 	case kernel.NetworkHost:
 	case kernel.NetworkNone:
-		if goProxy.Enabled() {
+		if caches.goProxy.Enabled() {
 			return &usageError{"the Go module proxy cache needs --run-network host"}
+		}
+		if caches.crates.Enabled() {
+			return &usageError{"the crates.io cache needs --run-network host"}
 		}
 	default:
 		return &usageError{fmt.Sprintf("--run-network must be host or none, not %q", i.network)}
@@ -215,7 +242,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var output, cache, platform, syft, catalogerMode, image, dockerfile, target string
-	var depCacheGoProxyScope, depCacheGoProxyUpstream string
+	var caches depCaches
 	var verify, strict, noShims, noExportImage, allowPartial bool
 	var isolated isolation
 	stageConcurrency := build.DefaultStageConcurrency
@@ -240,8 +267,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 		flags.BoolVar(&verify, "verify", false, "recompute evidence and filesystem fingerprint before catalog lookup")
 		flags.BoolVar(&strict, "strict", false, "disable SBOM-mode slicing, shims, and no-op sync optimization")
 		flags.BoolVar(&noShims, "no-shims", false, "disable SBOM-mode compiler shims")
-		flags.StringVar(&depCacheGoProxyScope, "dep-cache-goproxy-scope", "", "opt-in trust scope for local read-through Go module proxy caching")
-		flags.StringVar(&depCacheGoProxyUpstream, "dep-cache-goproxy-upstream", "", "upstream Go module proxy URL when --dep-cache-goproxy-scope is set")
+		caches.register(flags)
 		isolated.register(flags)
 		isolated.registerBounded(flags)
 		flags.Var(values, "build-arg", "build argument KEY=VALUE; repeatable")
@@ -283,17 +309,11 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 	if err != nil {
 		return err
 	}
-	var goProxyCfg depcache.GoProxyConfig
 	if args[0] == "build" {
-		goProxyCfg, err = (depcache.GoProxyConfig{
-			CacheRoot: cache,
-			Scope:     depCacheGoProxyScope,
-			Upstream:  depCacheGoProxyUpstream,
-		}).Normalize()
-		if err != nil {
-			return &usageError{err.Error()}
+		if err := caches.normalize(cache); err != nil {
+			return err
 		}
-		if err := isolated.validate(goProxyCfg); err != nil {
+		if err := isolated.validate(caches); err != nil {
 			return err
 		}
 	}
@@ -356,7 +376,8 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			RunNetwork:       isolated.network,
 			Layers:           isolated.layers,
 			Bounded:          isolated.bounded,
-			GoProxyCache:     goProxyCfg,
+			GoProxyCache:     caches.goProxy,
+			CratesCache:      caches.crates,
 			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
 				digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
 				return digest, hit, err
@@ -483,7 +504,7 @@ func checkNamespaces(ctx context.Context, args []string, worker *build.BaseSelec
 	if flags.NArg() != 0 {
 		return &usageError{"check-namespaces accepts no positional arguments"}
 	}
-	if err := isolated.validate(depcache.GoProxyConfig{}); err != nil {
+	if err := isolated.validate(depCaches{}); err != nil {
 		return err
 	}
 	if worker == nil {

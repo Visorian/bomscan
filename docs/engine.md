@@ -410,7 +410,14 @@ ships, that program lists no crates, as with `--no-shims`.
 A project can have its own `RUSTC_WRAPPER`, such as `sccache`. The engine passes
 Cargo's questions about the compiler to it, but does not call it to compile. To find
 the wrapper and the target directory, the engine asks Cargo with
-`RUSTC_BOOTSTRAP=1`. The build itself does not get this variable.
+`RUSTC_BOOTSTRAP=1`. The compiler never gets this variable.
+
+If `Cargo.lock` lists Git dependencies, `cargo fetch` and builds with stubs download
+only the locked commits instead of whole histories. This needs Cargo 1.80 and a server
+that allows it, such as GitHub. Otherwise, or if `CARGO_HOME` already has whole clones
+or the project sets `RUSTC_BOOTSTRAP` or unstable Cargo options, Cargo clones as usual.
+A compiled build cannot use these clones. If it is offline and fails, the engine
+repeats the `cargo fetch` with whole ones, as for a missing program.
 
 This covers `cargo build`, `cargo install --path` and `cargo chef cook`, also with a
 toolchain such as `cargo +nightly build`, through `xx-cargo` or from a script:
@@ -458,11 +465,12 @@ build.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.
-The native cataloger lists build dependencies, and Syft leaves them out. It gives
-only crates from crates.io a package URL. Local, Git and private registry crates
-keep their name and version, but advisory matching skips them. As with
-Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
-binary.
+The native cataloger lists build dependencies, and Syft leaves them out. It gives only
+crates from crates.io a package URL. Local, Git and private registry crates keep their
+name and version, but advisory matching skips them. For a Git crate that is not
+vendored, the property `bomscan:cargo:git.revision` has the commit from `Cargo.lock`.
+As with Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile
+the binary.
 
 A command of the build can need a program that the engine did not compile, for
 example to run it. The engine then stops, writes the reason to the log and builds
@@ -736,6 +744,37 @@ provides an opt-in local read-through `GOPROXY` cache:
   responses are forwarded without caching, and HTTPS upstreams refuse plaintext
   HTTP redirects. Requests to `/sumdb/` return `404` so Go continues to enforce
   `go.sum` and `GOSUMDB` verification directly.
+
+There is a second cache of this kind for crates.io, also disabled by default:
+
+- **Enablement:** Use `--dep-cache-crates-scope <scope>` (and optional
+  `--dep-cache-crates-upstream <url>`, a sparse index, defaulting to
+  `https://index.crates.io`) in the CLI, `depCacheCratesScope` /
+  `depCacheCratesUpstream` in batch manifests, and
+  `BOMSCAN_CRATES_CACHE=repository|owner` with optional
+  `BOMSCAN_CRATES_UPSTREAM` in the server. The scopes work as for Go, in
+  `<cache>/dep-cache/crates/<sha256(scope)>/`. The cache needs
+  `--run-network host`.
+- **Use in a `RUN`:** The Cargo shim sets `CARGO_HTTP_PROXY` and `CARGO_HTTP_CAINFO`,
+  so `--strict` and `--no-shims` build without the cache. Programs that Cargo
+  starts, such as `cargo chef cook`, inherit the variables and use the cache too.
+  Compilers and build scripts see them as well. The password in them is useless after
+  the build.
+  `CARGO_HOME`, package IDs and `Cargo.lock` are the same as without the cache, so
+  offline builds, `cargo vendor` and crates in the base image work as usual.
+- **Connections:** The loopback proxy ends the TLS connections to
+  `index.crates.io` and `static.crates.io`. All others, such as those to private
+  registries and Git hosts, pass through unchanged. Requests without the random
+  password of the build receive `403`. Each build has its own certificate, which is
+  valid only for these two hosts and cannot sign others. Its key never leaves the
+  memory of the engine. The shim gives Cargo the certificates of the image together
+  with this one in a file outside the image.
+- **Integrity:** The engine reads the index from the upstream each time and stores a
+  crate only if it matches the checksum there. It checks a stored crate before each
+  use and downloads it again if it changed.
+- **Exceptions:** Cargo downloads as usual if a proxy variable or `SSL_CERT_DIR` is
+  set, if `http.proxy` or `http.cainfo` is configured, if the image has no file with
+  CA certificates, or if Cargo is older than 1.53.
 
 ## unkernel runtime
 

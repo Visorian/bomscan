@@ -413,6 +413,8 @@ func parseRustAuditable(filePath string, sec *elf.Section) []Finding {
 			Name    string `json:"name"`
 			Version string `json:"version"`
 			Source  string `json:"source"`
+			// Only stubs of the engine name the commit of a Git crate.
+			Revision string `json:"revision"`
 		} `json:"packages"`
 	}
 	if json.Unmarshal(decompressed, &audit) != nil {
@@ -430,11 +432,16 @@ func parseRustAuditable(filePath string, sec *elf.Section) []Finding {
 		if pkg.Source != "crates.io" {
 			ecosystem = "cargo-unregistered"
 		}
+		var props []Property
+		if pkg.Revision != "" {
+			props = append(props, Property{Name: "bomscan:cargo:git.revision", Value: pkg.Revision})
+		}
 		key := [2]string{pkg.Name, pkg.Version}
 		if i, ok := index[key]; ok {
 			if ecosystem == "cargo" {
 				findings[i].Ecosystem = ecosystem
 			}
+			findings[i].ExtraProps = append(findings[i].ExtraProps, props...)
 			continue
 		}
 		index[key] = len(findings)
@@ -446,6 +453,7 @@ func parseRustAuditable(filePath string, sec *elf.Section) []Finding {
 			FoundBy:     "rust-audit-binary-cataloger",
 			Name:        pkg.Name,
 			Version:     pkg.Version,
+			ExtraProps:  props,
 		})
 	}
 	return findings

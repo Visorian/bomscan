@@ -61,6 +61,8 @@ interface InventoryRequest {
         readonly target?: string
         readonly platform?: string
         readonly buildArgs?: Readonly<Record<string, string>>
+        readonly depCacheCratesScope?: string
+        readonly depCacheCratesUpstream?: string
         readonly depCacheGoproxyScope?: string
         readonly depCacheGoproxyUpstream?: string
       }
@@ -96,6 +98,8 @@ interface BatchInventoryRequest {
   readonly manifestPath: string
   /** Context directories private to this batch where verified COPY digest reuse is safe. */
   readonly privateContexts?: readonly string[]
+  readonly depCacheCratesScope?: string
+  readonly depCacheCratesUpstream?: string
   readonly depCacheGoproxyScope?: string
   readonly depCacheGoproxyUpstream?: string
   readonly targets: readonly BatchBuildTarget[]
@@ -188,6 +192,12 @@ function engineArguments(request: InventoryRequest, paths: EnginePaths): string[
     args.push('--file', source.dockerfile)
     if (source.target !== undefined) {
       args.push('--target', source.target)
+    }
+    if (source.depCacheCratesScope !== undefined) {
+      args.push('--dep-cache-crates-scope', source.depCacheCratesScope)
+      if (source.depCacheCratesUpstream !== undefined) {
+        args.push('--dep-cache-crates-upstream', source.depCacheCratesUpstream)
+      }
     }
     if (source.depCacheGoproxyScope !== undefined) {
       args.push('--dep-cache-goproxy-scope', source.depCacheGoproxyScope)
@@ -523,6 +533,12 @@ async function collectInventoryBatch(
   const manifest = {
     schemaVersion: 'bomscan.batch/v1',
     ...(request.privateContexts === undefined ? {} : { privateContexts: request.privateContexts }),
+    ...(request.depCacheCratesScope === undefined
+      ? {}
+      : { depCacheCratesScope: request.depCacheCratesScope }),
+    ...(request.depCacheCratesScope !== undefined && request.depCacheCratesUpstream !== undefined
+      ? { depCacheCratesUpstream: request.depCacheCratesUpstream }
+      : {}),
     ...(request.depCacheGoproxyScope === undefined
       ? {}
       : { depCacheGoproxyScope: request.depCacheGoproxyScope }),

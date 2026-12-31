@@ -48,7 +48,7 @@ type listedCrate struct {
 }
 
 const (
-	crateListHeader = rustcStubID + " crates\n"
+	crateListHeader = CargoStubID + " crates\n"
 	// buildCratesFile is what the substitute for a build script leaves in OUT_DIR.
 	buildCratesFile = ".bomscan-crates"
 )
@@ -58,8 +58,10 @@ type auditPackage struct {
 	Name    string `json:"name"`
 	Version string `json:"version"`
 	Source  string `json:"source"`
-	Kind    string `json:"kind,omitempty"`
-	Root    bool   `json:"root,omitempty"`
+	// Revision is the commit of a Git crate. cargo-auditable does not record it.
+	Revision string `json:"revision,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Root     bool   `json:"root,omitempty"`
 }
 
 // execRustcShim is what Cargo runs instead of rustc. The arguments start with
@@ -76,7 +78,7 @@ func execRustcShim(args []string) error {
 		if err := askRustc(args); err != nil {
 			return needCompiler(err)
 		}
-		_, err := fmt.Println(rustcStubID)
+		_, err := fmt.Println(CargoStubID)
 		return err
 	}
 	call := parseRustcArgs(args[programs:])
@@ -97,7 +99,12 @@ func askRustc(args []string) error {
 		args = slices.Insert(slices.Clone(args), 0, own)
 	}
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Env = append(os.Environ(), "RUSTC_WRAPPER="+own)
+	added := strings.Fields(os.Getenv(envCargoAdded))
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(name, "BOMSCAN_SHIM_") || slices.Contains(added, name)
+	})
+	cmd.Env = append(cmd.Env, "RUSTC_WRAPPER="+own)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd.Run()
 }
@@ -408,6 +415,7 @@ func programStub(list []listedCrate, self crate) ([]byte, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	commits := string(lock)
 	if os.Getenv(envCargoUnlocked) != "" {
 		lock = nil
 	}
@@ -418,6 +426,7 @@ func programStub(list []listedCrate, self crate) ([]byte, error) {
 		if pkg.Source == "" {
 			return nil, fmt.Errorf("unknown source of %s %s", used.Name, used.Version)
 		}
+		pkg.Revision = lockedCommit(commits, used.Dir)
 		if used.Build {
 			pkg.Kind = "build" // The format omits the default kind, runtime.
 		}
@@ -443,6 +452,22 @@ func lockedSource(lock string, c crate) (source string) {
 		source = found
 	}
 	return source
+}
+
+// lockedCommit returns the commit of a Git checkout. The directory has only its start,
+// which is also enough to find it if an install ignores the lockfile.
+func lockedCommit(lock, dir string) string {
+	_, checkout, _ := strings.Cut(dir, "/git/checkouts/")
+	parts := strings.Split(checkout, "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	_, rest, ok := strings.Cut(lock, "#"+parts[1])
+	if !ok {
+		return ""
+	}
+	rest, _, _ = strings.Cut(rest, "\"")
+	return parts[1] + rest
 }
 
 // registrySource names a source of Cargo.lock as cargo-auditable does.

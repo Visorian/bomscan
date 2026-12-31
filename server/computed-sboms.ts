@@ -21,12 +21,17 @@ import {
   chosenEngine,
   computedExecutable,
   computedPlatform,
-  effectiveGoProxyDepCache,
+  effectiveDepCaches,
   engineLabel,
   missingPrerequisites,
   toolIdentities,
 } from './computed-engine.ts'
-import type { ComputedEngine, EffectiveGoProxyDepCache, ToolIdentities } from './computed-engine.ts'
+import type {
+  ComputedEngine,
+  EffectiveDepCache,
+  EffectiveDepCaches,
+  ToolIdentities,
+} from './computed-engine.ts'
 import { repositoryDockerfiles } from './dockerfiles.ts'
 import type { Dockerfile } from './dockerfiles.ts'
 import { collectInventory, collectInventoryBatch } from './engine.ts'
@@ -154,13 +159,15 @@ async function inOrder<T, R>(
   )
 }
 
+const NO_DEP_CACHES: EffectiveDepCaches = { crates: null, goproxy: null }
+
 /** One computed image: the engine's checked SBOM with how it was computed. */
 function computedImage(
   dockerfile: BuildTarget,
   result: InventoryResult,
   checkout: CheckedOut,
   tools: ToolIdentities,
-  depCacheGoproxy: EffectiveGoProxyDepCache | null = null,
+  depCaches: EffectiveDepCaches = NO_DEP_CACHES,
   platform = 'linux/amd64',
 ): InventoryImage {
   const { receipt } = result
@@ -186,7 +193,8 @@ function computedImage(
           : 'bomscan-engine unkernel build',
       commit: checkout.commit,
       context: dockerfile.context,
-      depCacheGoproxy,
+      depCacheCrates: depCaches.crates,
+      depCacheGoproxy: depCaches.goproxy,
       dockerfile: dockerfile.path,
       engine: tools.engine,
       filesystemDigest: receipt.filesystemDigest,
@@ -250,14 +258,21 @@ async function computeImages(
       },
       context,
     )
-    const depCache = effectiveGoProxyDepCache(engine.depCache, repository)
-    const depCacheOptions =
-      depCache === null
+    const depCaches = effectiveDepCaches(engine.depCaches, repository)
+    const depCacheOptions = {
+      ...(depCaches.crates === null
         ? {}
         : {
-            depCacheGoproxyScope: depCache.scope,
-            depCacheGoproxyUpstream: depCache.upstream,
-          }
+            depCacheCratesScope: depCaches.crates.scope,
+            depCacheCratesUpstream: depCaches.crates.upstream,
+          }),
+      ...(depCaches.goproxy === null
+        ? {}
+        : {
+            depCacheGoproxyScope: depCaches.goproxy.scope,
+            depCacheGoproxyUpstream: depCaches.goproxy.upstream,
+          }),
+    }
     if (request.dockerfiles.length === 1) {
       builder.onTarget(0)
     }
@@ -308,7 +323,7 @@ async function computeImages(
       if (result === undefined) {
         throw new Error(`${dockerfile.path}: the engine returned no inventory result.`)
       }
-      return computedImage(dockerfile, result, checkout, tools, depCache, platform)
+      return computedImage(dockerfile, result, checkout, tools, depCaches, platform)
     })
     return {
       artifactId: null,
@@ -324,8 +339,8 @@ async function computeImages(
 }
 
 function sameDepCache(
-  stored: EffectiveGoProxyDepCache | null | undefined,
-  wanted: EffectiveGoProxyDepCache | null,
+  stored: EffectiveDepCache | null | undefined,
+  wanted: EffectiveDepCache | null,
 ): boolean {
   const normalized = stored ?? null
   if (normalized === null || wanted === null) {
@@ -353,7 +368,7 @@ function covers(
   commit: string,
   dockerfiles: readonly BuildTarget[],
   tools: ToolIdentities,
-  depCache: EffectiveGoProxyDepCache | null,
+  depCaches: EffectiveDepCaches,
 ): boolean {
   const images = state.inventory?.images ?? []
   const wanted = new Map(dockerfiles.map((dockerfile) => [dockerfile.path, dockerfile]))
@@ -370,7 +385,8 @@ function covers(
         computed.engine.sha256 === tools.engine.sha256 &&
         computed.syft?.sha256 === tools.syft?.sha256 &&
         sameRuntime(computed.runtime, tools.runtime) &&
-        sameDepCache(computed.depCacheGoproxy, depCache)
+        sameDepCache(computed.depCacheCrates, depCaches.crates) &&
+        sameDepCache(computed.depCacheGoproxy, depCaches.goproxy)
       )
     })
   )
@@ -462,8 +478,8 @@ async function prepareComputed(
   }
   try {
     const tools = await toolIdentities(engine)
-    const depCache = effectiveGoProxyDepCache(engine.depCache, repository)
-    if (covers(before, commit, dockerfiles, tools, depCache)) {
+    const depCaches = effectiveDepCaches(engine.depCaches, repository)
+    if (covers(before, commit, dockerfiles, tools, depCaches)) {
       await saveImageRead(database, repository, null)
       return { computed: { problem: null, status: 'unchanged' }, pending: null }
     }
