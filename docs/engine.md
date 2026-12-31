@@ -437,22 +437,24 @@ Cargo compiles as usual in these cases:
 - `rustc` gets an argument that the engine cannot handle, such as `--print` in
   `RUSTFLAGS`.
 - A later command or stage copies the output of a build script from the target
-  directory, or `find` searches that directory.
-- The project has a build script of its own, and the script could write a file that a
-  later command uses, a later stage copies or the final image contains. Programs that
-  Cargo writes do not count, unless the path ends in a wildcard or a real build
-  already left a file there.
-  The engine knows what common commands such as `cp`, `mv` and `strip` use. It
-  assumes that any other command can use every file.
-- A script of the recipe runs Cargo, so the `RUN` does not name it, and the project
-  has a build script of its own.
-- The registry of a crate is not certain. The crate is vendored or from a private
-  registry or mirror, and `Cargo.lock` does not have it.
+  directory.
+- The project has a build script of its own, and the recipe copies something that the
+  script could write. This does not include programs that Cargo writes, unless the path
+  ends in a wildcard or a real build already left a file there.
+- The source of a crate is not certain. The crate is vendored or from a private registry
+  or mirror, and `Cargo.lock` does not have it. An install without `--locked` counts as
+  one without `Cargo.lock`, also with newer versions of Cargo.
 - Cargo is older than 1.53 and the environment does not set `RUSTC_WRAPPER`.
 
 If the engine finds such a case during the build, it removes the files it wrote and
 runs only this Cargo command again with the real compiler. The build log gives the
 reason after `bomscan: Cargo compiles this build`.
+
+The engine looks at `COPY --from`, bind mounts, `cp`, `install` and `mv`. If another
+command, such as `find -exec`, a script that tests for a file or a copy with `|| true`,
+can do without a file from a build script, that file is missing without a message. The
+same applies to an image that ships the whole build stage. Use `--no-shims` for such a
+build.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.

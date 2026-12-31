@@ -65,7 +65,7 @@ var cargoFixture = map[string]string{
 
 // cargoShimCommand runs the shim as RUN does, in its own process. The Cargo home
 // is .test/home.
-func cargoShimCommand(t *testing.T, dir string, args []string, uses *CargoUses, env ...string) *exec.Cmd {
+func cargoShimCommand(t *testing.T, dir string, args []string, uses []string, env ...string) *exec.Cmd {
 	t.Helper()
 	if _, err := exec.LookPath("cargo"); err != nil {
 		t.Skip("needs Cargo and a C linker on PATH")
@@ -107,7 +107,7 @@ func cargoShimCommand(t *testing.T, dir string, args []string, uses *CargoUses, 
 const secret = "sentinel-secret"
 
 // runCargoShim returns the commands that the shim gave rustc.
-func runCargoShim(t *testing.T, dir string, args []string, uses *CargoUses, env ...string) string {
+func runCargoShim(t *testing.T, dir string, args []string, uses []string, env ...string) string {
 	t.Helper()
 	out, err := cargoShimCommand(t, dir, args, uses, env...).CombinedOutput()
 	if err != nil {
@@ -173,15 +173,15 @@ func compiled(log string) bool {
 	})
 }
 
-// noBuildScripts lets the image contain any file, because no script writes one.
+// noBuildScripts lets the recipe copy any file, because no script writes one.
 var noBuildScripts = map[string]string{"dep/Cargo.toml": "[package]\nname = \"dep\"\nversion = \"0.4.0\"\nbuild = false\n"}
 
-func (uses CargoUses) below(dir string) *CargoUses {
-	uses.Copies = slices.Clone(uses.Copies)
-	for i, name := range uses.Copies {
-		uses.Copies[i] = filepath.Join(dir, name)
+func below(dir string, names []string) []string {
+	names = slices.Clone(names)
+	for i, name := range names {
+		names[i] = filepath.Join(dir, name)
 	}
-	return &uses
+	return names
 }
 
 func runProgram(t *testing.T, name, want string) {
@@ -205,16 +205,15 @@ func TestCargoStubListsCratesWithoutCompiling(t *testing.T) {
 		outputs []string
 		changes map[string]string
 		args    []string
-		uses    CargoUses
+		uses    []string
 		want    []auditPackage
 	}{
 		{name: "copied binary", args: release, want: want},
 		{name: "debug build", outputs: []string{"target/debug/app"}, args: []string{"--color", "never", "b", "--manifest-path=Cargo.toml"}, want: want},
-		{name: "source files", changes: noBuildScripts, args: release, uses: CargoUses{Copies: []string{"assets"}}, want: noHelper},
-		{name: "shipped stage", changes: noBuildScripts, args: release, uses: CargoUses{Shipped: true}, want: noHelper},
+		{name: "source files", changes: noBuildScripts, args: release, uses: []string{"assets"}, want: noHelper},
 		{name: "existing output", changes: map[string]string{"target/release/app": "old", "dep/Cargo.toml": noBuildScripts["dep/Cargo.toml"]}, args: release, want: noHelper},
 		{name: "target directory", outputs: []string{"out/release/app"}, args: append(release, "--target-dir", "out"), want: want},
-		{name: "wildcard", changes: noBuildScripts, args: release, uses: CargoUses{Copies: []string{"target/release/a*"}}, want: noHelper},
+		{name: "wildcard", changes: noBuildScripts, args: release, uses: []string{"target/release/a*"}, want: noHelper},
 		{name: "two binaries", outputs: []string{"target/release/app", "target/release/other"}, changes: map[string]string{"src/bin/other.rs": "fn main() {}\n"}, args: release, want: want},
 		{name: "cdylib", outputs: []string{"target/release/app", "target/release/libapp.so"}, changes: map[string]string{"Cargo.toml": cargoManifest + "[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n"}, args: release, want: want},
 		// Cargo passes all types of the library to rustc, although only the program needs it.
@@ -234,10 +233,10 @@ func TestCargoStubListsCratesWithoutCompiling(t *testing.T) {
 			if tc.outputs == nil {
 				tc.outputs = []string{"target/release/app"}
 			}
-			if len(tc.uses.Copies) == 0 {
-				tc.uses.Copies = tc.outputs
+			if tc.uses == nil {
+				tc.uses = tc.outputs
 			}
-			if log := runCargoShim(t, dir, tc.args, tc.uses.below(dir)); compiled(log) {
+			if log := runCargoShim(t, dir, tc.args, below(dir, tc.uses)); compiled(log) {
 				t.Errorf("the shim compiled:\n%s", log)
 			}
 			for _, output := range tc.outputs {
@@ -258,21 +257,20 @@ func TestCargoShimCompiles(t *testing.T) {
 		name    string
 		changes map[string]string
 		args    []string
-		uses    *CargoUses
+		uses    []string
 	}{
 		{name: "not allowed by the build plan"},
-		{name: "tests", args: append(release, "--all-targets"), uses: &CargoUses{}},
-		{name: "ignored failure", args: []string{"chef", "cook"}, uses: &CargoUses{Shipped: true}},
-		{name: "copied files a build script can write", uses: &CargoUses{Copies: []string{"assets"}}},
-		{name: "copied project directory", uses: &CargoUses{Copies: []string{"."}}},
-		{name: "copied file that does not exist yet", uses: &CargoUses{Copies: []string{"generated"}}},
-		{name: "older file in the target directory", changes: map[string]string{"target/release/notes": "old"}, uses: &CargoUses{Copies: []string{"target/release/notes"}}},
-		{name: "shipped files a build script can write", uses: &CargoUses{Shipped: true}},
-		{name: "copied build directory", uses: &CargoUses{Copies: []string{"target/release/build"}}},
-		{name: "copied target directory", uses: &CargoUses{Copies: []string{"target"}}},
-		{name: "wildcard for a build directory", uses: &CargoUses{Copies: []string{"target/release/*"}}},
-		{name: "wildcard that a generated file matches", changes: script(`std::fs::write("target/release/app.json", "").unwrap()`), uses: &CargoUses{Copies: []string{"target/release/app*"}}},
-		{name: "generated file", changes: script(`std::fs::write("assets/index.html", "new").unwrap()`), uses: &CargoUses{Copies: []string{"assets/index.html"}}},
+		{name: "tests", args: append(release, "--all-targets"), uses: []string{}},
+		{name: "ignored failure", args: []string{"chef", "cook"}, uses: []string{"assets"}},
+		{name: "copied files a build script can write", uses: []string{"assets"}},
+		{name: "copied project directory", uses: []string{"."}},
+		{name: "copied file that does not exist yet", uses: []string{"generated"}},
+		{name: "older file in the target directory", changes: map[string]string{"target/release/notes": "old"}, uses: []string{"target/release/notes"}},
+		{name: "copied build directory", uses: []string{"target/release/build"}},
+		{name: "copied target directory", uses: []string{"target"}},
+		{name: "wildcard for a build directory", uses: []string{"target/release/*"}},
+		{name: "wildcard that a generated file matches", changes: script(`std::fs::write("target/release/app.json", "").unwrap()`), uses: []string{"target/release/app*"}},
+		{name: "generated file", changes: script(`std::fs::write("assets/index.html", "new").unwrap()`), uses: []string{"assets/index.html"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -281,10 +279,7 @@ func TestCargoShimCompiles(t *testing.T) {
 				tc.args = release
 			}
 			if tc.uses != nil {
-				tc.uses = tc.uses.below(dir)
-				if tc.uses.Copies == nil {
-					tc.uses.Copies = []string{filepath.Join(dir, "target/release/app")}
-				}
+				tc.uses = below(dir, tc.uses)
 			}
 			if tc.name == "ignored failure" {
 				if err := os.Rename(filepath.Join(dir, ".test/ignore/cargo-chef"), filepath.Join(dir, ".test/bin/cargo-chef")); err != nil {
@@ -329,7 +324,7 @@ func TestBuildScriptOfDependency(t *testing.T) {
 		"x86_64-unknown-linux-musl/release/app":   false,
 		"*/release/app":                           false,
 	} {
-		uses, err := json.Marshal(CargoUses{Copies: []string{filepath.Join(dir, "target", name)}})
+		uses, err := json.Marshal([]string{filepath.Join(dir, "target", name)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -379,7 +374,7 @@ func TestCargoStubKeepsProjectWrapper(t *testing.T) {
 				env = []string{tc.env}
 			}
 			// Every call of rustc needs a call of the wrapper before.
-			check := func(uses *CargoUses, compile bool) {
+			check := func(uses []string, compile bool) {
 				t.Helper()
 				log := runCargoShim(t, dir, tc.args, uses, env...)
 				rustc, own, inner := 0, 0, 0
@@ -398,11 +393,11 @@ func TestCargoStubKeepsProjectWrapper(t *testing.T) {
 					t.Errorf("compiled = %t, want %t, with %d calls of rustc, %d of the wrapper and %d of the workspace wrapper:\n%s", compiled(log), compile, rustc, own, inner, log)
 				}
 			}
-			check(&CargoUses{Copies: []string{output}}, false)
+			check([]string{output}, false)
 			if got := readAuditPackages(t, output); len(got) < 4 {
 				t.Errorf("the program lists only %+v", got)
 			}
-			check(&CargoUses{Shipped: true}, true)
+			check([]string{filepath.Join(dir, "assets")}, true)
 			runProgram(t, output, "42\n")
 		})
 	}
@@ -425,7 +420,7 @@ func TestCargoStubFailsLikeProjectWrapper(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			dir := writeCargoFixture(t, tc.changes)
-			uses := &CargoUses{Copies: []string{filepath.Join(dir, "target/release/app")}}
+			uses := []string{filepath.Join(dir, "target/release/app")}
 			args := []string{"build", "--release"}
 			if tc.cached {
 				runCargoShim(t, dir, args, uses, tc.env)
@@ -433,7 +428,7 @@ func TestCargoStubFailsLikeProjectWrapper(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			run := func(uses *CargoUses) (int, string) {
+			run := func(uses []string) (int, string) {
 				var stderr strings.Builder
 				cmd := cargoShimCommand(t, dir, args, uses, tc.env)
 				cmd.Stderr = &stderr
@@ -460,7 +455,7 @@ func TestCargoStubSharesTargetDirectory(t *testing.T) {
 			dir := writeCargoFixture(t, cdylib)
 			output := filepath.Join(dir, "target/release/app")
 			library := filepath.Join(dir, "target/release/libapp.so")
-			uses := &CargoUses{Copies: []string{output, library}}
+			uses := []string{output, library}
 			var env []string
 			if toolchain == "nightly" {
 				env = []string{"RUSTC=" + filepath.Join(dir, ".test/nightly/rustc")}
@@ -531,15 +526,15 @@ func TestCargoStubSharesTargetDirectory(t *testing.T) {
 func TestCargoStubChecksFreshBuildScripts(t *testing.T) {
 	dir := writeCargoFixture(t, nil)
 	release := []string{"build", "--release"}
-	if log := runCargoShim(t, dir, release, CargoUses{Copies: []string{"target/release/app"}}.below(dir)); compiled(log) {
+	if log := runCargoShim(t, dir, release, below(dir, []string{"target/release/app"})); compiled(log) {
 		t.Errorf("the shim compiled:\n%s", log)
 	}
 	want := readAuditPackages(t, filepath.Join(dir, "target/release/app"))
-	if log := runCargoShim(t, dir, release, CargoUses{Copies: []string{"target/release/app", "assets"}}.below(dir)); !compiled(log) {
+	if log := runCargoShim(t, dir, release, below(dir, []string{"target/release/app", "assets"})); !compiled(log) {
 		t.Errorf("Cargo did not compile:\n%s", log)
 	}
 	// What the failed run removed must not count as fresh.
-	runCargoShim(t, dir, release, CargoUses{Copies: []string{"target/release/app"}}.below(dir))
+	runCargoShim(t, dir, release, below(dir, []string{"target/release/app"}))
 	if got := readAuditPackages(t, filepath.Join(dir, "target/release/app")); !reflect.DeepEqual(got, want) {
 		t.Errorf("lists %+v\nwant %+v", got, want)
 	}
@@ -620,7 +615,7 @@ func TestCargoStubMatchesAuditable(t *testing.T) {
 	} {
 		files["vendor/"+name+"/Cargo.toml"] = "[package]\nname = \"" + name + "\"\nversion = \"1.0.1\"\n[dependencies]\n" + dependencies
 		files["vendor/"+name+"/src/lib.rs"] = "pub fn run() {}\n"
-		files["vendor/"+name+"/.cargo-checksum.json"] = `{"files":{}}`
+		files["vendor/"+name+"/.cargo-checksum.json"] = `{"files":{},"package":"00"}`
 	}
 	dir := writeCargoFixture(t, files)
 	git := exec.Command("sh", "-c", "git init -q && git add . && git -c user.name=t -c user.email=t@example.org -c commit.gpgsign=false commit -qm t")
@@ -633,7 +628,7 @@ func TestCargoStubMatchesAuditable(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubs := filepath.Join(dir, "stubs")
-	if log := runCargoShim(t, dir, []string{"build", "--release", "--target-dir", stubs}, CargoUses{Copies: []string{"release/app", "release/tool"}}.below(stubs)); compiled(log) {
+	if log := runCargoShim(t, dir, []string{"build", "--release", "--target-dir", stubs}, below(stubs, []string{"release/app", "release/tool"})); compiled(log) {
 		t.Errorf("the shim compiled:\n%s", log)
 	}
 	for output, want := range want {
@@ -798,7 +793,7 @@ func TestCargoInstallStubMatchesInstall(t *testing.T) {
 				}
 
 				dir := writeInstallFixture(t, shape.files, shape.path)
-				uses := &CargoUses{Copies: []string{filepath.Join(dir, output)}}
+				uses := []string{filepath.Join(dir, output)}
 				if log := runCargoShim(t, dir, args, uses); compiled(log) {
 					t.Errorf("the shim compiled:\n%s", log)
 				}
@@ -819,7 +814,7 @@ func TestCargoInstallStubMatchesInstall(t *testing.T) {
 
 func TestRegistryInstallCompiles(t *testing.T) {
 	dir := writeInstallFixture(t, installFixture, ".")
-	uses := &CargoUses{Copies: []string{filepath.Join(dir, ".test/home/bin/app")}}
+	uses := []string{filepath.Join(dir, ".test/home/bin/app")}
 	runCargoShim(t, dir, []string{"install", "--path", "."}, uses)
 	// The directory source stands for a registry.
 	tool := map[string]string{
@@ -849,15 +844,13 @@ func TestCargoCompilesWithUnknownSource(t *testing.T) {
 		files["vendor/"+name+"/.cargo-checksum.json"] = `{"files":{},"package":"00"}`
 	}
 	dir := writeCargoFixture(t, files)
-	if log := runCargoShim(t, dir, []string{"install", "--path", "."}, &CargoUses{Copies: []string{filepath.Join(dir, ".test/home/bin/app")}}); !compiled(log) {
+	if log := runCargoShim(t, dir, []string{"install", "--path", "."}, []string{filepath.Join(dir, ".test/home/bin/app")}); !compiled(log) {
 		t.Errorf("Cargo did not compile:\n%s", log)
 	}
 	runProgram(t, filepath.Join(dir, ".test/home/bin/app"), "42\n")
 }
 
-// An install before Cargo 1.100 selects versions that Cargo.lock does not have. The
-// directory of a crate from a mirror does not name crates.io, but a locked crate from
-// there does.
+// The directory of a crate from a mirror does not name crates.io, but Cargo.lock does.
 func TestCargoInstallStubFromMirror(t *testing.T) {
 	files := maps.Clone(installFixture)
 	files["Cargo.toml"] = strings.Replace(files["Cargo.toml"], "picked = \"1\"\n", "picked = \"1\"\nextra = \"2\"\n", 1)
@@ -888,13 +881,16 @@ func TestCargoInstallStubFromMirror(t *testing.T) {
 	}
 	dir := writeInstallFixture(t, files, ".")
 	output := filepath.Join(dir, ".test/home/bin/app")
-	if log := runCargoShim(t, dir, []string{"install", "--path", "."}, &CargoUses{Copies: []string{output}}); compiled(log) {
+	if log := runCargoShim(t, dir, []string{"install", "--path", "."}, []string{output}); !compiled(log) {
+		t.Errorf("Cargo did not compile without --locked:\n%s", log)
+	}
+	if err := os.Remove(output); err != nil {
+		t.Fatal(err)
+	}
+	if log := runCargoShim(t, dir, []string{"install", "--force", "--locked", "--path", "."}, []string{output}); compiled(log) {
 		t.Errorf("the shim compiled:\n%s", log)
 	}
-	want := []string{"extra@2.0.0", "picked@1.2.0"}
-	if cargoMinor(t) >= 100 {
-		want = []string{"extra@2.0.0", "picked@1.1.0"}
-	}
+	want := []string{"extra@2.0.0", "picked@1.1.0"}
 	var got []string
 	for _, pkg := range readAuditPackages(t, output) {
 		if pkg.Source == "crates.io" {
@@ -908,15 +904,21 @@ func TestCargoInstallStubFromMirror(t *testing.T) {
 
 func TestCrateSource(t *testing.T) {
 	dir := t.TempDir()
-	lock := filepath.Join(dir, "Cargo.lock")
-	if err := os.WriteFile(lock, []byte(`version = 4
+	t.Chdir(dir)
+	for name, content := range map[string]string{
+		"registry/.cargo-checksum.json": `{"files":{},"package":"00"}`,
+		"git/.cargo-checksum.json":      `{"files":{},"package":null}`,
+		"local/Cargo.toml":              "",
+		"Cargo.lock": `version = 4
 
 [[package]]
-name = "app"
-version = "1.0.0"
-dependencies = [
- "serde",
-]
+name = "private"
+version = "2.0.0"
+source = "sparse+https://crates.example.org/index/"
+
+[[package]]
+name = "serde"
+version = "1.0.100"
 
 [[package]]
 name = "serde"
@@ -925,52 +927,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00"
 
 [[package]]
-name = "private"
-version = "2.0.0"
+name = "twice"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "twice"
+version = "0.1.0"
 source = "sparse+https://crates.example.org/index/"
-
-[[package]]
-name = "twice"
-version = "0.1.0"
-
-[[package]]
-name = "twice"
-version = "0.1.0"
-source = "git+https://example.org/twice#0123456789abcdef"
-
-[[patch.unused]]
-name = "unused"
-version = "0.1.0"
-`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	got, err := readCargoLock(lock)
-	want := map[[2]string][]string{
-		{"app", "1.0.0"}: {"local"}, {"serde", "1.0.230"}: {"crates.io"}, {"private", "2.0.0"}: {"registry"}, {"twice", "0.1.0"}: {"local", "git"},
-	}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("sources = %v, %v, want %v", got, err, want)
-	}
-
-	for name, content := range map[string]string{"registry": `{"files":{},"package":"00"}`, "git": `{"files":{},"package":null}`} {
-		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name, ".cargo-checksum.json"), []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for directory, want := range map[string]string{
-		"/usr/local/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.230": "crates.io",
-		"/usr/local/cargo/registry/src/github.com-1ecc6299db9ec823/serde-1.0.100":      "crates.io",
-		"/usr/local/cargo/registry/src/crates.example.org-0123456789abcdef/a-1.0.0":    "",
-		"/usr/local/cargo/git/checkouts/fork-0123456789abcdef/0123456/crates/fork":     "git",
-		filepath.Join(dir, "registry"): "",
-		filepath.Join(dir, "git"):      "git",
-		"/src/app":                     "local",
+`,
 	} {
-		if got := crateSource(directory); got != want {
-			t.Errorf("crateSource(%q) = %q, want %q", directory, got, want)
+		if err := errors.Join(os.MkdirAll(filepath.Dir(name), 0o755), os.WriteFile(name, []byte(content), 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const registry = "/usr/local/cargo/registry/src/"
+	for _, tc := range []struct{ name, version, dir, want, unlocked string }{
+		// An install can select a version that the lockfile has from another source.
+		{"serde", "1.0.100", registry + "index.crates.io-1949cf8c6b5b557f/serde-1.0.100", "crates.io", "crates.io"},
+		{"serde", "1.0.230", "local", "local", "local"},
+
+		{"serde", "1.0.100", registry + "github.com-1ecc6299db9ec823/serde-1.0.100", "crates.io", "crates.io"},
+		{"private", "2.0.0", "/usr/local/cargo/git/checkouts/fork-0123456789abcdef/0123456/crates/fork", "git", "git"},
+		{"private", "2.0.0", "git", "git", "git"},
+		{"private", "2.0.0", registry + "crates.example.org-0123456789abcdef/private-2.0.0", "registry", ""},
+		{"serde", "1.0.230", registry + "mirror.example.org-0123456789abcdef/serde-1.0.230", "crates.io", ""},
+		{"serde", "1.0.230", "registry", "crates.io", ""},
+		{"serde", "1.0.100", "registry", "", ""},
+		{"serde", "1.0.231", "registry", "", ""},
+		{"twice", "0.1.0", "registry", "", ""},
+	} {
+		for unlocked, want := range map[string]string{"": tc.want, "1": tc.unlocked} {
+			t.Setenv(envCargoUnlocked, unlocked)
+			c := crate{Name: tc.name, Version: tc.version, Dir: tc.dir}
+			program, err := programStub([]listedCrate{{crate: c}}, c)
+			if (err == nil) != (want != "") {
+				t.Errorf("%s: %v", tc.dir, err)
+			}
+			if err != nil {
+				continue
+			}
+			if err := os.WriteFile("program", program, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if got := readAuditPackages(t, "program")[0].Source; got != want {
+				t.Errorf("%s has the source %q, want %q", tc.dir, got, want)
+			}
 		}
 	}
 }

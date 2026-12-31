@@ -62,7 +62,7 @@ const (
 // markStub tells the engine that the RUN is about to write a stub.
 func markStub() error { return mark(stubFile) }
 
-// markUses tells the engine that the RUN is about to look at its CargoUses, so its result
+// markUses tells the engine that the RUN is about to look at its EnvCargoUses, so its result
 // depends on them.
 func markUses() error { return mark(usesFile) }
 
@@ -87,7 +87,7 @@ func note(name string) error {
 }
 
 // ReadState reads what the shims of a RUN left in its StateMountDir: whether it wrote
-// a stub, whether it looked at its CargoUses, and the IDs of the RUNs whose programs a
+// a stub, whether it looked at its EnvCargoUses, and the IDs of the RUNs whose programs a
 // command needed. An ID is empty if the shim could not tell.
 func ReadState(dir string) (stubbed, readUses bool, needs []string, err error) {
 	entries, err := os.ReadDir(dir)

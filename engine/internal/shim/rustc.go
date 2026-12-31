@@ -331,7 +331,7 @@ func (call rustcCall) crates(self crate, build bool) ([]listedCrate, error) {
 // buildScriptUses fails if the recipe could take a file that the build script in
 // outDir writes. One of the project can write anywhere, others only to OUT_DIR.
 func buildScriptUses(dir, outDir string) error {
-	var uses CargoUses
+	var uses []string
 	if err := json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses); err != nil {
 		return err
 	}
@@ -348,14 +348,11 @@ func buildScriptUses(dir, outDir string) error {
 		targets = append(targets, resolvePath(target))
 	}
 	local := crateSource(dir) == "local"
-	if local && uses.Shipped {
-		return errors.New("the image or a later command can use any file that a build script writes")
-	}
 	workspace, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	for _, copied := range uses.Copies {
+	for _, copied := range uses {
 		p := resolvePath(copied)
 		// With --target, the script runs in another directory than the one it is built in.
 		if pathsMeet(p, filepath.Join(profile, "build")) || pathsMeet(p, filepath.Join(filepath.Dir(profile), "*", filepath.Base(profile), "build")) {
@@ -407,28 +404,17 @@ func pathsMeet(pattern, p string) bool {
 
 // programStub returns an ELF file that lists the crates of the program of self.
 func programStub(list []listedCrate, self crate) ([]byte, error) {
-	locked, err := readCargoLock("Cargo.lock")
-	if err != nil {
+	lock, err := os.ReadFile("Cargo.lock")
+	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	// Vendoring or a mirror changes the directory, but not the lockfile.
-	registries := make(map[string]string)
-	source := func(c crate) string {
-		if sources := locked[[2]string{c.Name, c.Version}]; len(sources) == 1 {
-			return sources[0]
-		}
-		return ""
-	}
-	for _, used := range list {
-		if dir, known := registryDir(used.Dir), source(used.crate); dir != "" && known != "" {
-			registries[dir] = known
-		}
+	if os.Getenv(envCargoUnlocked) != "" {
+		lock = nil
 	}
 	packages := make([]auditPackage, 0, len(list))
 	for _, used := range list {
 		pkg := auditPackage{Name: used.Name, Version: used.Version, Root: used.crate == self}
-		// Before Cargo 1.100, an install can select versions that are not locked.
-		pkg.Source = cmp.Or(source(used.crate), registries[registryDir(used.Dir)], crateSource(used.Dir))
+		pkg.Source = cmp.Or(crateSource(used.Dir), lockedSource(string(lock), used.crate))
 		if pkg.Source == "" {
 			return nil, fmt.Errorf("unknown source of %s %s", used.Name, used.Version)
 		}
@@ -444,32 +430,19 @@ func programStub(list []listedCrate, self crate) ([]byte, error) {
 	return encodeStubELF(".dep-v0", section, EngineMountPath, os.Getenv(EnvRunID), runtime.GOARCH)
 }
 
-// readCargoLock returns the different sources of each name and version. Cargo
-// runs rustc in the root of the workspace, where the lockfile is.
-func readCargoLock(name string) (map[[2]string][]string, error) {
-	data, err := os.ReadFile(name)
-	if err != nil && !os.IsNotExist(err) {
-		return nil, err
+// lockedSource returns the source that Cargo.lock has for a crate from a registry. It is
+// empty if the lockfile has none or several.
+func lockedSource(lock string, c crate) (source string) {
+	entry := fmt.Sprintf("\nname = %q\nversion = %q\nsource = \"", c.Name, c.Version)
+	for _, rest := range strings.Split(strings.ReplaceAll(lock, "\r\n", "\n"), entry)[1:] {
+		value, _, _ := strings.Cut(rest, "\"")
+		found := registrySource(value)
+		if source != "" && source != found {
+			return ""
+		}
+		source = found
 	}
-	locked := make(map[[2]string][]string)
-	text := "\n" + strings.ReplaceAll(string(data), "\r\n", "\n")
-	for _, block := range strings.Split(text, "\n[[package]]\n")[1:] {
-		block, _, _ = strings.Cut(block, "\n[")
-		field := func(key string) string {
-			_, value, _ := strings.Cut("\n"+block, "\n"+key+" = \"")
-			value, _, _ = strings.Cut(value, "\"")
-			return value
-		}
-		source := "local"
-		if value := field("source"); value != "" {
-			source = registrySource(value)
-		}
-		id := [2]string{field("name"), field("version")}
-		if !slices.Contains(locked[id], source) {
-			locked[id] = append(locked[id], source)
-		}
-	}
-	return locked, nil
+	return source
 }
 
 // registrySource names a source of Cargo.lock as cargo-auditable does.
@@ -482,14 +455,6 @@ func registrySource(source string) string {
 		return "registry"
 	}
 	return kind
-}
-
-// registryDir returns the directory in which Cargo keeps the registry of a crate.
-func registryDir(dir string) string {
-	if parent := filepath.Dir(dir); filepath.Base(filepath.Dir(parent)) == "src" && strings.Contains(parent, "/registry/src/") {
-		return parent
-	}
-	return ""
 }
 
 // crateSource derives the source of a package from the directory where Cargo or

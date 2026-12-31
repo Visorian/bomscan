@@ -21,7 +21,9 @@ import (
 )
 
 const (
-	// EnvCargoUses holds a CargoUses in JSON. Without it, the Cargo shim compiles.
+	// EnvCargoUses is a JSON list of what the rest of the recipe takes from the stage that
+	// runs Cargo, as absolute paths or relative to where Cargo runs. They can have the
+	// wildcards of path.Match. Without the variable, the Cargo shim compiles.
 	EnvCargoUses = "BOMSCAN_SHIM_CARGO_USES"
 	// envCargoReport is a directory for what a stub build tells the Cargo shim.
 	envCargoReport = "BOMSCAN_SHIM_CARGO_REPORT"
@@ -29,6 +31,8 @@ const (
 	envCargoInstall = "BOMSCAN_SHIM_CARGO_INSTALL"
 	// envCargoTarget is the target directory. Cargo can compile in another one.
 	envCargoTarget = "BOMSCAN_SHIM_CARGO_TARGET"
+	// envCargoUnlocked is set if the versions can be others than those of Cargo.lock.
+	envCargoUnlocked = "BOMSCAN_SHIM_CARGO_UNLOCKED"
 	// envRustcWrapper is the wrapper of the project, if it has one.
 	envRustcWrapper = "BOMSCAN_SHIM_RUSTC_WRAPPER"
 	// rustcWrapper is the name of the shim that Cargo runs instead of rustc. It is
@@ -37,18 +41,6 @@ const (
 	// rustcStubID marks the artifacts of a stub build. Change it with their format.
 	rustcStubID = "bomscan-stub-1"
 )
-
-// CargoUses says what the rest of the recipe takes from the stage that runs
-// Cargo. The build plan knows these paths, but only Cargo knows its output path.
-type CargoUses struct {
-	// Copies are the sources of every COPY --from and bind mount that reads the stage,
-	// and what later commands take. They are absolute, or relative to where Cargo runs.
-	// They can contain the wildcards of path.Match.
-	Copies []string `json:"copies,omitempty"`
-	// Shipped is true when the final image contains the whole stage, or a command could
-	// take any file of it.
-	Shipped bool `json:"shipped,omitempty"`
-}
 
 func execCargoShim(args []string) error {
 	realCargo, err := findRealExecutable("cargo")
@@ -217,7 +209,7 @@ func cargoInstallDir(args []string) (string, error) {
 // runCargoStub runs Cargo with a wrapper that writes lists of crates instead of
 // compiling. It is not done if the real compiler has to do the build.
 func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
-	var uses CargoUses
+	var uses []string
 	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil {
 		return false, nil
 	}
@@ -235,8 +227,8 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	if err := markUses(); err != nil {
 		return false, err
 	}
-	for i, name := range uses.Copies {
-		if uses.Copies[i], err = filepath.Abs(name); err != nil {
+	for i, name := range uses {
+		if uses[i], err = filepath.Abs(name); err != nil {
 			return false, nil
 		}
 	}
@@ -274,11 +266,15 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	// Cargo hashes the last variable into every file name, also where the version of
 	// rustc does not count: for a nightly and for a cdylib of the project. A build
 	// script that is fresh for one recipe can write what another one copies.
-	stubID := fmt.Sprintf("%s %t %q", rustcStubID, uses.Shipped, uses.Copies)
+	stubID := fmt.Sprintf("%s %q", rustcStubID, uses)
 	cmd.Env = append(env, "RUSTC_WRAPPER="+wrapper, envRustcWrapper+"="+own, envCargoReport+"="+report, envCargoInstall+"="+installDir,
 		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv),
 		// A cached answer of rustc does not depend on the wrapper of the project.
 		"CARGO_CACHE_RUSTC_INFO=0", "__CARGO_DEFAULT_LIB_METADATA="+stubID)
+	// Before Cargo 1.100, such an install ignores Cargo.lock.
+	if command, _ := cargoCommand(args); command == "install" && !slices.Contains(args, "--locked") && !slices.Contains(args, "--frozen") {
+		cmd.Env = append(cmd.Env, envCargoUnlocked+"=1")
+	}
 	if err = cmd.Run(); errors.Is(err, exec.ErrWaitDelay) {
 		err = nil
 	}

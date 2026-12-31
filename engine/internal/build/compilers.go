@@ -185,7 +185,7 @@ func writeCompilers(ctx context.Context, cache, name string, compile map[string]
 // mountShims adds the compiler shims to a RUN and, if it can write or see stubs, what they
 // need to report. exposed tells whether earlier RUNs left stubs. It returns the directory
 // for reports.
-func (e *engine) mountShims(root string, command *instructions.RunCommand, runID string, cargoUses *shim.CargoUses, text string, exposed bool, spec *kernel.RunSpec) (stateDir string, err error) {
+func (e *engine) mountShims(root string, command *instructions.RunCommand, runID string, cargoUses []string, text string, exposed bool, spec *kernel.RunSpec) (stateDir string, err error) {
 	var compilers []string
 	if !e.compiles(runID) {
 		compilers = detectImageTools(root, spec.Env, "go", "cargo")
@@ -244,9 +244,6 @@ func (e *engine) mountShims(root string, command *instructions.RunCommand, runID
 		spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
 	}
 	if slices.Contains(compilers, "cargo") {
-		if cargoUses == nil {
-			cargoUses = &shim.CargoUses{Shipped: true}
-		}
 		value, err := json.Marshal(cargoUses)
 		if err != nil {
 			return "", err

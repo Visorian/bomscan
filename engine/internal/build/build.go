@@ -85,7 +85,7 @@ const (
 	// only after the RUN. Engines before it would take such a result for compiled
 	// programs. Bump it when the stubs or their reports change.
 	stubMarker = "stub-v1"
-	// cargoStubMarker is in the key of a RUN that may stub its Cargo command. What the
+	// cargoStubMarker is in the key of a RUN that names Cargo. What the
 	// recipe uses is only in the key of a result that depends on it. Bump it when the
 	// Cargo stub changes.
 	cargoStubMarker = "cargostub-v3"
@@ -253,7 +253,7 @@ type state struct {
 	// SawStubs is true if the RUN of this state had a cache mount with stubs, which it
 	// can have copied.
 	SawStubs bool `json:",omitempty"`
-	// readUses is true if the RUN of this state looked at its shim.CargoUses.
+	// readUses is true if the RUN of this state looked at its cargo uses.
 	readUses bool
 	// Stubs are the RUNs whose stubs Layers can contain.
 	Stubs []stubSource `json:"-"`
@@ -612,7 +612,7 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 			}
 			trailingCopy := e.slice != nil && e.slice.trailingCopy[index][cmdIdx]
 			runID := shim.RunID(index, cmdIdx)
-			var cargoUses *shim.CargoUses
+			var cargoUses []string
 			if e.slice != nil {
 				cargoUses = e.slice.cargoUses[index][cmdIdx]
 			}
@@ -1161,7 +1161,7 @@ func pathsOverlap(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, runID string, cargoUses *shim.CargoUses, allowHardlinkCopy bool) (_ state, missed bool, err error) {
+func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, runID string, cargoUses []string, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
 	s.Remapped, s.StubID, s.SawStubs, s.readUses = 0, "", false, false
 	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
@@ -1350,7 +1350,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		if !e.compiles(runID) {
 			keyData += "\n" + sbomShimMarker
 			shims = true
-			if cargoUses != nil {
+			if strings.Contains(runText(c), "cargo") {
 				keyData += "\n" + cargoStubMarker
 			}
 		}
@@ -1433,10 +1433,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	stubKey, usesKey := s.Key, s.Key
 	if shims {
 		stubKey = key(keyData + "\n" + stubMarker)
-		usesKey = stubKey
-		if cargoUses != nil {
-			usesKey = key(keyData + fmt.Sprintf("\n%s:%t%q", stubMarker, cargoUses.Shipped, cargoUses.Copies))
-		}
+		usesKey = key(keyData + fmt.Sprintf("\n%s:%q", stubMarker, cargoUses))
 	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)
 	find := func() (cached state, directory string, err error) {
@@ -1857,7 +1854,7 @@ func unmount(target string) error {
 }
 
 // run executes a RUN. It sets s.StubID, s.SawStubs and s.readUses.
-func (e *engine) run(ctx context.Context, root string, s *state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, runID string, cargoUses *shim.CargoUses) error {
+func (e *engine) run(ctx context.Context, root string, s *state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, runID string, cargoUses []string) error {
 	if _, _, err := e.userIDs(root, s.Config.User); err != nil {
 		return err
 	}
