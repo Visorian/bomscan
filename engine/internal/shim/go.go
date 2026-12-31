@@ -3,8 +3,6 @@ package shim
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,12 +11,13 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 )
 
 const (
-	// StateMountDir is a read-write mountpoint for lazy-realize build recipes;
-	// it is unmounted after RUN so zero metadata leaks into image snapshots.
+	// StateMountDir is where the shims of one RUN report to the engine. It is not
+	// part of the image.
 	StateMountDir = "/.bomscan-shim-state"
 	// EngineMountPath is the static bomscan-engine executable mounted inside RUN.
 	// Mounted at root (outside read-only MountDir) to avoid nested bind mounts.
@@ -26,8 +25,8 @@ const (
 )
 
 // RunID identifies a command by its zero-based position in the parsed Dockerfile.
-// Every build has its own recipe directory. These coordinates separate commands
-// even when concurrent stages build the same output path.
+// A stub contains it, so that the engine knows what to compile if a command needs
+// the program.
 func RunID(stageIndex, commandIndex int) string {
 	return fmt.Sprintf("%d:%d", stageIndex, commandIndex)
 }
@@ -50,7 +49,7 @@ type GoBuild struct {
 }
 
 func (in GoBuild) supported() bool {
-	return in.GoVersion != "" && in.CGOEnabled == "0" && in.GOOS == "linux" &&
+	return in.GoVersion != "" && (in.CGOEnabled == "0" || in.CGOEnabled == "1") && in.GOOS == "linux" &&
 		(in.GOARCH == "amd64" || in.GOARCH == "arm64")
 }
 
@@ -64,7 +63,7 @@ func GoListArgs(args []string) ([]string, error) {
 	return parsed.listArgs(false), nil
 }
 
-// GoBuildELF encodes the same executable as the native lazy Go shim from
+// GoBuildELF encodes the same executable as the native Go shim from
 // the unmodified output of go list invoked with GoListArgs.
 func GoBuildELF(in GoBuild, listing []byte) ([]byte, error) {
 	parsed, ok := parseGoBuildArgs(in.Args, false)
@@ -78,8 +77,7 @@ func GoBuildELF(in GoBuild, listing []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, metaPath := parsed.paths(in)
-	return parsed.elf(in, mainPkg, deps, metaPath)
+	return parsed.elf(in, mainPkg, deps)
 }
 
 type parsedGoBuild struct {
@@ -90,6 +88,7 @@ type parsedGoBuild struct {
 	gcflags   string
 	asmflags  string
 	buildVCS  string
+	buildMode string
 	trimpath  bool
 	listFlags []string
 	pkgArgs   []string
@@ -111,18 +110,27 @@ func splitChdir(flags []string) (chdir, rest []string) {
 	return flags[:n], flags[n:]
 }
 
-func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
+// parseGoBuildArgs reads the arguments of go build. With native, the result stands for a
+// real command, so it refuses flags that it does not know.
+func parseGoBuildArgs(args []string, native bool) (parsedGoBuild, bool) {
 	var res parsedGoBuild
+	allowImplicit := native
 	if len(args) == 0 || args[0] != "build" {
 		return res, false
 	}
 	// Flags taking a separate value argument in `go build`.
 	valueFlags := map[string]bool{
-		"o": true, "C": true, "asmflags": true, "buildmode": true, "buildvcs": true,
+		"o": true, "C": true, "asmflags": true, "buildmode": true,
 		"compiler": true, "covermode": true, "coverpkg": true, "gccgoflags": true,
 		"gcflags": true, "installsuffix": true, "ldflags": true, "mod": true,
 		"modfile": true, "overlay": true, "p": true, "pgo": true, "pkgdir": true,
 		"tags": true, "toolexec": true,
+	}
+	// Without -n, which writes nothing.
+	boolFlags := map[string]bool{
+		"a": true, "asan": true, "cover": true, "modcacherw": true, "msan": true,
+		"race": true, "trimpath": true, "v": true, "work": true, "x": true,
+		"buildvcs": true,
 	}
 	// Flags that affect package resolution and must be forwarded to `go list`.
 	forwardListFlags := map[string]bool{
@@ -132,6 +140,9 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 	i := 0
 	for i < len(allArgs) {
 		a := allArgs[i]
+		if native && len(res.pkgArgs) != 0 && strings.HasPrefix(a, "-") {
+			return res, false // Go takes it for a package.
+		}
 		if a == "--" {
 			allowImplicit = false
 			res.pkgArgs = append(res.pkgArgs, allArgs[i+1:]...)
@@ -144,6 +155,9 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 		}
 		trimmed := strings.TrimLeft(a, "-")
 		name, val, hasEq := strings.Cut(trimmed, "=")
+		if native && (strings.HasPrefix(a, "---") || !valueFlags[name] && !boolFlags[name]) {
+			return res, false
+		}
 		// Only infer an output for a single package and known build flags.
 		// In particular, never turn a dry run or a different build mode
 		// into a successful executable write.
@@ -151,12 +165,18 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 		case "a", "v", "trimpath":
 			allowImplicit = allowImplicit && !hasEq
 		case "buildvcs":
-			allowImplicit = allowImplicit && (val == "false" || val == "auto")
-		case "ldflags", "tags", "mod":
+			// Only a value after "=" belongs to this flag.
+			if on, err := strconv.ParseBool(val); err == nil || !hasEq {
+				val = strconv.FormatBool(on || !hasEq)
+			} else if val != "" && val != "auto" {
+				return res, false
+			}
+			allowImplicit = allowImplicit && val != "true"
+		case "ldflags", "tags", "mod", "buildmode":
 		default:
 			allowImplicit = false
 		}
-		if len(res.pkgArgs) != 0 || strings.HasPrefix(a, "---") {
+		if len(res.pkgArgs) != 0 {
 			allowImplicit = false
 		}
 		if valueFlags[name] {
@@ -182,12 +202,15 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 				res.gcflags = val
 			case "ldflags":
 				res.ldflags = val
-			case "buildvcs":
-				res.buildVCS = val
 			case "buildmode":
-				if val != "" && val != "default" && val != "exe" {
+				switch val {
+				case "", "default", "exe":
+					val = "exe"
+				case "pie":
+				default:
 					return res, false
 				}
+				res.buildMode = val
 			}
 			if forwardListFlags[name] {
 				res.listFlags = append(res.listFlags, "-"+name+"="+val)
@@ -200,7 +223,14 @@ func parseGoBuildArgs(args []string, allowImplicit bool) (parsedGoBuild, bool) {
 			return res, false
 		}
 		if name == "trimpath" {
-			res.trimpath = !hasEq || (val != "false" && val != "0")
+			on, err := strconv.ParseBool(val)
+			if hasEq && err != nil {
+				return res, false
+			}
+			res.trimpath = !hasEq || on
+		}
+		if name == "buildvcs" {
+			res.buildVCS = val
 		}
 		i++
 	}
@@ -336,7 +366,7 @@ func (parsed parsedGoBuild) readGoList(listOut []byte) (*goListPkg, []*debug.Mod
 
 	deps := make([]*debug.Module, 0, len(depsByPath))
 	for _, m := range depsByPath {
-		if mainPkg.Module == nil && m.Replace != nil && m.Replace.Version == "" {
+		if m.Replace != nil && m.Replace.Version == "" {
 			m.Replace.Version = "(devel)"
 		}
 		deps = append(deps, m)
@@ -348,7 +378,7 @@ func (parsed parsedGoBuild) readGoList(listOut []byte) (*goListPkg, []*debug.Mod
 	return mainPkg, deps, nil
 }
 
-func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Module, metaPath string) ([]byte, error) {
+func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Module) ([]byte, error) {
 	// Build debug.BuildInfo matching `go build` (including -trimpath omitting -ldflags).
 	var main debug.Module
 	var settings []debug.BuildSetting
@@ -356,7 +386,7 @@ func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Mo
 		settings = append(settings, debug.BuildSetting{Key: "-asmflags", Value: parsed.asmflags})
 	}
 	settings = append(settings,
-		debug.BuildSetting{Key: "-buildmode", Value: "exe"},
+		debug.BuildSetting{Key: "-buildmode", Value: cmp.Or(parsed.buildMode, "exe")},
 		debug.BuildSetting{Key: "-compiler", Value: "gc"},
 	)
 	if mainPkg.Module == nil && parsed.gcflags != "" {
@@ -405,26 +435,17 @@ func (parsed parsedGoBuild) elf(in GoBuild, mainPkg *goListPkg, deps []*debug.Mo
 		Settings:  settings,
 	}
 
-	return encodeGoBuildInfoELF(bi, EngineMountPath, metaPath, in.GOARCH)
+	return encodeGoBuildInfoELF(bi, EngineMountPath, in.RunID, in.GOARCH)
 }
 
-func (parsed parsedGoBuild) paths(in GoBuild) (string, string) {
-	absOut := parsed.outPath
-	if !filepath.IsAbs(absOut) {
-		baseDir := in.WorkDir
-		if parsed.chdir != "" {
-			if filepath.IsAbs(parsed.chdir) {
-				baseDir = parsed.chdir
-			} else {
-				baseDir = filepath.Join(in.WorkDir, parsed.chdir)
-			}
+// output returns the absolute path that the command writes to.
+func (parsed parsedGoBuild) output(workDir string) string {
+	for _, p := range []string{parsed.chdir, parsed.outPath} {
+		if filepath.IsAbs(p) {
+			workDir = p
+		} else {
+			workDir = filepath.Join(workDir, p)
 		}
-		absOut = filepath.Join(baseDir, absOut)
 	}
-
-	// The recipe path is embedded in the ELF trampoline, so it must also
-	// be reproducible when the same command runs outside the native engine.
-	sum := sha256.Sum256([]byte(in.RunID + "\x00" + absOut))
-	metaPath := filepath.Join(StateMountDir, hex.EncodeToString(sum[:16])+".json")
-	return absOut, metaPath
+	return workDir
 }

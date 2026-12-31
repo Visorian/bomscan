@@ -147,7 +147,8 @@ type stageResult[T any] struct {
 
 // runStageDAG executes reachable stages respecting deps and a concurrency cap.
 // A stage's result is delivered to publish before any dependent stage starts.
-// On cancellation or failure, siblings are cancelled and joined before return.
+// On cancellation or failure, siblings are cancelled and joined before return. After
+// a compilersNeeded error they finish instead, because the next attempt reuses them.
 // cleanup is invoked for every completed stage value that arrives after an
 // error (or if publish itself fails), ensuring no stage resource leaks.
 func runStageDAG[T any](
@@ -196,9 +197,10 @@ func runStageDAG[T any](
 	inFlight := 0
 	var firstErr error
 	var cleanupErr error
+	var needed *compilersNeeded
 
 	launchReady := func() {
-		for firstErr == nil && stageCtx.Err() == nil && inFlight < limit && len(ready) > 0 {
+		for firstErr == nil && needed == nil && stageCtx.Err() == nil && inFlight < limit && len(ready) > 0 {
 			next := ready[0]
 			ready = ready[1:]
 			inFlight++
@@ -218,9 +220,16 @@ func runStageDAG[T any](
 		res := <-done
 		inFlight--
 		if res.err != nil {
-			if firstErr == nil {
+			need, ok := errors.AsType[*compilersNeeded](res.err)
+			switch {
+			case firstErr != nil:
+			case !ok:
 				firstErr = res.err
 				cancel()
+			case needed == nil:
+				needed = need
+			default:
+				needed.runs = append(needed.runs, need.runs...)
 			}
 			continue
 		}
@@ -246,6 +255,9 @@ func runStageDAG[T any](
 	}
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, cleanupErr)
+	}
+	if needed != nil {
+		return errors.Join(needed, cleanupErr)
 	}
 	return cleanupErr
 }

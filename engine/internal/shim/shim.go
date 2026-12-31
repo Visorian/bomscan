@@ -9,7 +9,9 @@ import (
 	"go/version"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -28,40 +30,18 @@ const (
 	EnvRunID  = "BOMSCAN_SHIM_RUN_ID"
 )
 
-type realizeRecipe struct {
-	RealGo     string   `json:"realGo"`
-	WorkDir    string   `json:"workDir"`
-	Args       []string `json:"args"`
-	Env        []string `json:"env"`
-	OutputPath string   `json:"outputPath"`
-}
-
 // PrepareToolsDir ensures a shim directory exists containing ONLY the
-// requested tool shims (go and/or cargo) so images lacking a toolchain never
-// see phantom executables on PATH. Safe to call concurrently.
-func PrepareToolsDir(cacheRoot string, includeGo, includeCargo bool) (string, error) {
-	var subdir string
-	scripts := make(map[string]string, 2)
-	switch {
-	case includeGo && includeCargo:
-		subdir = "go-cargo"
-		scripts["go"] = "#!/bin/sh\nexec " + EngineMountPath + " __shim go \"$@\"\n"
-		scripts["cargo"] = "#!/bin/sh\nexec " + EngineMountPath + " __shim cargo \"$@\"\n"
-	case includeGo:
-		subdir = "go"
-		scripts["go"] = "#!/bin/sh\nexec " + EngineMountPath + " __shim go \"$@\"\n"
-	case includeCargo:
-		subdir = "cargo"
-		scripts["cargo"] = "#!/bin/sh\nexec " + EngineMountPath + " __shim cargo \"$@\"\n"
-	default:
-		return "", nil
-	}
-	dir := filepath.Join(cacheRoot, "shims", "v1", subdir)
+// requested tool shims so images lacking a tool never see phantom
+// executables on PATH. Safe to call concurrently.
+func PrepareToolsDir(cacheRoot string, tools []string) (string, error) {
+	dir := filepath.Join(cacheRoot, "shims", "v2", strings.Join(tools, "-"))
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	for name, body := range scripts {
+	for _, name := range tools {
 		target := filepath.Join(dir, name)
+		// The kernel appends the path of the script and its arguments.
+		body := "#!" + EngineMountPath + " __shim\n"
 		if cur, err := os.ReadFile(target); err == nil && string(cur) == body {
 			continue
 		}
@@ -77,14 +57,17 @@ func Exec(args []string) error {
 	if len(args) == 0 {
 		return errors.New("shim requires subcommand")
 	}
-	switch args[0] {
+	switch name := filepath.Base(args[0]); name {
 	case "go":
 		return execGoShim(args[1:])
 	case "cargo":
 		return execCargoShim(args[1:])
-	case "realize":
-		return execRealize(args[1:])
+	case "started":
+		return stubStarted(args[1:])
 	default:
+		if slices.Contains(ELFReaders, name) {
+			return execELFReader(name, args[1:])
+		}
 		return fmt.Errorf("unknown shim command %q", args[0])
 	}
 }
@@ -145,28 +128,26 @@ func execGoShim(args []string) error {
 		return unix.Exec(realGo, append([]string{realGo}, args...), os.Environ())
 	}
 
-	// Fast SBOM stub path for `go build` when CGO_ENABLED=0 and stubbing is allowed.
+	// Fast SBOM stub path for `go build` when stubbing is allowed.
 	if sub == "build" && os.Getenv(EnvGoStub) == "1" {
 		if handled, err := tryGoBuildStub(realGo, args); handled {
 			return err
 		}
 	}
 
-	// Fallback for CGO_ENABLED=1, go install, or unstubbable builds: disable Go
-	// SSA optimizations and inlining (-gcflags=all=-N -l) unless caller set -gcflags.
-	finalArgs := args
-	hasGCFlags := false
+	return unix.Exec(realGo, append([]string{realGo}, unoptimized(args)...), os.Environ())
+}
+
+// unoptimized disables Go SSA optimizations and inlining (-gcflags=all=-N -l)
+// of a build or install that the caller compiles, unless args set -gcflags.
+func unoptimized(args []string) []string {
 	for _, a := range args[1:] {
 		if a == "-gcflags" || strings.HasPrefix(a, "-gcflags=") || a == "--gcflags" || strings.HasPrefix(a, "--gcflags=") {
-			hasGCFlags = true
-			break
+			return args
 		}
 	}
-	if !hasGCFlags {
-		chdir, rest := splitChdir(args[1:])
-		finalArgs = slices.Concat([]string{sub}, chdir, []string{"-gcflags=all=-N -l"}, rest)
-	}
-	return unix.Exec(realGo, append([]string{realGo}, finalArgs...), os.Environ())
+	chdir, rest := splitChdir(args[1:])
+	return slices.Concat(args[:1], chdir, []string{"-gcflags=all=-N -l"}, rest)
 }
 
 // moduleEnv lets cmd/go overlap more module requests than a small machine has
@@ -180,7 +161,8 @@ func moduleEnv() []string {
 }
 
 func tryGoBuildStub(realGo string, args []string) (bool, error) {
-	if os.Getenv("CGO_ENABLED") != "0" {
+	// Quotes keep spaces inside a flag, which strings.Fields would split.
+	if strings.ContainsAny(os.Getenv("GOFLAGS"), `'"`) {
 		return false, nil
 	}
 	chdir, rest := splitChdir(args[1:])
@@ -190,12 +172,14 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		return false, nil
 	}
 	implicit := parsed.outPath == ""
+	// Without this, a tag on an ancestor of HEAD gives another version than cmd/go.
+	exact := implicit || parsed.buildMode == "pie" || os.Getenv("CGO_ENABLED") != "0"
 	if info, err := os.Stat(parsed.outPath); err == nil && info.IsDir() {
 		return false, nil
 	}
 
 	// Query real Go env for GOVERSION and target GOARCH.
-	envCmd := exec.Command(realGo, slices.Concat([]string{"env"}, chdir, []string{"-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64", "GOFLAGS"})...)
+	envCmd := exec.Command(realGo, slices.Concat([]string{"env"}, chdir, []string{"-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOAMD64", "GOARM64", "GOFLAGS", "GOEXPERIMENT"})...)
 	envOut, err := envCmd.Output()
 	if err != nil {
 		return false, nil
@@ -208,12 +192,18 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		GOAMD64    string `json:"GOAMD64"`
 		GOARM64    string `json:"GOARM64"`
 		CGOEnabled string `json:"CGO_ENABLED"`
+		Experiment string `json:"GOEXPERIMENT"`
 	}
-	if json.Unmarshal(envOut, &goEnv) != nil {
+	// A program names the experiments in its Go version.
+	if json.Unmarshal(envOut, &goEnv) != nil || goEnv.Experiment != "" {
 		return false, nil
 	}
-	// GOFLAGS stored by go env -w can supply an unseen -o or -n.
-	if implicit && goEnv.GoFlags != os.Getenv("GOFLAGS") {
+	// GOFLAGS stored by go env -w can supply an unseen -o, -n or -buildmode.
+	if (exact || strings.Contains(goEnv.GoFlags, "buildmode")) && goEnv.GoFlags != os.Getenv("GOFLAGS") {
+		return false, nil
+	}
+	// -ldflags can set the Go version that the program reports.
+	if strings.Contains(strings.Join(args, " ")+goEnv.GoFlags, "runtime.buildVersion") {
 		return false, nil
 	}
 	in := GoBuild{
@@ -226,7 +216,9 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		CGOEnabled: goEnv.CGOEnabled,
 		RunID:      os.Getenv(EnvRunID),
 	}
-	if !in.supported() {
+	// Only a dynamic program has libraries or a loader that an ELF reader could miss.
+	dynamic := in.CGOEnabled == "1" || parsed.buildMode == "pie"
+	if !in.supported() || dynamic && readersBypassShim() {
 		return false, nil
 	}
 
@@ -255,15 +247,17 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	if err != nil {
 		return false, nil
 	}
-	if mainPkg.Module != nil && parsed.buildVCS != "false" && !in.detectMainVCS(mainPkg.Module, implicit) {
+	if mainPkg.Module != nil && parsed.buildVCS != "false" && !in.detectMainVCS(mainPkg.Module, exact) {
 		return false, nil
 	}
-	absOut, metaPath := parsed.paths(in)
-	elf, err := parsed.elf(in, mainPkg, deps, metaPath)
+	elf, err := parsed.elf(in, mainPkg, deps)
 	if err != nil {
 		return false, nil
 	}
-
+	absOut := parsed.output(in.WorkDir)
+	if markStub() != nil {
+		return false, nil
+	}
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
 		return false, nil
 	}
@@ -277,28 +271,23 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		if closeErr := f.Close(); err != nil || closeErr != nil {
 			return false, nil
 		}
-	} else if err := os.WriteFile(absOut, elf, 0o755); err != nil {
-		return false, nil
-	}
-
-	// Persist the lazy-realize recipe outside the snapshot rootfs.
-	if _, statErr := os.Stat(StateMountDir); statErr == nil {
-		recipeBytes, err := json.Marshal(realizeRecipe{
-			RealGo:     realGo,
-			WorkDir:    in.WorkDir,
-			Args:       args,
-			Env:        os.Environ(),
-			OutputPath: absOut,
-		})
-		if err == nil {
-			_ = os.WriteFile(metaPath, recipeBytes, 0o600)
+	} else {
+		// Like go build, replace a link, or a file with hard links or another mode, but
+		// not /dev/null.
+		if info, err := os.Lstat(absOut); err == nil && info.Mode().Type()&^os.ModeSymlink == 0 && os.Remove(absOut) != nil {
+			return false, nil
+		}
+		if err := os.WriteFile(absOut, elf, 0o755); err != nil {
+			return false, nil
 		}
 	}
 
 	return true, nil
 }
 
-func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
+// detectMainVCS adds what cmd/go records about the repository. With exact it
+// returns false where the version of the main module could differ.
+func (in *GoBuild) detectMainVCS(mod *goListModule, exact bool) bool {
 	dir := mod.Dir
 	if dir == "" {
 		return true
@@ -316,7 +305,7 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 		return true
 	}
 	status, ok := gitOut("status", "--porcelain")
-	if implicit && !ok {
+	if exact && !ok {
 		return false
 	}
 	dirty := status != ""
@@ -341,7 +330,7 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 		settings = append(settings, debug.BuildSetting{Key: "vcs.modified", Value: "false"})
 	}
 	in.VCS = settings
-	if implicit {
+	if exact {
 		root, ok := gitOut("rev-parse", "--show-toplevel")
 		rel, err := filepath.Rel(dir, in.WorkDir)
 		if !ok || root != dir || err != nil || !filepath.IsLocal(rel) {
@@ -356,7 +345,7 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 	if version.Compare(in.GoVersion, "go1.24") < 0 {
 		return true
 	}
-	if implicit {
+	if exact {
 		// Tags on ancestors can affect cmd/go's pseudo-version, even
 		// without a tag at HEAD.
 		if tag, ok := gitOut("for-each-ref", "--count=1", "refs/tags"); !ok || tag != "" || strings.HasPrefix(mod.Path, "gopkg.in/") {
@@ -369,12 +358,20 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 		if !ok || err != nil || atHead != strings.TrimSpace(string(current)) {
 			return false
 		}
-	} else if tag, ok := gitOut("describe", "--tags", "--exact-match", "HEAD"); ok && strings.HasPrefix(tag, "v") {
-		in.MainVersion = tag
+	} else if tags, ok := gitOut("tag", "--points-at", "HEAD", "--list", "v[0-9]*"); !ok {
+		return false
+	} else if tags != "" {
+		root, ok := gitOut("rev-parse", "--show-toplevel")
+		if !ok || root != dir || !releaseTag(tags, mod.Path) {
+			return false
+		}
+		in.MainVersion = tags
+	} else if _, ok := gitOut("describe", "--tags", "--match", "v[0-9]*", "--match", "*/v[0-9]*", "--abbrev=0", "HEAD"); ok {
+		return false // cmd/go derives the version from this earlier tag.
 	}
 	if in.MainVersion == "" {
 		if !hasTime {
-			return !implicit
+			return !exact
 		}
 		major := "v0"
 		if i := strings.LastIndex(mod.Path, "/v"); i >= 0 {
@@ -395,38 +392,20 @@ func (in *GoBuild) detectMainVCS(mod *goListModule, implicit bool) bool {
 	return true
 }
 
-// execRealize is invoked by the ELF64 stub trampoline when a subsequent command
-// actually executes a stubbed Go binary. It compiles the real Go binary in place
-// and execs it with the original argv.
-func execRealize(args []string) error {
-	if len(args) < 2 {
-		return errors.New("realize requires recipe path and argv[0]")
-	}
-	metaPath := args[0]
-	origArgv := args[1:]
+var release = regexp.MustCompile(`^(v0|v[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[a-zA-Z][0-9a-zA-Z]*(\.(0|[1-9][0-9]*))*)?$`)
 
-	raw, err := os.ReadFile(metaPath)
-	if err != nil {
-		return fmt.Errorf("read realize recipe %s: %w", metaPath, err)
+// releaseTag reports whether tag is the version that cmd/go gives a module at the root
+// of its repository. It is not if there are several tags or the major version differs.
+func releaseTag(tag, modulePath string) bool {
+	match := release.FindStringSubmatch(tag)
+	if match == nil || strings.HasPrefix(modulePath, "gopkg.in/") {
+		return false
 	}
-	var rec realizeRecipe
-	if err := json.Unmarshal(raw, &rec); err != nil {
-		return fmt.Errorf("parse realize recipe: %w", err)
+	low := match[1] == "v0" || match[1] == "v1"
+	if major := path.Base(modulePath); regexp.MustCompile(`^v[0-9.]+$`).MatchString(major) {
+		return match[1] == major && !low
 	}
-	// Run real `go build` (with -gcflags=all=-N -l for speed) to overwrite stub.
-	buildArgs := make([]string, 0, len(rec.Args)+1)
-	buildArgs = append(buildArgs, rec.Args[0], "-gcflags=all=-N -l")
-	buildArgs = append(buildArgs, rec.Args[1:]...)
-	cmd := exec.Command(rec.RealGo, buildArgs...)
-	cmd.Dir = rec.WorkDir
-	cmd.Env = rec.Env
-	cmd.Stdout = os.Stderr
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("realize Go binary %s: %w", rec.OutputPath, err)
-	}
-	// Exec the newly realized real binary with the caller's exact argv & env.
-	return unix.Exec(rec.OutputPath, origArgv, os.Environ())
+	return low
 }
 
 // CurrentArchSupported reports whether ELF64 stubs support this CPU architecture.

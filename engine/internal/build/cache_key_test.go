@@ -3,8 +3,6 @@ package build
 import (
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -80,7 +78,6 @@ RUN make check
 	steps := []struct {
 		name         string
 		trailingCopy bool
-		goStubID     string
 		noShims      bool
 		want         string
 	}{
@@ -91,48 +88,20 @@ RUN make check
 		{name: "COPY --chown with primary group", want: "4b0def25f07cebce0e6f0a16c20cbee70d1a69848794d19345852df3446fe26d"},
 		{name: "trailing COPY --chown", trailingCopy: true, want: "aa98bfaebc221aa7350b5c8b94ad6fedf235905438e94a90a9b85e8aa17e38a2"},
 		{name: "RUN with shims", want: "f2d01e28c05d7b8fe07dcf88812aa2fe00ee40bd8fe61e32b4d404b2da52ce7c"},
-		{name: "RUN with Go stub", goStubID: shim.RunID(1, 7), want: "c5edb788e7c05df3eab5afab54131e551f03e800de267327de68b61661380626"},
-		{name: "RUN without shims", noShims: true, want: "18384c75794f786fd75b52e9259dcf229096b262a9f21b218739b8ac49a91e7c"},
+		{name: "RUN after a RUN with shims", want: "ef467221bad2f517be422ee41a38ef276d9084631ff37b4dbb52d22d7a0f3dd4"},
+		{name: "RUN without shims", noShims: true, want: "7cf8898dcb6af110c2ab1894c7ca5da2044b9c948af76e07fee12a763f610829"},
 	}
 	if len(steps) != len(commands) {
 		t.Fatalf("%d steps for %d commands", len(steps), len(commands))
 	}
 	for i, step := range steps {
 		e.options.NoShims = step.noShims
-		if step.goStubID != "" {
-			// The last RUN is eligible for the shim even in a Node-only image.
-			// Reuse the pre-upgrade key unless a Go toolchain might be on PATH.
-			layer := t.TempDir()
-			s.Layers = []string{layer}
-			const oldKey = "8205272aa7488e016c17a5f21bce86419e85a3a1720885e9ff18c3430203b5ea"
-			plain, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], false, step.goStubID, nil, true)
-			if !errors.Is(err, errWarmMiss) || plain.Key != oldKey {
-				t.Errorf("RUN without Go lost its existing snapshot key: %s (%v)", plain.Key, err)
-			}
-			if err := os.Mkdir(filepath.Join(layer, "bin"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(layer, "bin", "go"), nil, 0755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, step.goStubID, nil, true)
+		next, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, "", nil, true)
 		if err != nil && !errors.Is(err, errWarmMiss) {
 			t.Fatalf("%s: %v", step.name, err)
 		}
 		if next.Key != step.want {
 			t.Errorf("%s: snapshot key = %s, want %s", step.name, next.Key, step.want)
-		}
-		if step.goStubID != "" {
-			// Moving this RUN to a different stage changes the recipe path in
-			// the ELF, even if the command and its parent snapshot are identical.
-			moved, _, err := e.stepWithSlice(t.Context(), lex, s, commands[i], step.trailingCopy, shim.RunID(2, i), nil, true)
-			if !errors.Is(err, errWarmMiss) {
-				t.Fatalf("moved %s: %v", step.name, err)
-			}
-			if moved.Key == next.Key {
-				t.Fatal("identical commands from different stages share a Go stub snapshot")
-			}
 		}
 		s = next
 	}
@@ -159,55 +128,47 @@ func TestCacheKeysDependOnTheEscapeCharacter(t *testing.T) {
 	}
 }
 
-func TestGoStubCachePathAcrossLayers(t *testing.T) {
-	upper, lower := t.TempDir(), t.TempDir()
-	s := state{Layers: []string{upper, lower}}
-	s.Config.Env = []string{"PATH=/tools/bin"}
-	if err := os.MkdirAll(filepath.Join(lower, "tools/bin"), 0755); err != nil {
-		t.Fatal(err)
-	}
-	if mayHaveGo(s) {
-		t.Fatal("no layer supplies a Go toolchain")
-	}
-	if err := os.WriteFile(filepath.Join(lower, "tools/bin/go"), nil, 0755); err != nil {
-		t.Fatal(err)
-	}
-	if !mayHaveGo(s) {
-		t.Fatal("missed Go in a lower layer")
-	}
-	s.Config.Env = []string{"PATH=/bin"}
-	if mayHaveGo(s) {
-		t.Fatal("Go outside PATH should not invalidate the snapshot")
-	}
-	if err := os.Symlink("/tools/bin", filepath.Join(upper, "bin")); err != nil {
-		t.Fatal(err)
-	}
-	if !mayHaveGo(s) {
-		t.Fatal("a symlink in one layer can point to Go in another")
-	}
-	s.Layers = []string{filepath.Join(upper, "missing")}
-	if !mayHaveGo(s) {
-		t.Fatal("an unreadable layer cannot prove Go is absent")
-	}
-}
-
-// The Cargo stub depends on what later stages copy, so two recipes that differ
-// only there must not share the snapshot of the RUN.
-func TestCargoStubCacheKeyDependsOnUses(t *testing.T) {
-	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN cargo build --release\n"))
+// An earlier RUN that names Cargo, such as cargo fetch, must not run again because a later
+// stage copies something else.
+func TestCacheKeyDoesNotDependOnCargoUses(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN cargo fetch\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &engine{options: Options{Cache: t.TempDir()}, recipe: parsed, warmCheckOnly: true}
 	keys := make(map[string]bool)
-	for _, uses := range []*shim.CargoUses{nil, {}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}} {
+	for _, uses := range []*shim.CargoUses{{}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}, {Later: true}, {Later: true, Named: []string{"target"}}} {
 		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", uses, true)
 		if !errors.Is(err, errWarmMiss) {
 			t.Fatal(err)
 		}
 		keys[s.Key] = true
 	}
-	if len(keys) != 5 {
-		t.Errorf("5 different uses gave %d snapshot keys", len(keys))
+	if len(keys) != 1 {
+		t.Errorf("one RUN has %d snapshot keys", len(keys))
+	}
+}
+
+// A RUN that needs a compiler does the same as with --no-shims, so both share a snapshot
+// that no RUN with shims can use.
+func TestCompilingRunHasItsOwnCacheKey(t *testing.T) {
+	parsed, err := recipe.Parse(strings.NewReader("FROM scratch\nRUN make\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := func(noShims bool, compile map[string]bool, runID string) string {
+		e := &engine{options: Options{Cache: t.TempDir(), NoShims: noShims}, recipe: parsed, warmCheckOnly: true, compile: compile}
+		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, runID, nil, true)
+		if !errors.Is(err, errWarmMiss) {
+			t.Fatal(err)
+		}
+		return s.Key
+	}
+	compile := map[string]bool{"0:0": true}
+	if shims, compiled := key(false, nil, "0:0"), key(false, compile, "0:0"); shims == compiled || compiled != key(true, nil, "0:0") {
+		t.Error("the key does not tell whether a RUN compiles")
+	}
+	if key(false, compile, "0:1") != key(false, nil, "2:0") {
+		t.Error("the position of a RUN with shims is in its key")
 	}
 }

@@ -39,7 +39,7 @@ func TestGoBuildELFReproduciblePerCommand(t *testing.T) {
 	}
 	for _, other := range [][]byte{build(2, 23), build(1, 24), build(12, 3)} {
 		if bytes.Equal(first, other) {
-			t.Fatal("different commands target the same lazy-build recipe")
+			t.Fatal("the stubs of different commands name the same RUN")
 		}
 	}
 	info, err := buildinfo.Read(bytes.NewReader(first))

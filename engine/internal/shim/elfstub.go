@@ -1,6 +1,6 @@
 // Package shim implements SBOM-mode compiler/toolchain shims that accelerate
-// container builds while preserving exact SBOM accuracy (with lazy-realize
-// fallback if a stubbed binary is executed in a subsequent RUN step).
+// container builds while preserving exact SBOM accuracy. If a command needs a
+// program that a shim did not compile, the engine builds it with the compiler.
 package shim
 
 import (
@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	goBuildInfoMagic = "\xff Go buildinf:"
+	goBuildInfoSection = ".go.buildinfo"
+	goBuildInfoMagic   = "\xff Go buildinf:"
 	// Official cmd/go/internal/modload.infoStart and infoEnd framing sentinels (16 bytes each).
 	goModInfoStart = "\x30\x77\xaf\x0c\x92\x74\x08\x02\x41\xe1\xc1\x07\xe6\xd6\x18\xe6"
 	goModInfoEnd   = "\xf9\x32\x43\x31\x86\x18\x20\x72\x00\x82\x42\x10\x41\x16\xd8\xf2"
@@ -25,17 +26,17 @@ const (
 // encodeGoBuildInfoELF returns a stub whose .go.buildinfo section is a genuine
 // Go 1.18+ inline section readable by Go stdlib debug/buildinfo.Read, Syft, and
 // Bomscan's native cataloger.
-func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, metaPath, goarch string) ([]byte, error) {
-	return encodeStubELF(".go.buildinfo", encodeGoBuildInfoSection(info), execPath, metaPath, goarch)
+func encodeGoBuildInfoELF(info *debug.BuildInfo, execPath, runID, goarch string) ([]byte, error) {
+	return encodeStubELF(goBuildInfoSection, encodeGoBuildInfoSection(info), execPath, runID, goarch)
 }
 
 // encodeStubELF returns a minimal executable ELF64 binary for goarch
 // ("amd64" or "arm64") containing:
 //  1. The named data section.
 //  2. A tiny Linux execve trampoline at _start that invokes
-//     execPath __shim realize metaPath <orig_argv...> if the stub is ever
+//     execPath __shim started runID <orig_argv...> if the stub is ever
 //     executed during the build.
-func encodeStubELF(section string, data []byte, execPath, metaPath, goarch string) ([]byte, error) {
+func encodeStubELF(section string, data []byte, execPath, runID, goarch string) ([]byte, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
@@ -54,7 +55,7 @@ func encodeStubELF(section string, data []byte, execPath, metaPath, goarch strin
 	//     - ELF64 header (64 bytes)
 	//     - 2 Program headers (2 * 56 = 112 bytes)
 	//     - _start machine code
-	//     - NUL-terminated strings: execPath, "__shim", "realize", metaPath
+	//     - NUL-terminated strings: execPath, "__shim", "started", runID
 	//   [0x1000 .. ] Segment 1 (PT_LOAD PF_R|PF_W, file off 0x1000, vaddr 0x401000):
 	//     - data section payload
 	//   [aligned  ] .shstrtab + Section headers (4 entries: NULL, .text, data section, .shstrtab)
@@ -78,15 +79,15 @@ func encodeStubELF(section string, data []byte, execPath, metaPath, goarch strin
 	}
 	vaddrExec := appendStr(execPath)
 	vaddrShim := appendStr("__shim")
-	vaddrRealize := appendStr("realize")
-	vaddrMeta := appendStr(metaPath)
+	vaddrStarted := appendStr("started")
+	vaddrRunID := appendStr(runID)
 
 	var code []byte
 	switch goarch {
 	case "amd64":
-		code = buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrRealize, vaddrMeta)
+		code = buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrStarted, vaddrRunID)
 	case "arm64":
-		code = buildARM64Trampoline(stubBaseVAddr+codeOff, vaddrExec, vaddrShim, vaddrRealize, vaddrMeta)
+		code = buildARM64Trampoline(stubBaseVAddr+codeOff, vaddrExec, vaddrShim, vaddrStarted, vaddrRunID)
 	}
 	if len(code) > maxCodeSize {
 		return nil, fmt.Errorf("trampoline code size %d exceeds reserve %d", len(code), maxCodeSize)
@@ -170,7 +171,8 @@ func encodeStubELF(section string, data []byte, execPath, metaPath, goarch strin
 	}
 	// [0] SHT_NULL (already zeroed)
 	// [1] .text (nameOff = 1)
-	writeShdr(1, 1, elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_EXECINSTR, stubBaseVAddr+codeOff, codeOff, uint64(len(code)), 16)
+	// It includes the strings, because strip clears what no section covers.
+	writeShdr(1, 1, elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_EXECINSTR, stubBaseVAddr+codeOff, codeOff, seg0End-codeOff, 16)
 	// [2] data section (nameOff = 7)
 	writeShdr(2, 7, elf.SHT_PROGBITS, elf.SHF_ALLOC|elf.SHF_WRITE, dataVAddr, dataFileOff, dataSize, 16)
 	// [3] .shstrtab (after the data section name and its NUL)
@@ -218,7 +220,7 @@ func alignUp(v, align uint64) uint64 {
 	return v + (align - rem)
 }
 
-func buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrRealize, vaddrMeta uint64) []byte {
+func buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrStarted, vaddrRunID uint64) []byte {
 	var b bytes.Buffer
 	putU64 := func(v uint64) {
 		var tmp [8]byte
@@ -229,13 +231,13 @@ func buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrRealize, vaddrMeta uint64) 
 	b.Write([]byte{0x48, 0x8b, 0x0c, 0x24})
 	// lea rdx, [rsp + rcx*8 + 16] ; envp
 	b.Write([]byte{0x48, 0x8d, 0x54, 0xcc, 0x10})
-	// movabs rax, vaddrMeta ; mov [rsp], rax (overwrite argc slot)
+	// movabs rax, vaddrRunID ; mov [rsp], rax (overwrite argc slot)
 	b.Write([]byte{0x48, 0xb8})
-	putU64(vaddrMeta)
+	putU64(vaddrRunID)
 	b.Write([]byte{0x48, 0x89, 0x04, 0x24})
-	// movabs rax, vaddrRealize ; push rax
+	// movabs rax, vaddrStarted ; push rax
 	b.Write([]byte{0x48, 0xb8})
-	putU64(vaddrRealize)
+	putU64(vaddrStarted)
 	b.WriteByte(0x50)
 	// movabs rax, vaddrShim ; push rax
 	b.Write([]byte{0x48, 0xb8})
@@ -245,7 +247,7 @@ func buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrRealize, vaddrMeta uint64) 
 	b.Write([]byte{0x48, 0xb8})
 	putU64(vaddrExec)
 	b.WriteByte(0x50)
-	// mov rsi, rsp                ; argv = [exec, "__shim", "realize", meta, orig_argv...]
+	// mov rsi, rsp                ; argv = [exec, "__shim", "started", runID, orig_argv...]
 	b.Write([]byte{0x48, 0x89, 0xe6})
 	// mov rdi, [rsp]              ; filename = exec
 	b.Write([]byte{0x48, 0x8b, 0x3c, 0x24})
@@ -260,7 +262,7 @@ func buildAMD64Trampoline(vaddrExec, vaddrShim, vaddrRealize, vaddrMeta uint64) 
 	return b.Bytes()
 }
 
-func buildARM64Trampoline(pcBase, vaddrExec, vaddrShim, vaddrRealize, vaddrMeta uint64) []byte {
+func buildARM64Trampoline(pcBase, vaddrExec, vaddrShim, vaddrStarted, vaddrRunID uint64) []byte {
 	var b bytes.Buffer
 	emit := func(insn uint32) {
 		var tmp [4]byte
@@ -281,11 +283,11 @@ func buildARM64Trampoline(pcBase, vaddrExec, vaddrShim, vaddrRealize, vaddrMeta 
 	emit(0x8b236fe2)
 	// add x2, x2, #16            ; envp
 	emit(0x91004042)
-	// adr x0, exec; adr x4, shim; adr x5, realize; adr x6, meta
+	// adr x0, exec; adr x4, shim; adr x5, started; adr x6, runID
 	emitAdr(0, vaddrExec)
 	emitAdr(4, vaddrShim)
-	emitAdr(5, vaddrRealize)
-	emitAdr(6, vaddrMeta)
+	emitAdr(5, vaddrStarted)
+	emitAdr(6, vaddrRunID)
 	// sub sp, sp, #32            ; keep 16-byte stack alignment
 	emit(0xd10083ff)
 	// str x0, [sp, #8]
@@ -296,7 +298,7 @@ func buildARM64Trampoline(pcBase, vaddrExec, vaddrShim, vaddrRealize, vaddrMeta 
 	emit(0xf9000fe5)
 	// str x6, [sp, #32]          ; overwrites original argc slot right before argv[0]
 	emit(0xf90013e6)
-	// add x1, sp, #8             ; argv = [exec, "__shim", "realize", meta, orig_argv...]
+	// add x1, sp, #8             ; argv = [exec, "__shim", "started", runID, orig_argv...]
 	emit(0x910023e1)
 	// mov x8, #221               ; SYS_execve
 	emit(0xd2801ba8)

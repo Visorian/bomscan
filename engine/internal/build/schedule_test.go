@@ -3,6 +3,7 @@ package build
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -201,5 +202,47 @@ func TestRunStageDAGCancelsAndJoinsSiblingsOnFailure(t *testing.T) {
 	}
 	if consumerStarted.Load() {
 		t.Fatal("consumer started after sibling failure")
+	}
+}
+
+// The next attempt reuses what a stage finishes, unless the build fails anyway.
+func TestRunStageDAGFinishesStagesBeforeAnotherAttempt(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name    string
+		sibling error
+	}{{"sibling succeeds", nil}, {"sibling needs a compiler", &compilersNeeded{runs: []string{"0:2"}}}, {"sibling fails", boom}} {
+		t.Run(tc.name, func(t *testing.T) {
+			needed := make(chan struct{})
+			err := runStageDAG(t.Context(), []int{0, 1, 2}, map[int][]int{2: {0}}, 2,
+				func(ctx context.Context, index int) (string, error) {
+					switch index {
+					case 0:
+						<-needed
+						time.Sleep(20 * time.Millisecond)
+						return "", errors.Join(ctx.Err(), tc.sibling)
+					case 1:
+						defer close(needed)
+						return "", fmt.Errorf("wrapped: %w", &compilersNeeded{runs: []string{"1:0"}})
+					default:
+						t.Error("a stage started after the attempt had failed")
+						return "", nil
+					}
+				}, func(int, string) {}, nil)
+			need, ok := errors.AsType[*compilersNeeded](err)
+			if tc.sibling == boom {
+				if ok || !errors.Is(err, boom) {
+					t.Fatalf("err = %v, want only %v", err, boom)
+				}
+				return
+			}
+			want := 1
+			if tc.sibling != nil {
+				want = 2
+			}
+			if !ok || len(need.runs) != want {
+				t.Fatalf("err = %v with %+v, want %d RUNs", err, need, want)
+			}
+		})
 	}
 }
