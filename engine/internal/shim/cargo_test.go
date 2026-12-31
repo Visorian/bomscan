@@ -299,7 +299,7 @@ func TestCargoShimCompiles(t *testing.T) {
 					return err
 				}
 				data, err := os.ReadFile(name)
-				if bytes.Contains(data, []byte(rustcStubID)) || bytes.Contains(data, []byte(EngineMountPath)) {
+				if bytes.Contains(data, []byte(CargoStubID)) || bytes.Contains(data, []byte(EngineMountPath)) {
 					t.Errorf("%s is a stub", name)
 				}
 				return err
@@ -512,7 +512,7 @@ func TestCargoStubSharesTargetDirectory(t *testing.T) {
 			stub("app", "dep", "macros")
 
 			// These run what they build.
-			if log := runCargoShim(t, dir, []string{"run", "--release"}, uses, env...); strings.Contains(log, rustcStubID) {
+			if log := runCargoShim(t, dir, []string{"run", "--release"}, uses, env...); strings.Contains(log, CargoStubID) {
 				t.Errorf("cargo run used stubs:\n%s", log)
 			}
 			runProgram(t, output, "42\n")
@@ -627,6 +627,7 @@ func TestCargoStubMatchesAuditable(t *testing.T) {
 	if err := os.WriteFile(manifest, []byte(strings.Replace(files["app/Cargo.toml"], "@REPO@", git.Dir, 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	want["release/app"][4].Revision = headOf(t, git.Dir)
 	stubs := filepath.Join(dir, "stubs")
 	if log := runCargoShim(t, dir, []string{"build", "--release", "--target-dir", stubs}, below(stubs, []string{"release/app", "release/tool"})); compiled(log) {
 		t.Errorf("the shim compiled:\n%s", log)
@@ -647,6 +648,7 @@ func TestCargoStubMatchesAuditable(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("cargo auditable build: %v\n%s", err, out)
 	}
+	want["release/app"][4].Revision = "" // Only the engine records it.
 	for output, want := range want {
 		if got := readAuditPackages(t, filepath.Join(dir, "target", output)); !reflect.DeepEqual(got, want) {
 			t.Errorf("cargo auditable lists for %s\n%+v\nwant\n%+v", output, got, want)

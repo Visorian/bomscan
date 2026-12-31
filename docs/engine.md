@@ -458,11 +458,12 @@ build.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.
-The native cataloger lists build dependencies, and Syft leaves them out. It gives
-only crates from crates.io a package URL. Local, Git and private registry crates
-keep their name and version, but advisory matching skips them. As with
-Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile the
-binary.
+The native cataloger lists build dependencies, and Syft leaves them out. It gives only
+crates from crates.io a package URL. Local, Git and private registry crates keep their
+name and version, but advisory matching skips them. For a Git crate that is not
+vendored, the property `bomscan:cargo:git.revision` has the commit from `Cargo.lock`.
+As with Go, a scan can miss compilation errors. `--strict` and `--no-shims` compile
+the binary.
 
 A command of the build can need a program that the engine did not compile, for
 example to run it. The engine then stops, writes the reason to the log and builds

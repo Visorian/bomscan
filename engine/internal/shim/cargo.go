@@ -38,8 +38,9 @@ const (
 	// rustcWrapper is the name of the shim that Cargo runs instead of rustc. It is
 	// on PATH, so it must not be called rustc.
 	rustcWrapper = "bomscan-rustc"
-	// rustcStubID marks the artifacts of a stub build. Change it with their format.
-	rustcStubID = "bomscan-stub-1"
+	// CargoStubID marks the artifacts and snapshots of a stub build. Bump it when the
+	// Cargo stub changes.
+	CargoStubID = "bomscan-stub-2"
 )
 
 func execCargoShim(args []string) error {
@@ -267,7 +268,7 @@ func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
 	// Cargo hashes the last variable into every file name, also where the version of
 	// rustc does not count: for a nightly and for a cdylib of the project. A build
 	// script that is fresh for one recipe can write what another one copies.
-	stubID := fmt.Sprintf("%s %q", rustcStubID, uses)
+	stubID := fmt.Sprintf("%s %q", CargoStubID, uses)
 	cmd.Env = append(env, "RUSTC_WRAPPER="+wrapper, envRustcWrapper+"="+own, envCargoReport+"="+report, envCargoInstall+"="+installDir,
 		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv),
 		// A cached answer of rustc does not depend on the wrapper of the project.
