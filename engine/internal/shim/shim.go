@@ -202,6 +202,10 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 	if (exact || strings.Contains(goEnv.GoFlags, "buildmode")) && goEnv.GoFlags != os.Getenv("GOFLAGS") {
 		return false, nil
 	}
+	// -ldflags can set the Go version that the program reports.
+	if strings.Contains(strings.Join(args, " ")+goEnv.GoFlags, "runtime.buildVersion") {
+		return false, nil
+	}
 	in := GoBuild{
 		Args:       effective,
 		GoVersion:  goEnv.GoVersion,
@@ -267,8 +271,14 @@ func tryGoBuildStub(realGo string, args []string) (bool, error) {
 		if closeErr := f.Close(); err != nil || closeErr != nil {
 			return false, nil
 		}
-	} else if err := os.WriteFile(absOut, elf, 0o755); err != nil {
-		return false, nil
+	} else {
+		// Like go build, replace a file, which can have hard links and another mode.
+		if info, err := os.Lstat(absOut); err == nil && info.Mode().IsRegular() && os.Remove(absOut) != nil {
+			return false, nil
+		}
+		if err := os.WriteFile(absOut, elf, 0o755); err != nil {
+			return false, nil
+		}
 	}
 
 	return true, nil

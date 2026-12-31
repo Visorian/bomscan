@@ -87,9 +87,9 @@ RUN make check
 		{name: "USER without group", want: "848d8b02f62c203508de4968423d28777cd5ca6e2a157fd2e48c770f07f5def1"},
 		{name: "COPY --chown with primary group", want: "4b0def25f07cebce0e6f0a16c20cbee70d1a69848794d19345852df3446fe26d"},
 		{name: "trailing COPY --chown", trailingCopy: true, want: "aa98bfaebc221aa7350b5c8b94ad6fedf235905438e94a90a9b85e8aa17e38a2"},
-		{name: "RUN with shims", want: "82df5ec517762fc6545e1f54dd38d51cfcb60ba4b645c5334a344ae35ca7f2bf"},
-		{name: "RUN after a RUN with shims", want: "3bf9da812054c843d70149c3bbe5c3606a103ac6ae63a00e1abfffcef66f7559"},
-		{name: "RUN without shims", noShims: true, want: "e6f5d9bf210d0983779946a7659fd6d17832eb2be980ceee5f6000e1886726bb"},
+		{name: "RUN with shims", want: "f2d01e28c05d7b8fe07dcf88812aa2fe00ee40bd8fe61e32b4d404b2da52ce7c"},
+		{name: "RUN after a RUN with shims", want: "ef467221bad2f517be422ee41a38ef276d9084631ff37b4dbb52d22d7a0f3dd4"},
+		{name: "RUN without shims", noShims: true, want: "7cf8898dcb6af110c2ab1894c7ca5da2044b9c948af76e07fee12a763f610829"},
 	}
 	if len(steps) != len(commands) {
 		t.Fatalf("%d steps for %d commands", len(steps), len(commands))

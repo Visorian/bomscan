@@ -80,7 +80,11 @@ const (
 	// --strict or --no-shims, and not one that needs a compiler). The key hashes
 	// neither the shim scripts nor the engine binary, so any change in shim
 	// behaviour needs a bump.
-	sbomShimMarker = "sbom-shim-v2"
+	sbomShimMarker = "sbom-shim-v1"
+	// stubMarker is also in the key of a result that can contain stubs, which is known
+	// only after the RUN. Engines before it would take such a result for compiled
+	// programs. Bump it when the stubs or their reports change.
+	stubMarker = "stub-v1"
 	// cargoStubMarker is in the key of a RUN that may stub its Cargo command,
 	// followed by what decides it. Bump it when the Cargo stub changes.
 	cargoStubMarker = "cargostub-v1"
@@ -245,6 +249,9 @@ type state struct {
 	Remapped int64 `json:",omitempty"`
 	// StubID is in the stubs that the RUN of this state wrote. It is empty without any.
 	StubID string `json:",omitempty"`
+	// SawStubs is true if the RUN of this state had a cache mount with stubs, which it
+	// can have copied.
+	SawStubs bool `json:",omitempty"`
 	// Stubs are the RUNs whose stubs Layers can contain.
 	Stubs []stubSource `json:"-"`
 }
@@ -286,6 +293,7 @@ type engine struct {
 	proxyCtx      context.Context
 	proxyMu       sync.Mutex
 	goProxyInst   *depcache.GoProxy
+	dockerfileSum string
 	compile       map[string]bool // The shim.RunID of each RUN that needs a compiler.
 	shimMu        sync.Mutex
 	stubs         []stubSource // Of the instructions so far.
@@ -416,14 +424,14 @@ func prepareInternal(ctx context.Context, options Options, warmCheckOnly bool) (
 	if err != nil {
 		return nil, err
 	}
-	compilers := compilersFile(options, data)
-	compile := readCompilers(compilers)
+	compilers := compilersName(options, data)
+	compile := readCompilers(options.Cache, compilers)
 	for retried := false; ; retried = true {
 		prepared, err := prepareOnce(ctx, options, warmCheckOnly, root, dockerfile, data, compile)
 		need, ok := errors.AsType[*compilersNeeded](err)
 		if !ok {
 			if err == nil && retried && ctx.Err() == nil {
-				if err := writeCompilers(compilers, compile); err != nil {
+				if err := writeCompilers(ctx, options.Cache, compilers, compile); err != nil {
 					return nil, errors.Join(err, prepared.Close())
 				}
 			}
@@ -461,6 +469,7 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 		log:           newSyncWriter(options.Log),
 		goProxyCfg:    goProxyCfg,
 		proxyCtx:      ctx,
+		dockerfileSum: sum(data),
 		compile:       compile,
 	}
 	defer func() {
@@ -637,13 +646,7 @@ func prepareOnce(ctx context.Context, options Options, warmCheckOnly bool, root 
 				}
 				return stageOutput{}, fmt.Errorf("%s: %w", where, err)
 			}
-			next.Stubs = e.stubsBefore(runID, s, command)
-			if next.StubID != "" {
-				next.Stubs = append(next.Stubs, stubSource{runID, next.StubID})
-				e.shimMu.Lock()
-				e.stubs = append(e.stubs, stubSource{runID, next.StubID})
-				e.shimMu.Unlock()
-			}
+			next.Stubs = append(e.stubsBefore(s, command), e.noteStubs(runID, next)...)
 			s = next
 			missed = missed || stepMissed
 			remapped += s.Remapped
@@ -1157,7 +1160,7 @@ func pathsOverlap(a, b string) bool {
 
 func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, command instructions.Command, trailingCopy bool, runID string, cargoUses *shim.CargoUses, allowHardlinkCopy bool) (_ state, missed bool, err error) {
 	s = clone(s)
-	s.Remapped, s.StubID = 0, ""
+	s.Remapped, s.StubID, s.SawStubs = 0, "", false
 	expand := func(value string) (string, error) { return expandWord(lex, value, environment(s.Config.Env, s.Args)) }
 	if expandable, ok := command.(instructions.SupportsSingleWordExpansion); ok {
 		if _, isArg := command.(*instructions.ArgCommand); !isArg {
@@ -1194,6 +1197,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 	var directUpper func(string) error
 	var from *stageCopy
 	var copyInputs string // The key data of a COPY --from without its stage.
+	var shims bool
 	var remapped atomic.Int64
 	switch c := command.(type) {
 	case *instructions.ArgCommand:
@@ -1342,6 +1346,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		keyData += "\n" + runMarker + networkKey(e.options.RunNetwork)
 		if !e.compiles(runID) {
 			keyData += "\n" + sbomShimMarker
+			shims = true
 			if cargoUses != nil {
 				keyData += fmt.Sprintf("\n%s:%t%q%t%q", cargoStubMarker, cargoUses.Shipped, cargoUses.Copies, cargoUses.Later, cargoUses.Named)
 			}
@@ -1422,8 +1427,18 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		return s, false, nil
 	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)
-	if e.warmCheckOnly {
+	stubKey := key(keyData + "\n" + stubMarker)
+	stubDirectory := filepath.Join(e.options.Cache, "snapshots", stubKey)
+	find := func() (state, string, error) {
 		cached, err := e.readSnapshot(s.Key)
+		if shims && errors.Is(err, os.ErrNotExist) {
+			cached, err = e.readSnapshot(stubKey)
+			return cached, stubDirectory, err
+		}
+		return cached, directory, err
+	}
+	if e.warmCheckOnly {
+		cached, _, err := find()
 		if err != nil || cached.CommitID == "" {
 			return s, false, errWarmMiss
 		}
@@ -1436,7 +1451,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			return s, false, err
 		}
 		defer unlock()
-		if cached, err := e.readSnapshot(s.Key); err == nil {
+		if cached, directory, err := find(); err == nil {
 			if cached.CommitID == "" {
 				commitID, err := newCommitID()
 				if err != nil {
@@ -1533,6 +1548,9 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 			mounted = false
 		}
 
+		if s.StubID != "" || s.SawStubs {
+			s.Key, directory = stubKey, stubDirectory
+		}
 		layer := filepath.Join(directory, "upper")
 		if e.options.Layers == kernel.LayersCopy {
 			s.Layers = []string{layer}
@@ -1823,7 +1841,7 @@ func unmount(target string) error {
 	return unix.Unmount(target, 0)
 }
 
-// run executes a RUN. It sets s.StubID if the RUN wrote stubs.
+// run executes a RUN. It sets s.StubID and s.SawStubs.
 func (e *engine) run(ctx context.Context, root string, s *state, command *instructions.RunCommand, binds map[*instructions.Mount]*rootfs.CopyPlan, runID string, cargoUses *shim.CargoUses) error {
 	if _, _, err := e.userIDs(root, s.Config.User); err != nil {
 		return err
@@ -1851,8 +1869,36 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 	if script != nil {
 		text += script.Data
 	}
-	stateDir, exposed, err := e.mountShims(root, *s, command, runID, cargoUses, text, &spec)
+	// Only with the locks is it certain which caches have stubs.
+	var cacheIDs []string
+	for _, m := range instructions.GetMounts(command) {
+		if m.Type == instructions.MountTypeCache {
+			cacheIDs = append(cacheIDs, e.cacheMountID(m))
+		}
+	}
+	slices.Sort(cacheIDs)
+	cacheIDs = slices.Compact(cacheIDs)
+	var caches []string
+	for _, id := range cacheIDs {
+		unlock, err := cachefs.Lock(ctx, filepath.Join(e.options.Cache, "locks", "cache-"+id))
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		caches = append(caches, filepath.Join(e.options.Cache, "mounts", id))
+	}
+	if e.compiles(runID) {
+		if err := removeStubs(caches); err != nil {
+			return err
+		}
+	}
+	s.SawStubs = slices.ContainsFunc(caches, hasStubs)
+	exposed := s.SawStubs || len(e.stubsBefore(*s, command)) > 0
+	stateDir, err := e.mountShims(root, command, runID, cargoUses, text, exposed, &spec)
 	if err != nil {
+		if failure, ok := errors.AsType[*stepFailure](err); ok {
+			failure.sawStubs = s.SawStubs
+		}
 		return err
 	}
 	if !e.compiles(runID) {
@@ -1882,28 +1928,6 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 			return err
 		}
 		spec.Mounts = append(spec.Mounts, kernel.Mount{Source: directory, Target: scriptMount, ReadOnly: true})
-	}
-	var cacheIDs []string
-	for _, m := range instructions.GetMounts(command) {
-		if m.Type == instructions.MountTypeCache {
-			cacheIDs = append(cacheIDs, e.cacheMountID(m))
-		}
-	}
-	slices.Sort(cacheIDs)
-	cacheIDs = slices.Compact(cacheIDs)
-	var caches []string
-	for _, id := range cacheIDs {
-		unlock, err := cachefs.Lock(ctx, filepath.Join(e.options.Cache, "locks", "cache-"+id))
-		if err != nil {
-			return err
-		}
-		defer unlock()
-		caches = append(caches, filepath.Join(e.options.Cache, "mounts", id))
-	}
-	if e.compiles(runID) {
-		if err := removeStubs(caches); err != nil {
-			return err
-		}
 	}
 	for _, m := range instructions.GetMounts(command) {
 		mount := kernel.Mount{Target: m.Target, ReadOnly: m.ReadOnly}
@@ -1972,7 +1996,8 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 			return errors.Join(err, stateErr)
 		}
 		if stubbed {
-			s.StubID = runID
+			s.StubID = e.stubID(runID)
+			e.noteStubs(runID, *s)
 		}
 		if stubbed || exposed {
 			if err := markStubs(caches); err != nil {
@@ -1987,7 +2012,7 @@ func (e *engine) run(ctx context.Context, root string, s *state, command *instru
 				}
 			}
 			if err != nil {
-				return &stepFailure{err: err, stubbed: stubbed, needs: needs}
+				return &stepFailure{err: err, stubbed: stubbed, sawStubs: s.SawStubs, needs: needs}
 			}
 		}
 	}

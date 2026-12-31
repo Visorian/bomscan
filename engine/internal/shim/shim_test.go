@@ -222,6 +222,8 @@ func TestGoStubReadsFlagsLikeGo(t *testing.T) {
 		{[]string{"-buildvcs", "-n"}, false},
 		{[]string{"-buildvcs=maybe"}, false},
 		{[]string{"-trimpath=maybe"}, false},
+		{[]string{"-ldflags=-s", "-tags=extra"}, true},
+		{[]string{"-ldflags", "-s -X runtime.buildVersion=go1.2.3"}, false},
 	} {
 		if err := errors.Join(os.RemoveAll("stub"), os.RemoveAll("real")); err != nil {
 			t.Fatal(err)
@@ -253,6 +255,19 @@ func TestGoStubReadsFlagsLikeGo(t *testing.T) {
 		if len(want.Deps) != 1 || got.Main != want.Main || !reflect.DeepEqual(got.Deps, want.Deps) {
 			t.Errorf("%v: stub differs from go build:\n%s\nwant:\n%s", tc.flags, got, want)
 		}
+	}
+	// The same program can have another name, and a restricted mode.
+	if err := errors.Join(os.RemoveAll("stub"), os.WriteFile("other-name", nil, 0o600), os.Link("other-name", "stub")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := tryGoBuildStub("go", []string{"build", "-buildvcs=false", "-o", "stub", "."}); !ok || err != nil {
+		t.Errorf("existing file: handled=%t err=%v", ok, err)
+	}
+	if old, err := os.Stat("other-name"); err != nil || old.Size() != 0 {
+		t.Errorf("wrote through a hard link: %v, %v", old, err)
+	}
+	if stub, err := os.Stat("stub"); err != nil || stub.Mode()&0o100 == 0 {
+		t.Errorf("kept the mode of the old file: %v, %v", stub, err)
 	}
 	// Go takes a flag after a package for another package.
 	if ok, err := tryGoBuildStub("go", []string{"build", ".", "-o", "stub"}); ok || err != nil {

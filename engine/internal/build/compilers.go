@@ -25,16 +25,36 @@ import (
 // stubSource is a RUN whose stubs may be in a filesystem.
 type stubSource struct {
 	run string // The shim.RunID in this build.
-	// id is the shim.RunID in the stubs. It differs if a build of another Dockerfile
-	// wrote the snapshot, and is empty for unknown stubs in a cache mount of the RUN.
+	// id is the stubID in the stubs. Another Dockerfile can have written the snapshot. It
+	// is empty for a RUN that can have copied any stub from a cache mount.
 	id string
+}
+
+// stubID names a RUN in its stubs. It differs in every Dockerfile, but not in every build:
+// a stub with other bytes would repeat each step after a COPY of it.
+func (e *engine) stubID(run string) string { return run + "@" + e.dockerfileSum[:16] }
+
+// noteStubs returns what the RUN of a state adds to its stubs. Other RUNs can find them in
+// a cache mount.
+func (e *engine) noteStubs(run string, s state) (stubs []stubSource) {
+	if s.StubID != "" {
+		stubs = append(stubs, stubSource{run, s.StubID})
+	}
+	if s.SawStubs {
+		stubs = append(stubs, stubSource{run: run})
+	}
+	e.shimMu.Lock()
+	defer e.shimMu.Unlock()
+	e.stubs = append(e.stubs, stubs...)
+	return stubs
 }
 
 // stepFailure is an instruction that failed while it ran, so a stub can be the reason.
 type stepFailure struct {
-	err     error
-	stubbed bool     // The RUN wrote stubs itself.
-	needs   []string // See shim.ReadState.
+	err      error
+	stubbed  bool     // The RUN wrote stubs itself.
+	sawStubs bool     // See state.SawStubs.
+	needs    []string // See shim.ReadState.
 }
 
 func (f *stepFailure) Error() string { return f.err.Error() }
@@ -55,8 +75,9 @@ type compilersNeeded struct {
 
 func (n *compilersNeeded) Error() string { return n.step + " may need a program that was not compiled" }
 
-// stubsBefore returns the RUNs whose stubs an instruction can see or copy.
-func (e *engine) stubsBefore(run string, s state, command instructions.Command) []stubSource {
+// stubsBefore returns the RUNs whose stubs an instruction can see or copy, except in
+// cache mounts.
+func (e *engine) stubsBefore(s state, command instructions.Command) []stubSource {
 	stubs := slices.Clone(s.Stubs)
 	addStage := func(name string) {
 		if index, ok := e.recipe.StageIndex(name); ok && name != "" {
@@ -69,14 +90,6 @@ func (e *engine) stubsBefore(run string, s state, command instructions.Command) 
 	case *instructions.RunCommand:
 		for _, m := range instructions.GetMounts(c) {
 			addStage(m.From)
-			if m.Type != instructions.MountTypeCache || e.compiles(run) {
-				continue // A RUN that compiles removes the stubs first.
-			}
-			if _, err := os.Stat(stubsMarker(e.cacheMount(m))); err == nil {
-				e.shimMu.Lock()
-				stubs = append(append(stubs, e.stubs...), stubSource{run: run})
-				e.shimMu.Unlock()
-			}
 		}
 	}
 	slices.SortFunc(stubs, func(a, b stubSource) int { return cmp.Or(cmp.Compare(a.run, b.run), cmp.Compare(a.id, b.id)) })
@@ -93,9 +106,12 @@ func (e *engine) compilersFor(run string, s state, command instructions.Command,
 	if _, ok := command.(*instructions.CopyCommand); ok {
 		s.Stubs = nil // A COPY only reads its source.
 	}
-	stubs := e.stubsBefore(run, s, command)
+	stubs := e.stubsBefore(s, command)
 	if failure.stubbed {
-		stubs = append(stubs, stubSource{run, run})
+		stubs = append(stubs, stubSource{run, e.stubID(run)})
+	}
+	if failure.sawStubs {
+		stubs = append(stubs, stubSource{run: run})
 	}
 	add := func(match func(stubSource) bool) {
 		for _, stub := range stubs {
@@ -104,8 +120,18 @@ func (e *engine) compilersFor(run string, s state, command instructions.Command,
 			}
 		}
 	}
-	if !slices.Contains(failure.needs, "") {
-		add(func(stub stubSource) bool { return stub.id != "" && slices.Contains(failure.needs, stub.id) })
+	copied := func(stub stubSource) bool { return stub.id == "" }
+	if slices.ContainsFunc(stubs, copied) {
+		e.shimMu.Lock()
+		stubs = append(stubs, e.stubs...)
+		e.shimMu.Unlock()
+	}
+	if len(failure.needs) > 0 && !slices.Contains(failure.needs, "") {
+		add(func(stub stubSource) bool { return slices.Contains(failure.needs, stub.id) })
+		if len(runs) == 0 {
+			// That RUN compiles already, but another one still has a copy of the stub.
+			add(copied)
+		}
 	}
 	if len(runs) == 0 {
 		add(func(stubSource) bool { return true })
@@ -118,17 +144,17 @@ func (e *engine) compiles(run string) bool {
 	return e.options.Strict || e.options.NoShims || e.compile[run]
 }
 
-// compilersFile names the RUNs of a Dockerfile target that need a compiler. Its content
-// identifies the Dockerfile, since every checkout can have another path.
-func compilersFile(options Options, dockerfile []byte) string {
-	return filepath.Join(options.Cache, "compilers", sum(append(slices.Clone(dockerfile), "\n"+options.Target...)))
+// compilersName identifies a Dockerfile target in the list of RUNs that need a compiler.
+// It depends on the content, since every checkout can have another path.
+func compilersName(options Options, dockerfile []byte) string {
+	return sum(append(slices.Clone(dockerfile), "\n"+options.Target...))
 }
 
 // readCompilers returns no RUN if the file is missing or damaged, which costs a retry.
-func readCompilers(file string) map[string]bool {
+func readCompilers(cache, name string) map[string]bool {
 	compile := make(map[string]bool)
 	var runs []string
-	if data, err := os.ReadFile(file); err == nil && json.Unmarshal(data, &runs) == nil {
+	if data, err := os.ReadFile(filepath.Join(cache, "compilers", name)); err == nil && json.Unmarshal(data, &runs) == nil {
 		for _, run := range runs {
 			compile[run] = true
 		}
@@ -136,42 +162,50 @@ func readCompilers(file string) map[string]bool {
 	return compile
 }
 
-func writeCompilers(file string, compile map[string]bool) error {
-	data, err := json.Marshal(slices.Sorted(maps.Keys(compile)))
+// writeCompilers adds to what other builds stored since this one read the list.
+func writeCompilers(ctx context.Context, cache, name string, compile map[string]bool) error {
+	unlock, err := cachefs.Lock(ctx, filepath.Join(cache, "locks", "compilers-"+name))
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+	defer unlock()
+	all := readCompilers(cache, name)
+	maps.Copy(all, compile)
+	data, err := json.Marshal(slices.Sorted(maps.Keys(all)))
+	if err != nil {
 		return err
 	}
-	return cachefs.WriteFile(file, data, 0o644)
+	if err := os.MkdirAll(filepath.Join(cache, "compilers"), 0o755); err != nil {
+		return err
+	}
+	return cachefs.WriteFile(filepath.Join(cache, "compilers", name), data, 0o644)
 }
 
 // mountShims adds the compiler shims to a RUN and, if it can write or see stubs, what they
-// need to report. It returns the directory for reports, and whether earlier RUNs left stubs.
-func (e *engine) mountShims(root string, s state, command *instructions.RunCommand, runID string, cargoUses *shim.CargoUses, text string, spec *kernel.RunSpec) (stateDir string, exposed bool, err error) {
-	exposed = len(e.stubsBefore(runID, s, command)) > 0
+// need to report. exposed tells whether earlier RUNs left stubs. It returns the directory
+// for reports.
+func (e *engine) mountShims(root string, command *instructions.RunCommand, runID string, cargoUses *shim.CargoUses, text string, exposed bool, spec *kernel.RunSpec) (stateDir string, err error) {
 	var compilers []string
 	if !e.compiles(runID) {
 		compilers = detectImageTools(root, spec.Env, "go", "cargo")
 	}
 	if len(compilers) == 0 && !exposed {
-		return "", false, nil
+		return "", nil
 	}
 	hidden, err := hidesShims(root, command)
 	if err != nil {
-		return "", exposed, err
+		return "", err
 	}
 	readers := detectImageTools(root, spec.Env, shim.ELFReaders...)
 	stubs := len(compilers) > 0 && shim.CurrentArchSupported()
 	if hidden || shim.BypassesReaders(text, readers) {
 		if exposed {
-			return "", exposed, &stepFailure{err: errors.New("a command can read a program that was not compiled"), needs: []string{""}}
+			return "", &stepFailure{err: errors.New("a command can read a program that was not compiled"), needs: []string{""}}
 		}
 		stubs = false
 	}
 	if hidden {
-		return "", exposed, nil
+		return "", nil
 	}
 	if !stubs && !exposed {
 		readers = nil
@@ -179,32 +213,32 @@ func (e *engine) mountShims(root string, s state, command *instructions.RunComma
 	if tools := append(slices.Clone(compilers), readers...); len(tools) > 0 {
 		shimDir, err := shim.PrepareToolsDir(e.options.Cache, tools)
 		if err != nil {
-			return "", exposed, fmt.Errorf("prepare compiler shims: %w", err)
+			return "", fmt.Errorf("prepare compiler shims: %w", err)
 		}
 		spec.Mounts = append(spec.Mounts, kernel.Mount{Source: shimDir, Target: shim.MountDir, ReadOnly: true})
 		spec.Env = prependPathEnv(spec.Env, shim.MountDir)
 	}
 	selfExe, err := os.Executable()
 	if err != nil {
-		return "", exposed, fmt.Errorf("locate engine executable: %w", err)
+		return "", fmt.Errorf("locate engine executable: %w", err)
 	}
 	spec.Mounts = append(spec.Mounts, kernel.Mount{Source: selfExe, Target: shim.EngineMountPath, ReadOnly: true})
 	if !stubs && !exposed {
-		return "", exposed, nil
+		return "", nil
 	}
 	stateDir, err = os.MkdirTemp(e.workspace, "shim-state-")
 	if err != nil {
-		return "", exposed, fmt.Errorf("create shim state dir: %w", err)
+		return "", fmt.Errorf("create shim state dir: %w", err)
 	}
 	// RUN can have any user.
 	if err := os.Chmod(stateDir, 0777|os.ModeSticky); err != nil {
-		return "", exposed, err
+		return "", err
 	}
 	spec.Mounts = append(spec.Mounts, kernel.Mount{Source: stateDir, Target: shim.StateMountDir})
 	if !stubs {
-		return stateDir, exposed, nil
+		return stateDir, nil
 	}
-	spec.Env = setEnv(spec.Env, shim.EnvRunID, runID, false)
+	spec.Env = setEnv(spec.Env, shim.EnvRunID, e.stubID(runID), false)
 	if slices.Contains(compilers, "go") {
 		spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
 	}
@@ -215,11 +249,11 @@ func (e *engine) mountShims(root string, s state, command *instructions.RunComma
 		}
 		value, err := json.Marshal(uses)
 		if err != nil {
-			return "", exposed, err
+			return "", err
 		}
 		spec.Env = setEnv(spec.Env, shim.EnvCargoUses, string(value), false)
 	}
-	return stateDir, exposed, nil
+	return stateDir, nil
 }
 
 // hidesShims reports whether a mount of the RUN covers the paths of the shims.
@@ -265,6 +299,11 @@ func stopOnReport(ctx context.Context, stop context.CancelFunc, stateDir string,
 // stubsMarker is a file that exists while a cache mount can contain stubs.
 func stubsMarker(cacheMount string) string { return cacheMount + ".stubs" }
 
+func hasStubs(cacheMount string) bool {
+	_, err := os.Stat(stubsMarker(cacheMount))
+	return err == nil
+}
+
 // markStubs notes that a RUN with these cache mounts could have put stubs there.
 func markStubs(cacheMounts []string) (err error) {
 	for _, directory := range cacheMounts {
@@ -277,8 +316,7 @@ func markStubs(cacheMounts []string) (err error) {
 // program that it finds there. The caller holds the locks of the caches.
 func removeStubs(cacheMounts []string) error {
 	for _, directory := range cacheMounts {
-		marker := stubsMarker(directory)
-		if _, err := os.Stat(marker); errors.Is(err, os.ErrNotExist) {
+		if !hasStubs(directory) {
 			continue
 		}
 		err := filepath.WalkDir(directory, func(name string, entry fs.DirEntry, err error) error {
@@ -291,7 +329,7 @@ func removeStubs(cacheMounts []string) error {
 			return nil
 		})
 		if err == nil {
-			err = os.Remove(marker)
+			err = os.Remove(stubsMarker(directory))
 		}
 		if err != nil {
 			return fmt.Errorf("remove stubs from a cache mount: %w", err)
@@ -300,8 +338,9 @@ func removeStubs(cacheMounts []string) error {
 	return nil
 }
 
-// removeSince deletes what a failed attempt wrote to cache mounts, so that no later RUN
-// takes a partial result for a finished one. The caller holds the locks of the caches.
+// removeSince deletes what a failed attempt created in cache mounts, so that no later RUN
+// takes a partial result for a finished one. Older files stay, even if the attempt changed
+// them. The caller holds the locks of the caches.
 func removeSince(cacheMounts []string, start unix.StatxTimestamp) error {
 	since := func(t unix.StatxTimestamp) bool {
 		return t.Sec > start.Sec || t.Sec == start.Sec && t.Nsec >= start.Nsec
@@ -315,11 +354,11 @@ func removeSince(cacheMounts []string, start unix.StatxTimestamp) error {
 			if err := unix.Statx(unix.AT_FDCWD, name, unix.AT_SYMLINK_NOFOLLOW, unix.STATX_CTIME|unix.STATX_BTIME, &stat); err != nil {
 				return err
 			}
-			written := stat.Ctime
-			if entry.IsDir() && stat.Mask&unix.STATX_BTIME != 0 {
-				written = stat.Btime // A new file changes the directory around it too.
+			created := stat.Btime
+			if stat.Mask&unix.STATX_BTIME == 0 {
+				created = stat.Ctime // The filesystem does not tell, so delete too much.
 			}
-			if !since(written) {
+			if !since(created) {
 				return nil
 			}
 			if err := os.RemoveAll(name); err != nil || !entry.IsDir() {

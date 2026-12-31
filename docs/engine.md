@@ -496,7 +496,9 @@ The engine compiles from the start if a `RUN` could read a program in a way that
 engine does not see. This is the case if the `RUN` names one of these tools by its path,
 names one that the image does not have yet, or also changes `PATH`, and if one of its
 mounts covers the files of the engine. The engine does not notice a script that calls
-such a tool by its absolute path. Use `--no-shims` for such a build.
+such a tool by its absolute path. It also does not notice a command that only reads the
+size or content of a program, such as `wc -c`, `stat` or `sha256sum`, which then sees the
+small ELF file. Use `--no-shims` for such a build.
 
 Unless the image sets them, the engine also passes `PIP_COMPILE=0` and
 `npm_config_audit=false` to `RUN`. An exported image then has no bytecode for

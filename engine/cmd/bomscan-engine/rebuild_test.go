@@ -365,6 +365,19 @@ func TestRebuildWithCompilers(t *testing.T) {
 		}
 	})
 
+	t.Run("other producer at the position of a cached one", func(t *testing.T) {
+		build := "FROM tools AS build\nENV NAME=shared\nRUN go build -o /out/app .\n"
+		source := map[string]string{"main": "position"}
+		if b := f.buildContext(t, nil, f.context(t, build, source)); b.err != nil {
+			t.Fatalf("build: %v\n%s", b.err, b.logs)
+		}
+		b := f.buildContext(t, nil, f.context(t, "FROM tools AS other\nENV NAME=unneeded\nRUN go build -o /out/app .\n"+build+
+			"FROM shell AS use\nCOPY --from=other /out /other\nCOPY --from=build /out /build\nRUN /build/app /ran || true\n", source))
+		if b.err != nil || strings.Count(b.logs, "compiled shared") != 1 || strings.Contains(b.logs, "compiled unneeded") {
+			t.Fatalf("build: %v\n%s", b.err, b.logs)
+		}
+	})
+
 	t.Run("endless loop", func(t *testing.T) {
 		f.matches(t, nil, "FROM tools AS build\nRUN go build -o /out/app .\nFROM build AS use\nRUN until /out/app /ran\n"+shipped+"/out/app /app\n", "ran\n", 1)
 	})
@@ -383,6 +396,39 @@ func TestRebuildWithCompilers(t *testing.T) {
 		t.Run("stub", func(t *testing.T) {
 			f.matches(t, nil, "FROM tools AS build\nRUN --mount=type=cache,id=stub,target=/cache missing /cache/app go build -o /cache/app . && cp /cache/app /out/app\n"+
 				"FROM build AS use\nRUN /out/app /ran\n"+shipped+"/out/app /app\n", "ran\n", 1)
+		})
+		// The key of the RUN that copies does not depend on the RUN that builds, so the second
+		// attempt still finds the snapshot with the stub.
+		t.Run("copied to a layer", func(t *testing.T) {
+			cache := "RUN --mount=type=cache,id=copied,target=/cache "
+			f.matches(t, nil, "FROM tools AS build\n"+cache+"go build -o /cache/app .\nFROM shell AS copy\nCOPY --from=build /src/main /main\n"+cache+"cp /cache/app /app\n"+
+				"FROM copy AS use\nRUN /app /ran || true\nFROM scratch\nCOPY --from=use /ran /app /\n", "ran\n", 2)
+		})
+		// The other build has the lock of the cache, but no stub in it yet.
+		t.Run("stub of a running build", func(t *testing.T) {
+			cache := "RUN --mount=type=cache,id=running,target=/cache "
+			dir := f.context(t, "FROM tools\n"+cache+"echo locked && sleep 1 && go build -o /cache/app .\n", nil)
+			other := exec.CommandContext(t.Context(), f.binary, "build", "--syft=", "--cache", f.cache, "--output", filepath.Join(dir, "out"), dir)
+			logs := &watchedLog{wait: "echo locked", found: make(chan struct{})}
+			other.Stderr = logs
+			if err := other.Start(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-logs.found:
+			case <-time.After(time.Minute):
+				t.Error("the other build did not start")
+			}
+			b := f.buildContext(t, nil, f.context(t, "FROM tools\nRUN echo first\n"+cache+"missing /cache/app cp /answers/program /cache/app && /cache/app /ran || true\n", nil))
+			if err := other.Wait(); err != nil {
+				t.Fatalf("other build: %v\n%s", err, logs)
+			}
+			if b.err != nil || strings.Count(b.logs, restarted) != 1 {
+				t.Fatalf("build: %v\n%s", b.err, b.logs)
+			}
+			if data, err := os.ReadFile(f.file(t, b, "ran")); err != nil || string(data) != "ran\n" {
+				t.Fatalf("/ran is %q, %v\n%s", data, err, b.logs)
+			}
 		})
 		// The stub can come from another build, whose RUN this one does not have.
 		t.Run("stub of another build", func(t *testing.T) {
