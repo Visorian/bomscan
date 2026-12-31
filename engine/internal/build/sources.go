@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,6 +22,7 @@ import (
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
 	"github.com/moby/buildkit/frontend/dockerfile/parser"
 
+	"github.com/Visorian/bomscan/engine/internal/cachefs"
 	"github.com/Visorian/bomscan/engine/internal/errcode"
 	"github.com/Visorian/bomscan/engine/internal/kernel"
 	"github.com/Visorian/bomscan/engine/internal/recipe"
@@ -136,20 +138,36 @@ func checkBounded(r *recipe.Recipe, plan *recipe.StagePlan) error {
 	return nil
 }
 
+// stageCopy is what a COPY --from takes from a stage.
+type stageCopy struct {
+	stage   int
+	sources rootfs.Sources
+	// inputs is the snapshot key input of the COPY without the identity of the stage.
+	inputs string
+}
+
+// copyRecord names a snapshot of a COPY --from and the layers of the stage it was
+// made from. SourceKeys and CommitID tell whether both are still the same.
+type copyRecord struct {
+	Key, CommitID string
+	Source        []string
+	SourceKeys    []string
+}
+
 // copyFiles prepares a COPY or ADD. It returns the inputs for the snapshot key and
 // how to write the files to a mounted root or, with direct, to an unmounted layer.
 // In single mode, writing counts the archive entries it gives to root in remapped.
-func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Command, trailingCopy, allowHardlinkCopy bool, remapped *atomic.Int64) (key string, mutate, direct func(string) error, err error) {
+func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Command, trailingCopy, allowHardlinkCopy bool, remapped *atomic.Int64) (key string, from *stageCopy, mutate, direct func(string) error, err error) {
 	c, err := newCopySources(command)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	if e.options.Bounded && len(c.remote) > 0 {
-		return "", nil, nil, errBoundedDownload
+		return "", nil, nil, nil, errBoundedDownload
 	}
 	mode, err := recipe.CopyMode(c.Chmod)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, nil, err
 	}
 	key = "\n" + copyMarker
 	if len(c.SourceContents) > 0 {
@@ -161,6 +179,9 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 	if c.From != "" {
 		index, _ := e.recipe.StageIndex(c.From)
 		fromStage = index
+		if len(c.Paths) > 0 {
+			from = &stageCopy{stage: index, sources: c.Sources, inputs: key}
+		}
 		key += "\n" + e.states[index].Key
 		if cid := e.states[index].CommitID; cid != "" {
 			key += "\nfrom-commit:" + cid
@@ -169,7 +190,7 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 	} else if len(c.Paths) > 0 {
 		planned, err = e.context.Plan(ctx, c.Sources)
 		if err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, nil, err
 		}
 		key += "\n" + planned.Digest
 	}
@@ -177,12 +198,17 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 	ignoreOwnership := !e.options.Strict && trailingCopy && e.options.IDMap != kernel.MapSingle
 	if c.Chown != "" {
 		if err := recipe.ValidateCopyOwner(c.Chown, c.Link); err != nil {
-			return "", nil, nil, err
+			return "", nil, nil, nil, err
 		}
+		var marker string
 		if ignoreOwnership {
-			key += "\n" + copyTrailingNoChownMarker
+			marker = "\n" + copyTrailingNoChownMarker
 		} else if !strings.Contains(c.Chown, ":") {
-			key += "\n" + copyChownMarker
+			marker = "\n" + copyChownMarker
+		}
+		key += marker
+		if from != nil {
+			from.inputs += marker
 		}
 	}
 	dest := imagePath(s.Config.WorkingDir, c.DestPath)
@@ -271,7 +297,57 @@ func (e *engine) copyFiles(ctx context.Context, s state, command instructions.Co
 	if linked {
 		direct = mutate
 	}
-	return key, mutate, direct, nil
+	return key, from, mutate, direct, nil
+}
+
+func (e *engine) copyRecordFile(inputs string) string {
+	return filepath.Join(e.options.Cache, "copies", inputs)
+}
+
+// recordCopy remembers the files that result was copied from, for reuseCopy.
+func (e *engine) recordCopy(inputs string, from *stageCopy, result state) error {
+	source := e.states[from.stage].Layers
+	data, err := json.Marshal(copyRecord{Key: result.Key, CommitID: result.CommitID, Source: source, SourceKeys: layerCatalogKeys(e.options.Cache, source)})
+	if err != nil {
+		return err
+	}
+	file := e.copyRecordFile(inputs)
+	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+		return err
+	}
+	return cachefs.WriteFile(file, data, 0644)
+}
+
+// reuseCopy returns the last result of a COPY --from with the same inputs, if its
+// stage held the same files. An error only costs the reuse, since the COPY then runs
+// and reports what is wrong with its own files.
+func (e *engine) reuseCopy(ctx context.Context, inputs string, from *stageCopy) (_ state, ok bool, err error) {
+	data, err := os.ReadFile(e.copyRecordFile(inputs))
+	if err != nil {
+		return state{}, false, nil
+	}
+	var record copyRecord
+	if json.Unmarshal(data, &record) != nil {
+		return state{}, false, nil
+	}
+	result, err := e.readSnapshot(record.Key)
+	if err != nil || result.CommitID == "" || result.CommitID != record.CommitID {
+		return state{}, false, nil
+	}
+	if keys := layerCatalogKeys(e.options.Cache, record.Source); slices.Contains(keys, "") || !slices.Equal(keys, record.SourceKeys) {
+		return state{}, false, nil
+	}
+	current, err := e.stageRoot(from.stage)
+	if err != nil {
+		return state{}, false, nil
+	}
+	previous, err := e.mount(ctx, state{Layers: record.Source}, "")
+	if err != nil {
+		return state{}, false, nil
+	}
+	defer func() { err = errors.Join(err, unmount(previous)) }()
+	same, err := rootfs.SameSources(ctx, previous, current, from.sources)
+	return result, err == nil && same, ctx.Err()
 }
 
 // writeFile sets the mode regardless of the umask.
