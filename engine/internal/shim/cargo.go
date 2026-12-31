@@ -5,532 +5,351 @@ package shim
 import (
 	"bytes"
 	"cmp"
-	"compress/zlib"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
-	"runtime"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-// EnvCargoUses holds a CargoUses in JSON. Without it, the Cargo shim compiles.
-const EnvCargoUses = "BOMSCAN_SHIM_CARGO_USES"
+const (
+	// EnvCargoUses holds a CargoUses in JSON. Without it, the Cargo shim compiles.
+	EnvCargoUses = "BOMSCAN_SHIM_CARGO_USES"
+	// envCargoReport is a directory for what a stub build tells the Cargo shim.
+	envCargoReport = "BOMSCAN_SHIM_CARGO_REPORT"
+	// envCargoInstall is the directory of the programs that `cargo install` writes.
+	envCargoInstall = "BOMSCAN_SHIM_CARGO_INSTALL"
+	// envCargoTarget is the target directory. Cargo can compile in another one.
+	envCargoTarget = "BOMSCAN_SHIM_CARGO_TARGET"
+	// envCargoMirror is set if Cargo takes the crates of crates.io from elsewhere.
+	envCargoMirror = "BOMSCAN_SHIM_CARGO_MIRROR"
+	// envRustcWrapper is the wrapper of the project, if it has one.
+	envRustcWrapper = "BOMSCAN_SHIM_RUSTC_WRAPPER"
+	// rustcWrapper is the name of the shim that Cargo runs instead of rustc. It is
+	// on PATH, so it must not be called rustc.
+	rustcWrapper = "bomscan-rustc"
+	// rustcStubID marks the artifacts of a stub build. Change it with their format.
+	rustcStubID = "bomscan-stub-1"
+)
 
 // CargoUses says what the rest of the recipe takes from the stage that runs
 // Cargo. The build plan knows these paths, but only Cargo knows its output path.
 type CargoUses struct {
-	// Copies are the absolute sources of every COPY --from and bind mount that reads
-	// the stage.
+	// Copies are the sources of every COPY --from and bind mount that reads the stage,
+	// and what later commands take. They are absolute, or relative to where Cargo runs.
+	// They can contain the wildcards of path.Match.
 	Copies []string `json:"copies,omitempty"`
-	// Shipped is true when the final image contains the whole stage.
+	// Shipped is true when the final image contains the whole stage, or a command could
+	// take any file of it.
 	Shipped bool `json:"shipped,omitempty"`
-	// Later is true when a command can read the stage after Cargo.
-	Later bool `json:"later,omitempty"`
-	// Named are the words of these commands that can be paths in a target directory.
-	Named []string `json:"named,omitempty"`
-	// Mounts are the mount targets of the RUN. The stage does not keep their files.
-	Mounts []string `json:"mounts,omitempty"`
 }
 
-// cargoUnitGraph is the part of `cargo build --unit-graph` that the stub needs.
-type cargoUnitGraph struct {
-	Version int         `json:"version"`
-	Units   []cargoUnit `json:"units"`
-	Roots   []int       `json:"roots"`
-}
-
-type cargoUnit struct {
-	PackageID string `json:"pkg_id"`
-	Target    struct {
-		Kind []string `json:"kind"`
-		Name string   `json:"name"`
-	} `json:"target"`
-	Profile struct {
-		Name string `json:"name"`
-	} `json:"profile"`
-	Platform     string `json:"platform"`
-	Mode         string `json:"mode"`
-	Dependencies []struct {
-		Index int `json:"index"`
-	} `json:"dependencies"`
-}
-
-// auditPackage is a package in the JSON that cargo-auditable embeds.
-type auditPackage struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Source  string `json:"source"`
-	Kind    string `json:"kind,omitempty"`
-	Root    bool   `json:"root,omitempty"`
-}
-
-// cargoGraphCall says how to ask Cargo for the units that a command compiles.
-type cargoGraphCall struct {
-	global   []string // Options before the subcommand.
-	build    []string // The `cargo build` arguments.
-	manifest []string // The --manifest-path flag, which `cargo metadata` needs too.
-	env      []string // The environment of `cargo metadata`.
-	install  *cargoInstall
-}
-
-// cargoInstall is a `cargo install --path`.
-type cargoInstall struct {
-	dir  string // The package directory.
-	root string // The directory that contains bin.
-}
-
-// tryCargoStub writes the binary of a `cargo build` or `cargo install --path` as
-// an ELF file that only lists its crates. It returns false, having changed
-// nothing, if Cargo has to compile.
-func tryCargoStub(realCargo string, args, env []string) bool {
-	var uses CargoUses
-	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil || len(args) == 0 {
-		return false
+func execCargoShim(args []string) error {
+	realCargo, err := findRealExecutable("cargo")
+	if err != nil {
+		return err
 	}
-	// The flags for the unit graph and for `cargo install` are unstable.
-	// RUSTC_BOOTSTRAP must not reach a compilation, because crates probe it and
-	// rustc's answers to those probes are cached.
-	unstableEnv := slices.Concat(env, []string{"RUSTC_BOOTSTRAP=1", "CARGO_CACHE_RUSTC_INFO=0"})
-	var call *cargoGraphCall
-	switch args[0] {
-	case "build":
-		call = cargoBuildCall(args, env)
-	case "install":
-		call = cargoInstallCall(realCargo, args, unstableEnv)
+	env := os.Environ()
+	command, local := cargoCommand(args)
+	if command == "build" || command == "install" || command == "chef" {
+		defaults := map[string]string{
+			"CARGO_PROFILE_RELEASE_OPT_LEVEL":     "0",
+			"CARGO_PROFILE_RELEASE_LTO":           "false",
+			"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "256",
+			"CARGO_PROFILE_RELEASE_DEBUG":         "0",
+		}
+		for k, v := range defaults {
+			if _, ok := os.LookupEnv(k); !ok {
+				env = append(env, k+"="+v)
+			}
+		}
 	}
-	if call == nil {
-		return false
+	// A Cargo command below one with the wrapper belongs to that one.
+	if _, nested := os.LookupEnv(envCargoReport); local && !nested {
+		if done, err := runCargoStub(realCargo, args, env); done || err != nil {
+			return err
+		}
 	}
+	return unix.Exec(realCargo, append([]string{realCargo}, args...), env)
+}
 
+// cargoCommand returns the subcommand, and whether it only builds programs of the
+// project. An install from a registry gives later commands a tool to run.
+func cargoCommand(args []string) (command string, local bool) {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
+		case arg == "--config" || arg == "--color" || arg == "-Z":
+			i++
+		case strings.HasPrefix(arg, "+") || strings.HasPrefix(arg, "-") && arg != "-C":
+		case arg == "build" || arg == "b":
+			return "build", true
+		case arg == "install":
+			return arg, slices.ContainsFunc(args[i+1:], func(a string) bool { return a == "--path" || strings.HasPrefix(a, "--path=") })
+		case arg == "chef":
+			return arg, slices.Contains(args[i+1:], "cook")
+		default:
+			return arg, false
+		}
+	}
+	return "", false
+}
+
+var configuredWrapper = regexp.MustCompile(`^build\.rustc-wrapper = (?:"([^"\\]*)"|'([^']*)') # (.+)\n$`)
+
+// projectWrapper returns the wrapper that Cargo runs without the shim, or "". It is
+// not ok if Cargo does not tell.
+func projectWrapper(realCargo string, args []string) (wrapper string, ok bool) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "", false
+	}
+	// As in Cargo, a path is relative to its origin and a name is on PATH.
+	resolve := func(value, base string) (string, bool) {
+		if strings.Contains(value, "/") && !filepath.IsAbs(value) {
+			value = filepath.Join(base, value)
+		}
+		return value, true
+	}
+	if value, set := os.LookupEnv("RUSTC_WRAPPER"); set {
+		return resolve(value, cwd)
+	}
+	cmd := cargoQuery(realCargo, args, "config", "get", "--show-origin", "build.rustc-wrapper")
+	out, err := cmd.Output()
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return "", bytes.Contains(exit.Stderr, []byte("`build.rustc-wrapper` is not set"))
+	}
+	match := configuredWrapper.FindSubmatch(out)
+	if err != nil || match == nil {
+		return "", false
+	}
+	base := cwd
+	if origin := string(match[3]); filepath.IsAbs(origin) {
+		base = filepath.Dir(filepath.Dir(origin))
+	}
+	return resolve(string(match[1])+string(match[2]), base)
+}
+
+// cargoQuery asks Cargo about the project that args build. It does not run rustc.
+func cargoQuery(realCargo string, args []string, question ...string) *exec.Cmd {
+	query := []string{"-Z", "unstable-options"}
+	if strings.HasPrefix(args[0], "+") {
+		query = slices.Insert(query, 0, args[0])
+	}
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "--config=") {
+			query = append(query, arg)
+		} else if arg == "--config" && i+1 < len(args) {
+			query = append(query, arg, args[i+1])
+		}
+	}
+	// An install reads the configuration of the package. -C keeps the toolchain
+	// that rustup selects for the working directory.
+	if dir := flagValue(args, "--path"); dir != "" {
+		query = append(query, "-C", dir)
+	}
+	cmd := exec.Command(realCargo, append(query, question...)...)
+	cmd.Env = append(os.Environ(), "RUSTC_BOOTSTRAP=1") // For the options above and `cargo config`.
+	return cmd
+}
+
+// cargoTargetDir returns where Cargo leaves programs, or "" if the project does not
+// exist yet, as for `cargo chef cook`.
+func cargoTargetDir(realCargo string, args []string) (string, error) {
+	if dir := flagValue(args, "--target-dir"); dir != "" {
+		return filepath.Abs(dir)
+	}
+	question := []string{"metadata", "--no-deps", "--format-version", "1"}
+	if manifest := flagValue(args, "--manifest-path"); manifest != "" {
+		question = append(question, "--manifest-path", manifest)
+	}
 	var metadata struct {
-		Packages []struct {
-			ID           string `json:"id"`
-			ManifestPath string `json:"manifest_path"`
-		} `json:"packages"`
 		TargetDirectory string `json:"target_directory"`
 	}
-	if !cargoJSON(realCargo, slices.Concat(call.global, []string{"metadata", "--no-deps", "--format-version", "1"}, call.manifest), call.env, os.Stderr, &metadata) ||
-		!filepath.IsAbs(metadata.TargetDirectory) {
-		return false
+	out, err := cargoQuery(realCargo, args, question...).Output()
+	if err == nil {
+		err = json.Unmarshal(out, &metadata)
 	}
-	targetDir := resolvePath(metadata.TargetDirectory)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		return "", nil
+	}
+	return metadata.TargetDirectory, err
+}
 
-	graphArgs := slices.Concat(call.global, call.build, []string{"--unit-graph", "-Z", "unstable-options"})
-	if call.install != nil {
-		// Without -p, `cargo build` can select other members of the workspace. The
-		// manifest is not listed if the path goes through a symlink. An install
-		// then searches other parents for the workspace and the configuration.
-		for _, pkg := range metadata.Packages {
-			if pkg.ManifestPath == filepath.Join(call.install.dir, "Cargo.toml") {
-				graphArgs = append(graphArgs, "--package", pkg.ID)
-			}
-		}
-		if !slices.Contains(graphArgs, "--package") {
-			return false
+func flagValue(args []string, flag string) (value string) {
+	for i, arg := range args {
+		if v, ok := strings.CutPrefix(arg, flag+"="); ok {
+			value = v
+		} else if arg == flag && i+1 < len(args) {
+			value = args[i+1]
 		}
 	}
-	var graph cargoUnitGraph
-	if !cargoJSON(realCargo, graphArgs, unstableEnv, os.Stderr, &graph) {
-		return false
-	}
-	binary, packages, ok := graph.binary()
-	if !ok {
-		return false
-	}
+	return value
+}
 
-	// written are the paths of everything that Cargo would leave behind.
-	written := []string{targetDir}
-	var output string
-	if call.install != nil {
-		root := resolvePath(call.install.root)
-		output = filepath.Join(root, "bin", binary.Target.Name)
-		written = append(written, output, filepath.Join(root, ".crates.toml"), filepath.Join(root, ".crates2.json"))
-	} else {
-		profile := binary.Profile.Name
-		switch profile {
-		case "dev":
-			profile = "debug"
-		case "", "test", "bench":
-			return false
-		}
-		output = filepath.Join(targetDir, binary.Platform, profile, binary.Target.Name)
-	}
-	if _, err := os.Lstat(output); !os.IsNotExist(err) || markUses() != nil || !uses.onlyBinary(output, written, graph.hasLocalBuildScript()) {
-		return false
-	}
+// cargoInstallDir returns where `cargo install` puts programs, unless a
+// configuration file changes it.
+func cargoInstallDir(args []string) (string, error) {
+	root := cmp.Or(flagValue(args, "--root"), os.Getenv("CARGO_INSTALL_ROOT"), os.Getenv("CARGO_HOME"), filepath.Join(os.Getenv("HOME"), ".cargo"))
+	return filepath.Abs(filepath.Join(root, "bin"))
+}
 
-	section, err := encodeAuditSection(packages)
+// runCargoStub runs Cargo with a wrapper that writes lists of crates instead of
+// compiling. It is not done if the real compiler has to do the build.
+func runCargoStub(realCargo string, args, env []string) (done bool, err error) {
+	var uses CargoUses
+	if json.Unmarshal([]byte(os.Getenv(EnvCargoUses)), &uses) != nil {
+		return false, nil
+	}
+	wrapper, err := exec.LookPath(rustcWrapper)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	elf, err := encodeStubELF(".dep-v0", section, EngineMountPath, os.Getenv(EnvRunID), runtime.GOARCH)
-	if err != nil || inRun() && readersBypassShim() || markStub() != nil || os.MkdirAll(filepath.Dir(output), 0o755) != nil {
-		return false
+	dir := ""
+	if inRun() {
+		if readersBypassShim() {
+			return false, nil
+		}
+		dir = StateMountDir
 	}
-	f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o755)
+	if err := markUses(); err != nil {
+		return false, err
+	}
+	for i, name := range uses.Copies {
+		if uses.Copies[i], err = filepath.Abs(name); err != nil {
+			return false, nil
+		}
+	}
+	usesEnv, err := json.Marshal(uses)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	_, err = f.Write(elf)
-	if closeErr := f.Close(); err != nil || closeErr != nil {
-		_ = os.Remove(output)
-		return false
+	installDir, err := cargoInstallDir(args)
+	if err != nil {
+		return false, nil
 	}
-	return true
-}
-
-// cargoBuildCall accepts `cargo build` with flags that select packages,
-// features, a profile or a target.
-func cargoBuildCall(args, env []string) *cargoGraphCall {
-	flags, ok := cargoFlags(args[1:], []string{"--release", "-r", "--workspace"}, []string{"--package", "-p", "--manifest-path"})
+	own, ok := projectWrapper(realCargo, args)
 	if !ok {
-		return nil
+		return false, nil
 	}
-	call := &cargoGraphCall{build: args, env: env}
-	for _, flag := range flags {
-		if flag[0] == "--manifest-path" {
-			call.manifest = flag
-		}
+	targetDir, err := cargoTargetDir(realCargo, args)
+	if err != nil {
+		return false, nil
 	}
-	return call
-}
-
-// cargoInstallCall accepts `cargo install --path` with the same kinds of flags.
-// It returns the `cargo build` that resolves dependencies like the install does:
-// without dev-dependencies, and with the Cargo configuration of the package
-// instead of the one of the working directory.
-func cargoInstallCall(realCargo string, args, unstableEnv []string) *cargoGraphCall {
-	flags, ok := cargoFlags(args[1:], []string{"--debug", "--force", "-f", "--no-track"}, []string{"--path", "--root"})
-	if !ok {
-		return nil
+	mirror := cargoQuery(realCargo, args, "config", "get", "source.crates-io.replace-with").Run() == nil
+	// The name tells the engine that the RUN has stubs, also if Cargo finds fresh ones.
+	report, err := os.MkdirTemp(dir, stubFile)
+	if err != nil {
+		return false, nil
 	}
-	install := &cargoInstall{root: cmp.Or(os.Getenv("CARGO_INSTALL_ROOT"), os.Getenv("CARGO_HOME"))}
-	if home := os.Getenv("HOME"); install.root == "" && home != "" {
-		install.root = filepath.Join(home, ".cargo")
-	}
-	var dir string
-	var locked bool
-	profile := "release"
-	build := []string{"build"}
-	for _, flag := range flags {
-		switch flag[0] {
-		case "--path":
-			dir = flag[1]
-		case "--root":
-			install.root = flag[1]
-		case "--debug":
-			profile = "dev"
-		case "--profile":
-			profile = flag[1]
-		case "--force", "-f", "--no-track":
-		case "--locked", "--frozen":
-			locked = true
-			build = append(build, flag...)
-		default:
-			build = append(build, flag...)
-		}
-	}
-	cwd, err := os.Getwd()
-	if err != nil || dir == "" || install.root == "" {
-		return nil
-	}
-	if cwd, err = filepath.EvalSymlinks(cwd); err != nil {
-		return nil
-	}
-	absolute := func(p string) string {
-		if filepath.IsAbs(p) {
-			return filepath.Clean(p)
-		}
-		return filepath.Join(cwd, p)
-	}
-	install.dir, install.root = absolute(dir), absolute(install.root)
-	for _, variable := range os.Environ() {
-		name, value, _ := strings.Cut(variable, "=")
-		switch {
-		case name == "CARGO_HOME", name == "CARGO_TARGET_DIR", name == "CARGO_BUILD_TARGET_DIR":
-			// -C changes what a relative path means.
-			if !filepath.IsAbs(value) {
-				return nil
-			}
-		case name == "CARGO_RESOLVER_LOCKFILE_PATH", name == "CARGO_RESOLVER_FEATURE_UNIFICATION", strings.HasPrefix(name, "CARGO_UNSTABLE_"):
-			return nil
-		}
+	if dir == "" {
+		defer os.RemoveAll(report)
 	}
 
-	// -C keeps the toolchain that rustup selects for the working directory.
-	global := []string{"-Z", "unstable-options", "-C", install.dir}
-	query := slices.Concat(global, []string{"config", "get", "--format", "json-value"})
-	if !locked {
-		ignoresLock, ok := unlockedInstallIgnoresLock(realCargo)
-		if !ok {
-			return nil
-		}
-		if ignoresLock {
-			// Point `cargo build` to a lockfile that cannot exist. Cargo before 1.94
-			// ignores the setting, but rejects the flag.
-			query = slices.Concat([]string{"-Z", "lockfile-path"}, query)
-			build = append(build, "-Z", "lockfile-path", "--config", `resolver.lockfile-path="/dev/null/Cargo.lock"`)
-		}
-	}
-	// `cargo install` ignores these resolver settings, and stable Cargo ignores
-	// the unstable table unless RUSTC_BOOTSTRAP is set.
-	var config struct {
-		Unstable any `json:"unstable"`
-		Install  struct {
-			Root any `json:"root"`
-		} `json:"install"`
-		Resolver struct {
-			LockfilePath       any `json:"lockfile-path"`
-			FeatureUnification any `json:"feature-unification"`
-		} `json:"resolver"`
-	}
-	// `cargo config get` prints environment variables to stderr, including tokens.
-	if !cargoJSON(realCargo, query, unstableEnv, nil, &config) ||
-		config.Unstable != nil || config.Install.Root != nil || config.Resolver.LockfilePath != nil || config.Resolver.FeatureUnification != nil {
-		return nil
-	}
-	return &cargoGraphCall{
-		global:  global,
-		build:   append(build, "--profile", profile, "-Z", "avoid-dev-deps"),
-		env:     unstableEnv,
-		install: install,
-	}
-}
-
-// unlockedInstallIgnoresLock reports whether `cargo install` without --locked
-// ignores Cargo.lock, as it did before Cargo 1.100. It is not ok if the version
-// does not tell, as for a nightly from the time of that change.
-func unlockedInstallIgnoresLock(realCargo string) (ignores, ok bool) {
-	out, err := exec.Command(realCargo, "--version").Output()
-	var minor int
-	if err != nil || strings.HasPrefix(string(out), "cargo 1.100.0-") {
-		return false, false
-	}
-	_, err = fmt.Sscanf(string(out), "cargo 1.%d.", &minor)
-	return minor < 100, err == nil
-}
-
-// cargoFlags splits arguments into flags, each with its value if it has one. It
-// refuses a flag that it does not know. switches and values are the names that
-// only one subcommand accepts.
-func cargoFlags(args, switches, values []string) ([][]string, bool) {
-	switches = append(switches, "--locked", "--offline", "--frozen", "--bins", "--all-features",
-		"--no-default-features", "--verbose", "-v", "--quiet", "-q")
-	values = append(values, "--bin", "--features", "-F", "--profile", "--target", "--jobs", "-j", "--color")
-	var flags [][]string
-	for i := 0; i < len(args); i++ {
-		name, value, hasValue := strings.Cut(args[i], "=")
-		switch {
-		case slices.Contains(switches, name):
-			flags = append(flags, []string{args[i]})
-		case slices.Contains(values, name):
-			if !hasValue {
-				if i++; i == len(args) {
-					return nil, false
-				}
-				value = args[i]
-			}
-			flags = append(flags, []string{name, value})
-		default:
-			return nil, false
-		}
-	}
-	return flags, true
-}
-
-func cargoJSON(realCargo string, args, env []string, stderr io.Writer, out any) bool {
+	// The real Cargo repeats what this one prints for other programs, and an error.
+	var stdout bytes.Buffer
+	stderr := &heldErrors{out: os.Stderr}
 	cmd := exec.Command(realCargo, args...)
-	cmd.Env = env
-	cmd.Stderr = stderr
-	data, err := cmd.Output()
-	return err == nil && json.Unmarshal(data, out) == nil
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &stdout, stderr
+	cmd.WaitDelay = time.Second // A wrapper can leave a server behind.
+	// Cargo hashes the last variable into every file name, also where the version of
+	// rustc does not count: for a nightly and for a cdylib of the project. A build
+	// script that is fresh for one recipe can write what another one copies.
+	stubID := fmt.Sprintf("%s %t %q", rustcStubID, uses.Shipped, uses.Copies)
+	cmd.Env = append(env, "RUSTC_WRAPPER="+wrapper, envRustcWrapper+"="+own, envCargoReport+"="+report, envCargoInstall+"="+installDir,
+		envCargoTarget+"="+targetDir, EnvCargoUses+"="+string(usesEnv), fmt.Sprintf("%s=%t", envCargoMirror, mirror),
+		// A cached answer of rustc does not depend on the wrapper of the project.
+		"CARGO_CACHE_RUSTC_INFO=0", "__CARGO_DEFAULT_LIB_METADATA="+stubID)
+	if err = cmd.Run(); errors.Is(err, exec.ErrWaitDelay) {
+		err = nil
+	}
+	reason, readErr := os.ReadFile(filepath.Join(report, reasonFile))
+	if !os.IsNotExist(readErr) {
+		fmt.Fprintf(os.Stderr, "bomscan: Cargo compiles this build: %s\n", reason)
+		return false, errors.Join(removeStubs(report), os.RemoveAll(report))
+	}
+	_, writeErr := os.Stdout.Write(stdout.Bytes())
+	_, heldErr := os.Stderr.Write(stderr.held)
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		// The engine tries again with the compiler if a stub could be the reason.
+		if _, err := os.Stat(filepath.Join(report, writtenFile)); err != nil || dir == "" {
+			os.RemoveAll(report)
+		}
+		os.Exit(exit.ExitCode())
+	}
+	return true, errors.Join(err, writeErr, heldErr)
 }
 
-// binary returns the only binary in the graph and the packages it is built from.
-// Cargo also lists the library of a package with a main.rs and a lib.rs. That is
-// fine if the binary links it, because a COPY of the .rlib still compiles.
-func (g *cargoUnitGraph) binary() (*cargoUnit, []auditPackage, bool) {
-	if g.Version != 1 {
-		return nil, nil, false
-	}
-	root := -1
-	for _, i := range g.Roots {
-		if i < 0 || i >= len(g.Units) || g.Units[i].Mode != "build" || len(g.Units[i].Target.Kind) != 1 {
-			return nil, nil, false
-		}
-		switch g.Units[i].Target.Kind[0] {
-		case "bin":
-			if root >= 0 {
-				return nil, nil, false
-			}
-			root = i
-		case "lib", "rlib":
-		default:
-			return nil, nil, false
-		}
-	}
-	if root < 0 || !currentLinuxTarget(g.Units[root].Platform) {
-		return nil, nil, false
-	}
-
-	type visit struct {
-		unit  int
-		build bool
-	}
-	seen := make(map[visit]bool, len(g.Units))
-	packages := make(map[string]auditPackage)
-	for queue := []visit{{unit: root}}; len(queue) > 0; {
-		v := queue[len(queue)-1]
-		queue = queue[:len(queue)-1]
-		if v.unit < 0 || v.unit >= len(g.Units) {
-			return nil, nil, false
-		}
-		unit := &g.Units[v.unit]
-		v.build = v.build || slices.Contains(unit.Target.Kind, "custom-build") || slices.Contains(unit.Target.Kind, "proc-macro")
-		if seen[v] {
-			continue
-		}
-		seen[v] = true
-		pkg, known := packages[unit.PackageID]
-		if !known {
-			var ok bool
-			if pkg, ok = parsePackageID(unit.PackageID); !ok {
-				return nil, nil, false
-			}
-			pkg.Kind = "build"
-			pkg.Root = v.unit == root
-		}
-		if !v.build {
-			pkg.Kind = "" // The format omits the default kind, runtime.
-		}
-		packages[unit.PackageID] = pkg
-		for _, dep := range unit.Dependencies {
-			queue = append(queue, visit{dep.Index, v.build})
-		}
-	}
-	for _, i := range g.Roots {
-		if !seen[visit{unit: i}] {
-			return nil, nil, false
-		}
-	}
-
-	list := make([]auditPackage, 0, len(packages))
-	for _, pkg := range packages {
-		list = append(list, pkg)
-	}
-	slices.SortFunc(list, func(a, b auditPackage) int {
-		return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Version, b.Version), cmp.Compare(a.Source, b.Source))
-	})
-	return &g.Units[root], list, true
+// heldErrors passes on the output of Cargo until a line can be an error.
+type heldErrors struct {
+	out  io.Writer
+	held []byte
+	hold bool
 }
 
-// hasLocalBuildScript reports whether the build runs a build script of the
-// project itself, which can write anywhere in the source tree.
-func (g *cargoUnitGraph) hasLocalBuildScript() bool {
-	return slices.ContainsFunc(g.Units, func(u cargoUnit) bool {
-		pkg, ok := parsePackageID(u.PackageID)
-		return u.Mode == "run-custom-build" && (!ok || pkg.Source == "local")
-	})
-}
-
-// currentLinuxTarget reports whether a target triple is Linux on this CPU. An
-// empty triple is the host.
-func currentLinuxTarget(triple string) bool {
-	arch := map[string]string{"amd64": "x86_64-", "arm64": "aarch64-"}[runtime.GOARCH]
-	return triple == "" || arch != "" && strings.HasPrefix(triple, arch) && strings.Contains(triple, "-linux-")
-}
-
-// parsePackageID reads both package ID formats, `name 1.2.3 (source)` and, since
-// Cargo 1.77, `source#name@1.2.3`. The newer one omits a name that equals the
-// last segment of the source URL.
-func parsePackageID(id string) (auditPackage, bool) {
-	var pkg auditPackage
-	var source string
-	if fields := strings.SplitN(id, " ", 3); len(fields) == 3 && strings.HasPrefix(fields[2], "(") {
-		pkg.Name, pkg.Version, source = fields[0], fields[1], strings.Trim(fields[2], "()")
-	} else {
-		var fragment string
-		source, fragment, _ = strings.Cut(id, "#")
-		var named bool
-		if pkg.Name, pkg.Version, named = strings.Cut(fragment, "@"); !named {
-			url, _, _ := strings.Cut(source, "?")
-			pkg.Name, pkg.Version = path.Base(url), fragment
+func (w *heldErrors) Write(p []byte) (int, error) {
+	w.held = append(w.held, p...)
+	for !w.hold {
+		end := bytes.IndexByte(w.held, '\n') + 1
+		if end == 0 {
+			break
 		}
+		if w.hold = bytes.Contains(w.held[:end], []byte("error")); w.hold {
+			break
+		}
+		if _, err := w.out.Write(w.held[:end]); err != nil {
+			return 0, err
+		}
+		w.held = w.held[end:]
 	}
-	kind, _, _ := strings.Cut(source, "+")
-	switch {
-	case source == "registry+https://github.com/rust-lang/crates.io-index", source == "sparse+https://index.crates.io/":
-		pkg.Source = "crates.io"
-	case kind == "path":
-		pkg.Source = "local"
-	case kind == "git":
-		pkg.Source = "git"
-	case kind == "registry", kind == "sparse":
-		pkg.Source = "registry"
-	default:
-		return pkg, false
-	}
-	return pkg, pkg.Name != "" && pkg.Version != ""
+	return len(p), nil
 }
 
-// onlyBinary reports whether the recipe takes nothing from the stage that
-// compiling would have written, other than the binary at output.
-func (uses CargoUses) onlyBinary(output string, written []string, localBuildScript bool) bool {
-	overlaps := func(p string) bool {
-		return slices.ContainsFunc(written, func(w string) bool { return isWithin(w, p) || isWithin(p, w) })
-	}
-	if (uses.Shipped || uses.Later) && localBuildScript {
-		return false
-	}
-	for _, name := range uses.Named {
-		// It can be relative to any directory, or below the target of a bind mount.
-		if !strings.HasSuffix(output, "/"+strings.TrimLeft(path.Clean(name), "/")) && !strings.HasSuffix(name, output) {
-			return false
-		}
-	}
-	for _, copied := range uses.Copies {
-		if p := resolvePath(copied); p != output && (localBuildScript || overlaps(p)) {
-			return false
-		}
-	}
-	return !slices.ContainsFunc(uses.Mounts, func(mount string) bool { return overlaps(resolvePath(mount)) })
+const (
+	reasonFile  = "reason"
+	writtenFile = "written"
+)
+
+// needCompiler reports that stubs cannot describe the build that a Cargo command
+// started. The caller has to fail with the returned error. The command then runs
+// again as the project wrote it, even if it ignored the failure.
+//
+// Before that, the shim removes the stubs of the failed run, so no COPY of the
+// target directory gets one. What remains are empty directories, and stubs from an
+// earlier Cargo command that succeeded.
+func needCompiler(reason error) error {
+	return errors.Join(reason, os.WriteFile(filepath.Join(os.Getenv(envCargoReport), reasonFile), []byte(reason.Error()), 0o600))
 }
 
-func isWithin(dir, p string) bool {
-	rel, err := filepath.Rel(dir, p)
-	return err == nil && filepath.IsLocal(rel)
-}
-
-// resolvePath resolves symlinks in the part of an absolute path that exists.
-func resolvePath(p string) string {
-	rest := ""
-	for dir := filepath.Clean(p); ; dir, rest = filepath.Dir(dir), filepath.Join(filepath.Base(dir), rest) {
-		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
-			return filepath.Join(resolved, rest)
-		}
-		if dir == "/" {
-			return p
-		}
-	}
-}
-
-func encodeAuditSection(packages []auditPackage) ([]byte, error) {
-	data, err := json.Marshal(map[string]any{"packages": packages})
+// recordStubs notes files and directories for removeStubs.
+func recordStubs(names ...string) error {
+	f, err := os.OpenFile(filepath.Join(os.Getenv(envCargoReport), writtenFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var out bytes.Buffer
-	zw := zlib.NewWriter(&out)
-	if _, err := zw.Write(data); err != nil {
-		return nil, err
+	_, err = f.WriteString(strings.Join(names, "\n") + "\n")
+	return errors.Join(err, f.Close())
+}
+
+func removeStubs(report string) error {
+	data, err := os.ReadFile(filepath.Join(report, writtenFile))
+	if os.IsNotExist(err) {
+		return nil
 	}
-	if err := zw.Close(); err != nil {
-		return nil, err
+	for name := range strings.Lines(string(data)) {
+		name = strings.TrimSuffix(name, "\n")
+		err = errors.Join(err, os.RemoveAll(name))
+		// Cargo keeps its notes on build/dep-0123 in .fingerprint/dep-0123.
+		if build := filepath.Dir(name); filepath.Base(build) == "build" {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(filepath.Dir(build), ".fingerprint", filepath.Base(name))))
+		}
 	}
-	return out.Bytes(), nil
+	return err
 }

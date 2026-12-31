@@ -137,7 +137,7 @@ func TestCacheKeyDoesNotDependOnCargoUses(t *testing.T) {
 	}
 	e := &engine{options: Options{Cache: t.TempDir()}, recipe: parsed, warmCheckOnly: true}
 	keys := make(map[string]bool)
-	for _, uses := range []*shim.CargoUses{{}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}, {Later: true}, {Later: true, Named: []string{"target"}}} {
+	for _, uses := range []*shim.CargoUses{{}, {Shipped: true}, {Copies: []string{"/a"}}, {Copies: []string{"/a", "/b"}}} {
 		s, _, err := e.stepWithSlice(t.Context(), shell.NewLex(parsed.EscapeToken), state{}, parsed.Stages[0].Commands[0], false, "", uses, true)
 		if !errors.Is(err, errWarmMiss) {
 			t.Fatal(err)

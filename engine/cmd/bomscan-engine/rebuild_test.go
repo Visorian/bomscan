@@ -53,10 +53,34 @@ func runFixtureTool(tool string, args []string) error {
 		}
 		return compile(args[slices.Index(args, "-o")+1])
 	case "cargo":
-		if args[0] == "metadata" || slices.Contains(args, "--unit-graph") {
-			return answer("cargo-" + args[0])
+		if slices.Contains(args, "config") {
+			return fmt.Errorf("error: config value `%s` is not set", args[len(args)-1])
 		}
-		return compile("target/release/app")
+		if slices.Contains(args, "metadata") {
+			return answer("cargo-metadata")
+		}
+		wrapper := os.Getenv("RUSTC_WRAPPER")
+		if wrapper == "" {
+			return compile("target/release/app")
+		}
+		if err := os.MkdirAll("target/release/deps", 0o755); err != nil {
+			return err
+		}
+		rustc := func(name, outDir string, env ...string) error {
+			cmd := exec.Command(wrapper, "rustc", "--crate-name", name, "--crate-type", "bin", "--emit=link", "--out-dir", outDir, "main.rs")
+			cmd.Env = append(append(os.Environ(), "CARGO_PKG_NAME=app", "CARGO_PKG_VERSION=1.0.0", "CARGO_MANIFEST_DIR=/src"), env...)
+			cmd.Stderr = os.Stderr
+			return cmd.Run()
+		}
+		err := rustc("app", "target/release/deps", "CARGO_BIN_NAME=app")
+		if _, statErr := os.Stat("build.rs"); err == nil && statErr == nil {
+			outDir := "/src/target/release/build/app-1"
+			err = errors.Join(os.MkdirAll(outDir, 0o755), rustc("build_script_build", outDir))
+		}
+		if err != nil {
+			return err
+		}
+		return copyFile("target/release/deps/app", "target/release/app")
 	case "ldd":
 		// The size stands for the list of libraries.
 		info, err := os.Stat(args[0])
@@ -194,8 +218,6 @@ func main() {
 	f.files["tools/answers/go-env"] = host("env", "-json", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOFLAGS", "GOEXPERIMENT")
 	f.files["tools/answers/go-list"] = host("list", "-deps", "-json=ImportPath,Name,Module,Error,EmbedFiles", ".")
 	f.files["tools/answers/cargo-metadata"] = []byte(`{"packages":[],"target_directory":"/src/target"}`)
-	f.files["tools/answers/cargo-build"] = []byte(`{"version":1,"roots":[0],"units":[{"pkg_id":"path+file:///src#app@1.0.0",` +
-		`"target":{"kind":["bin"],"name":"app"},"profile":{"name":"release"},"mode":"build","dependencies":[]}]}`)
 	return f
 }
 
@@ -376,7 +398,7 @@ func TestRebuildWithCompilers(t *testing.T) {
 		const build = "FROM tools AS build\nRUN echo cargo\nRUN cargo build --release\n"
 		const app = "FROM scratch AS app\nCOPY --from=build /src/target/release/app /app\n"
 		const all = "FROM scratch AS all\nCOPY --from=build /src/target /target\n"
-		source := func(t *testing.T) map[string]string { return map[string]string{"main": t.Name()} }
+		source := func(t *testing.T) map[string]string { return map[string]string{"main": t.Name(), "build.rs": ""} }
 		check := func(t *testing.T, b isolatedBuild, name string, fetched, compiled bool) {
 			t.Helper()
 			if b.err != nil || strings.Contains(b.logs, "echo cargo") != fetched || strings.Contains(b.logs, "compiled") != compiled {

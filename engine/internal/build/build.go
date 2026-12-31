@@ -88,7 +88,7 @@ const (
 	// cargoStubMarker is in the key of a RUN that may stub its Cargo command. What the
 	// recipe uses is only in the key of a result that depends on it. Bump it when the
 	// Cargo stub changes.
-	cargoStubMarker = "cargostub-v2"
+	cargoStubMarker = "cargostub-v3"
 )
 
 type Options struct {
@@ -1435,7 +1435,7 @@ func (e *engine) stepWithSlice(ctx context.Context, lex *shell.Lex, s state, com
 		stubKey = key(keyData + "\n" + stubMarker)
 		usesKey = stubKey
 		if cargoUses != nil {
-			usesKey = key(keyData + fmt.Sprintf("\n%s:%t%q%t%q", stubMarker, cargoUses.Shipped, cargoUses.Copies, cargoUses.Later, cargoUses.Named))
+			usesKey = key(keyData + fmt.Sprintf("\n%s:%t%q", stubMarker, cargoUses.Shipped, cargoUses.Copies))
 		}
 	}
 	directory := filepath.Join(e.options.Cache, "snapshots", s.Key)

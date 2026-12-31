@@ -243,12 +243,11 @@ func (e *engine) mountShims(root string, command *instructions.RunCommand, runID
 	if slices.Contains(compilers, "go") {
 		spec.Env = setEnv(spec.Env, shim.EnvGoStub, "1", false)
 	}
-	if slices.Contains(compilers, "cargo") && cargoUses != nil {
-		uses := *cargoUses
-		for _, m := range instructions.GetMounts(command) {
-			uses.Mounts = append(uses.Mounts, m.Target)
+	if slices.Contains(compilers, "cargo") {
+		if cargoUses == nil {
+			cargoUses = &shim.CargoUses{Shipped: true}
 		}
-		value, err := json.Marshal(uses)
+		value, err := json.Marshal(cargoUses)
 		if err != nil {
 			return "", err
 		}

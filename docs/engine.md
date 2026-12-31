@@ -389,16 +389,31 @@ as usual in these cases:
 - Any other build runs in a Git repository where an earlier commit has a version tag
   and the current one has none, or where the current commit has several version tags.
 
-For eligible Linux Rust builds, the engine can use `cargo build --unit-graph` to
-record crates without compiling them. It runs the project's own Cargo, which
-still resolves and downloads the crates, and writes a small ELF file with a
-`.dep-v0` section in place of the binary. `cargo-auditable` embeds crates in the
-same format. Build scripts, procedural macros and their dependencies are recorded
-as build dependencies. The unit graph is an unstable Cargo feature, so the engine
-sets `RUSTC_BOOTSTRAP=1`, but only for Cargo calls that do not compile.
+For eligible Linux Rust builds, the engine records crates without compiling them.
+It runs the project's own Cargo and sets `RUSTC_WRAPPER`, so Cargo calls the engine
+instead of `rustc`. Cargo still resolves and downloads the crates and selects
+features and targets. In place of each library, the engine writes a list of the
+crates in it. In place of a program or a `cdylib`, it writes a small ELF file with a
+`.dep-v0` section. `cargo-auditable` embeds crates in the same format. Build
+scripts, procedural macros and their dependencies are recorded as build
+dependencies. The source of a crate comes from `Cargo.lock`, also with a mirror or
+vendored crates.
 
-A Rust build is eligible if it builds one binary and the recipe uses no other file of
-the build output:
+Cargo does not run the real build scripts. It runs a substitute that only passes on
+the crates that the script is built from.
+
+These files have other names than those of a real build, so both can use the same
+target directory. A later `cargo run`, `cargo test` or `cargo install` from a
+registry compiles what it needs. If `cargo run` replaces a program that the recipe
+ships, that program lists no crates, as with `--no-shims`.
+
+A project can have its own `RUSTC_WRAPPER`, such as `sccache`. The engine passes
+Cargo's questions about the compiler to it, but does not call it to compile. To find
+the wrapper and the target directory, the engine asks Cargo with
+`RUSTC_BOOTSTRAP=1`. The build itself does not get this variable.
+
+This covers `cargo build`, `cargo install --path` and `cargo chef cook`, also with a
+toolchain such as `cargo +nightly build`, through `xx-cargo` or from a script:
 
 ```dockerfile
 FROM rust:alpine AS builder
@@ -410,56 +425,31 @@ FROM scratch
 COPY --from=builder /src/target/release/app /app
 ```
 
-A local install is eligible too, at the workspace root or in a subdirectory:
+The build can have several programs, set `--target-dir`, or mount a cache as the
+target directory.
 
-```dockerfile
-FROM rust:alpine AS builder
-WORKDIR /src
-COPY . .
-RUN cargo install --path ./crates/app
-
-FROM scratch
-COPY --from=builder /usr/local/cargo/bin/app /app
-```
-
-`cargo install` cannot print a unit graph. The engine asks `cargo build` for it
-with `-Z avoid-dev-deps` and the Cargo configuration of the package directory, so
-Cargo resolves dependencies as the install does. Before Cargo 1.100, an install
-without `--locked` ignores `Cargo.lock`. The engine then points `cargo build` to a
-lockfile that does not exist, with `resolver.lockfile-path`, so the SBOM has the
-versions that the install selects, not the locked ones. Since 1.100 every install
-uses `Cargo.lock`. The engine does not change any project file.
+Before Cargo 1.100, an install without `--locked` ignores `Cargo.lock`. The SBOM
+then has the versions that the install selects, not the locked ones.
 
 Cargo compiles as usual in these cases:
 
-- The unit graph has an unknown version, or Cargo cannot print one.
-- The command builds a `cdylib`, more than one binary, or no binary. A library that
-  the binary links does not count.
-- The output file exists, for example from an earlier `RUN` that built the
-  dependencies.
-- The command has a flag that the engine does not recognize, such as
-  `--target-dir`, or targets another operating system or CPU.
-- A script or Makefile runs Cargo, so the `RUN` does not contain its name.
-- A later command names another file in the target directory.
-- A later stage copies or mounts other files from the target directory, or a path
-  with a wildcard or variable.
-- A build script of the project itself could have changed other files that a later
-  command can read, a later stage copies or the final image contains.
-- The `RUN` mounts the target directory, for example as a cache.
+- The build is for another operating system or CPU, or builds tests.
+- `rustc` gets an argument that the engine cannot handle, such as `--print` in
+  `RUSTFLAGS`.
+- A later command or stage copies the output of a build script from the target
+  directory.
+- The project has a build script of its own, and the script could write a file that a
+  later command uses, a later stage copies or the final image contains. Programs that
+  Cargo writes do not count, unless a real build already left a file at that path.
+  The engine knows what common commands such as `cp`, `mv` and `strip` use. It
+  assumes that any other command can use every file.
+- A script of the recipe runs Cargo, so the `RUN` does not name it, and the project
+  has a build script of its own.
+- Cargo is older than 1.53 and the environment does not set `RUSTC_WRAPPER`.
 
-These cases apply only to `cargo install`:
-
-- It installs from a registry or Git, or names a package in addition to `--path`.
-- Cargo is older than 1.94, or older than 1.77 with `--locked` or `--frozen`.
-- Cargo is a prerelease of 1.100 and the install has neither flag.
-- The path goes through a symlink.
-- A later stage copies the whole `bin` directory, or the `RUN` mounts the directory
-  that contains it. A cache mount for only the Cargo registry does not count.
-- The Cargo configuration sets `install.root`, `resolver.lockfile-path`,
-  `resolver.feature-unification` or an `unstable` table.
-- `CARGO_HOME` or the variable for the target directory is a relative path.
-
-The stub does not add the install to `.crates.toml` and `.crates2.json`.
+If the engine finds such a case during the build, it removes the files it wrote and
+runs only this Cargo command again with the real compiler. The build log gives the
+reason after `bomscan: Cargo compiles this build`.
 
 The crates are the ones that Cargo would compile. `cargo-auditable` can list more,
 because by default it includes crates that Cargo resolves but does not compile.

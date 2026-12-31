@@ -21,7 +21,8 @@ type sliceAnalysis struct {
 	// consuming this stage.
 	stageHasDownstreamRun []bool
 	// cargoUses[stageIdx][cmdIdx] says what the recipe uses of the stage after a RUN
-	// that names Cargo. It is nil for other RUNs and when Cargo has to compile.
+	// that names Cargo. It is nil for other RUNs, so that their cache keys do not depend
+	// on the rest of the recipe.
 	cargoUses [][]*shim.CargoUses
 	// skipCmd[stageIdx][cmdIdx] marks a command as safely skippable in SBOM mode.
 	skipCmd [][]bool
@@ -90,7 +91,7 @@ func analyzeSlice(r *recipe.Recipe, plan *recipe.StagePlan, strict, noShims bool
 			for j, command := range r.Stages[idx].Commands {
 				if run, ok := command.(*instructions.RunCommand); ok {
 					if script := runText(run); strings.Contains(script, "cargo") {
-						a.cargoUses[idx][j] = stageUses(r, plan, idx, j, afterCargo(script))
+						a.cargoUses[idx][j] = stageUses(r, plan, idx, j, script)
 					}
 				}
 			}
@@ -108,21 +109,11 @@ func runText(c *instructions.RunCommand) string {
 	return text
 }
 
-var cargoBuild = regexp.MustCompile(`\bcargo\s+(\+\S+\s+)?(build|install)\b[^;&|\n]*`)
-
-// afterCargo returns the part of a script after its first Cargo build, or all of it if
-// something else starts Cargo.
-func afterCargo(script string) string {
-	if found := cargoBuild.FindStringIndex(script); found != nil {
-		script = script[found[1]:]
-	}
-	return strings.TrimSpace(script)
-}
+var cargoBuild = regexp.MustCompile(`\bcargo\s+(\+\S+\s+)?(build|install|chef\s+cook)\b[^;&|\n]*`)
 
 // stageUses lists what the recipe takes from a stage after one of its commands, directly
-// or through a stage built FROM it. rest is what follows Cargo in the command itself.
-// It returns nil if a source path is not literal.
-func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx, cmdIdx int, rest string) *shim.CargoUses {
+// or through a stage built FROM it. script is the text of that command.
+func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx, cmdIdx int, script string) *shim.CargoUses {
 	inherits := func(stage int) bool {
 		ok := true
 		for ok && stage != idx {
@@ -131,12 +122,22 @@ func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx, cmdIdx int, rest s
 		return ok
 	}
 	uses := &shim.CargoUses{Shipped: inherits(plan.Order[len(plan.Order)-1])}
-	literal := true
-	take := func(source string) {
-		literal = literal && !strings.ContainsAny(source, "$*?[\\")
-		uses.Copies = append(uses.Copies, path.Clean("/"+source))
+	take := func(sources []string, known bool) {
+		uses.Copies = append(uses.Copies, sources...)
+		uses.Shipped = uses.Shipped || !known
 	}
-	later := []string{rest}
+	takeSource := func(source string) {
+		source = path.Clean("/" + variable.ReplaceAllString(source, "*"))
+		if source == "/" || strings.HasPrefix(source, "/*") || strings.Contains(source, "\\") {
+			take(nil, false)
+		} else {
+			take([]string{source}, true)
+		}
+	}
+	if found := cargoBuild.FindStringIndex(script); found != nil {
+		script = script[found[1]:]
+	}
+	take(takenPaths(script))
 	for _, consumer := range plan.Order {
 		inherited := inherits(consumer)
 		for i, command := range r.Stages[consumer].Commands {
@@ -144,56 +145,100 @@ func stageUses(r *recipe.Recipe, plan *recipe.StagePlan, idx, cmdIdx int, rest s
 			case *instructions.CopyCommand:
 				if from, ok := r.StageIndex(c.From); c.From != "" && ok && inherits(from) {
 					for _, source := range c.SourcePaths {
-						take(source)
+						takeSource(source)
 					}
 				}
 			case *instructions.RunCommand:
-				reads := inherited && (consumer != idx || i > cmdIdx)
 				for _, m := range instructions.GetMounts(c) {
-					if from, ok := r.StageIndex(m.From); m.From == "" || !ok || !inherits(from) {
-						continue
-					}
-					if path.Clean("/"+m.Source) == "/" {
-						reads = true
-					} else {
-						take(m.Source)
+					if from, ok := r.StageIndex(m.From); m.From != "" && ok && inherits(from) {
+						takeSource(m.Source)
 					}
 				}
-				if reads {
-					later = append(later, runText(c))
+				if inherited && (consumer != idx || i > cmdIdx) {
+					take(takenPaths(runText(c)))
 				}
 			}
 		}
 	}
-	if !literal {
-		return nil
-	}
-	for _, script := range later {
-		uses.Later = uses.Later || script != ""
-		uses.Named = append(uses.Named, cargoPaths(script)...)
-	}
-	for _, list := range []*[]string{&uses.Copies, &uses.Named} {
-		slices.Sort(*list)
-		*list = slices.Compact(*list)
-	}
+	slices.Sort(uses.Copies)
+	uses.Copies = slices.Compact(uses.Copies)
 	return uses
 }
 
-// cargoPaths returns the words of a script that can name something in a target directory,
-// except where the script removes it or runs Cargo again.
-func cargoPaths(script string) (named []string) {
-	for _, command := range strings.FieldsFunc(script, func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
-		words := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\r\\\"'`=()<>", r) })
-		if len(words) > 0 && (words[0] == "rm" || words[0] == "cargo") {
-			continue
+var (
+	variable     = regexp.MustCompile(`\$\{[^{}]*\}|\$\w+`)
+	substitution = regexp.MustCompile("\\$\\(([^()]*)\\)|`([^`]*)`")
+)
+
+// takenPaths returns the paths that the commands of a script can take files from. They
+// are not known if it has a command that this function does not know.
+func takenPaths(script string) (paths []string, known bool) {
+	known = true
+	for {
+		inner := substitution.FindStringSubmatchIndex(script)
+		if inner == nil {
+			break
 		}
-		for _, word := range words {
-			if !strings.HasPrefix(word, "-") && (strings.Contains(word, "target") || strings.Contains(word, "release") || strings.Contains(word, "debug")) {
-				named = append(named, word)
+		// The commands inside run too. Their output is any name.
+		script = script[:inner[0]] + "*" + script[inner[1]:] + "\n" + strings.Trim(script[inner[0]:inner[1]], "$()`")
+	}
+	script = variable.ReplaceAllString(strings.ReplaceAll(script, "\\\n", " "), "*")
+	dir := ""
+	for _, command := range strings.FieldsFunc(script, func(r rune) bool { return strings.ContainsRune(";&|\n", r) }) {
+		words := strings.FieldsFunc(command, func(r rune) bool { return strings.ContainsRune(" \t\r\"'()<>", r) })
+		for len(words) > 0 && strings.Contains(words[0], "=") {
+			words = words[1:]
+		}
+		if len(words) == 0 || len(words) == 1 && strings.HasPrefix(command, "<<") {
+			continue // The lines of a here-document follow.
+		}
+		name, args := words[0], words[1:]
+		var files []string
+		for i := 0; i < len(args); i++ {
+			if slices.Contains([]string{"-g", "-m", "-o"}, args[i]) {
+				i++
+			} else if !strings.HasPrefix(args[i], "-") {
+				files = append(files, args[i])
 			}
 		}
+		switch name {
+		case "apk", "apt", "apt-get", "cargo", "chmod", "chown", "echo", "ls", "mkdir", "rm", "set", "strip", "true", "uname", "xx-cargo", "xx-verify":
+			continue
+		case "cd":
+			if len(files) == 1 {
+				dir = joinPath(dir, files[0])
+				continue
+			}
+			dir = "*"
+		case "cp", "install", "ln", "mv":
+			// The last one is the destination, unless an option names it.
+			if len(files) > 1 && !slices.ContainsFunc(args, func(arg string) bool {
+				return strings.HasPrefix(arg, "-t") || strings.HasPrefix(arg, "--t")
+			}) {
+				for _, file := range files[:len(files)-1] {
+					file = joinPath(dir, file)
+					known = known && !strings.HasPrefix(file, "*") && !strings.HasPrefix(file, "/*") && !strings.HasPrefix(file, "..") && !strings.Contains(file, "\\")
+					paths = append(paths, file)
+				}
+				continue
+			}
+		}
+		known = false
 	}
-	return named
+	return paths, known
+}
+
+func joinPath(dir, name string) string {
+	if !path.IsAbs(name) {
+		name = dir + "/" + name
+		if dir == "" {
+			name = name[1:]
+		}
+	}
+	if strings.Contains(name, "*") && strings.Contains(name, "..") {
+		return "*" // A variable can stand for several directories.
+	}
+	return path.Clean(name)
 }
 
 // isOwnershipOnlyRun reports whether a shell RUN command consists exclusively

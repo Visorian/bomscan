@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -27,7 +28,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	// The shims replace their own process, so tests run them in a child.
-	if len(os.Args) >= 3 && os.Args[1] == "__shim" && (os.Args[2] == "cargo" || os.Args[2] == "go") {
+	if len(os.Args) >= 3 && os.Args[1] == "__shim" && (os.Args[2] == "cargo" || os.Args[2] == rustcWrapper || os.Args[2] == "go") {
 		if err := Exec(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -748,5 +749,25 @@ func TestGoStubOutputMatchesBuild(t *testing.T) {
 	}
 	if ok, err := tryGoBuildStub("go", []string{"build", "."}); ok || err != nil {
 		t.Fatalf("stub guessed a version in a tagged repository: handled=%t err=%v", ok, err)
+	}
+}
+
+func TestPrepareToolsDirAddsRustcWrapper(t *testing.T) {
+	for _, tc := range []struct{ tools, want []string }{
+		{[]string{"go", "cargo"}, []string{rustcWrapper, "cargo", "go"}},
+		{[]string{"go"}, []string{"go"}},
+	} {
+		dir, err := PrepareToolsDir(t.TempDir(), tc.tools)
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(dir)
+		var names []string
+		for _, entry := range entries {
+			names = append(names, entry.Name())
+		}
+		if err != nil || !slices.Equal(names, tc.want) {
+			t.Errorf("tools %v have the shims %v: %v", tc.tools, names, err)
+		}
 	}
 }
