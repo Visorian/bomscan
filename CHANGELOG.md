@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.12.2](https://github.com/Visorian/bomscan/compare/v0.12.1...v0.12.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **engine:** build Go programs that use go build -C ([#111](https://github.com/Visorian/bomscan/issues/111)) ([6442848](https://github.com/Visorian/bomscan/commit/6442848888321a8b52c446a3a7f2a548f1db6c76))
+
 ## [0.12.1](https://github.com/Visorian/bomscan/compare/v0.12.0...v0.12.1) (2026-12-31)
 
 
