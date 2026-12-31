@@ -272,6 +272,7 @@ func tryBatchWarmPrecheck(
 				RunNetwork:       isolated.network,
 				Layers:           isolated.layers,
 				GoProxyCache:     caches.goProxy,
+				CratesCache:      caches.crates,
 				TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, reused bool, err error) {
 					digest, hit.coverage, reused, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, &hit.logs, recordPhase)
 					return digest, reused, err
@@ -589,6 +590,7 @@ func runBatchTarget(
 		RunNetwork:       isolated.network,
 		Layers:           isolated.layers,
 		GoProxyCache:     caches.goProxy,
+		CratesCache:      caches.crates,
 		TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
 			digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbomPath, stackKey, mode, stderr, recordPhase)
 			return digest, hit, err

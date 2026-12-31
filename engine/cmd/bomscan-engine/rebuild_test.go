@@ -119,6 +119,10 @@ func runFixtureTool(tool string, args []string) error {
 			return nil
 		case "cp":
 			return copyFile(words[1], words[2])
+		case "stubs":
+			stubs, err := filepath.Glob("/.bomscan-shim-state/stub*")
+			fmt.Fprintln(os.Stderr, "stubs", len(stubs))
+			return err
 		case "bounded":
 			var root, state unix.Stat_t
 			entries, err := os.ReadDir("/proc")
@@ -415,6 +419,21 @@ func TestRebuildWithCompilers(t *testing.T) {
 			files := source(t)
 			files["needs-optimization"] = ""
 			check(t, f.buildContext(t, nil, f.context(t, build+all, files)), "target/release/app", true, true)
+		})
+		// The shim is then in a RUN that compiles, but only for the cache.
+		t.Run("crates.io cache", func(t *testing.T) {
+			files := source(t)
+			files["needs-optimization"] = ""
+			scope := []string{"--dep-cache-crates-scope", "repo:org/alpha"}
+			check(t, f.buildContext(t, nil, f.context(t, build+all, files), scope...), "target/release/app", true, true)
+
+			delete(files, "build.rs")
+			b := f.buildContext(t, nil, f.context(t, "FROM tools AS build\nENV CARGO_PROFILE_RELEASE_OPT_LEVEL=0\nRUN go build -o /out/app .\n"+
+				"RUN cargo build --release || true && stubs\nRUN target/release/app /ran || true\n", files), scope...)
+			first, second, _ := strings.Cut(b.logs, restarted)
+			if b.err != nil || !strings.Contains(first, "stubs 1") || !strings.Contains(second, "stubs 0") {
+				t.Errorf("a build that failed with the compiler counts as a stub: %v\n%s", b.err, b.logs)
+			}
 		})
 		t.Run("changed", func(t *testing.T) {
 			check(t, f.buildContext(t, nil, f.context(t, build+app, source(t))), "app", true, false)

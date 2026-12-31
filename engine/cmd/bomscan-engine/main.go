@@ -377,6 +377,7 @@ func run(ctx context.Context, args []string, worker *build.BaseSelections, stdou
 			Layers:           isolated.layers,
 			Bounded:          isolated.bounded,
 			GoProxyCache:     caches.goProxy,
+			CratesCache:      caches.crates,
 			TryWarmReuse: func(reuseCtx context.Context, stackKey string, recordPhase func(string, float64)) (digest string, hit bool, err error) {
 				digest, report, hit, err = tryWarmDigestReuse(reuseCtx, cache, syft, sbom, stackKey, mode, stderr, recordPhase)
 				return digest, hit, err

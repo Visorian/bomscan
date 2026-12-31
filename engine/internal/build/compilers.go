@@ -189,6 +189,8 @@ func (e *engine) mountShims(root string, command *instructions.RunCommand, runID
 	var compilers []string
 	if !e.compiles(runID) {
 		compilers = detectImageTools(root, spec.Env, "go", "cargo")
+	} else if e.cratesCfg.Enabled() {
+		compilers = detectImageTools(root, spec.Env, "cargo")
 	}
 	if len(compilers) == 0 && !exposed {
 		return "", nil
@@ -198,7 +200,7 @@ func (e *engine) mountShims(root string, command *instructions.RunCommand, runID
 		return "", err
 	}
 	readers := detectImageTools(root, spec.Env, shim.ELFReaders...)
-	stubs := len(compilers) > 0 && shim.CurrentArchSupported()
+	stubs := len(compilers) > 0 && !e.compiles(runID) && shim.CurrentArchSupported()
 	if hidden || shim.BypassesReaders(text, readers) {
 		if exposed {
 			return "", &stepFailure{err: errors.New("a command can read a program that was not compiled"), needs: []string{""}}
@@ -219,12 +221,23 @@ func (e *engine) mountShims(root string, command *instructions.RunCommand, runID
 		spec.Mounts = append(spec.Mounts, kernel.Mount{Source: shimDir, Target: shim.MountDir, ReadOnly: true})
 		spec.Env = prependPathEnv(spec.Env, shim.MountDir)
 	}
+	crates := e.cratesCfg.Enabled() && slices.Contains(compilers, "cargo")
+	if crates {
+		proxy, err := e.cratesProxy()
+		if err != nil {
+			return "", err
+		}
+		spec.Env = append(spec.Env, shim.EnvCratesProxy+"="+proxy.URL(), shim.EnvCratesCert+"="+proxy.Certificate())
+		if e.compiles(runID) {
+			spec.Env = setEnv(spec.Env, shim.EnvCompile, "1", false)
+		}
+	}
 	selfExe, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("locate engine executable: %w", err)
 	}
 	spec.Mounts = append(spec.Mounts, kernel.Mount{Source: selfExe, Target: shim.EngineMountPath, ReadOnly: true})
-	if !stubs && !exposed {
+	if !stubs && !exposed && !crates {
 		return "", nil
 	}
 	stateDir, err = os.MkdirTemp(e.workspace, "shim-state-")

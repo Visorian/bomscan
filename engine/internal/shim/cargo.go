@@ -49,7 +49,7 @@ func execCargoShim(args []string) error {
 	}
 	env := os.Environ()
 	command, local := cargoCommand(args)
-	builds := command == "build" || command == "install" || command == "chef"
+	builds := os.Getenv(EnvCompile) == "" && (command == "build" || command == "install" || command == "chef")
 	if builds {
 		defaults := map[string]string{
 			"CARGO_PROFILE_RELEASE_OPT_LEVEL":     "0",
@@ -63,6 +63,7 @@ func execCargoShim(args []string) error {
 			}
 		}
 	}
+	env = append(env, cratesEnv(realCargo, args, StateMountDir)...)
 	// A Cargo command below one with the wrapper belongs to that one.
 	if _, nested := os.LookupEnv(envCargoReport); local && !nested {
 		if done, err := runCargoStub(realCargo, args, env); done || err != nil {

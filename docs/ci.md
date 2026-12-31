@@ -212,6 +212,11 @@ module artifacts (`.info`, `.mod`, `.zip`) persist under
 ephemeral token-authenticated loopback proxy so host-networked `RUN` commands
 cannot read another trust scope's cache or write to the cache directory
 directly. Go's `go.sum` and `GOSUMDB` checks remain enabled.
+`--dep-cache-crates-scope <scope>` (and optional
+`--dep-cache-crates-upstream <url>`) or `BOMSCAN_CRATES_CACHE=repository|owner`
+does the same for crates from crates.io. See
+[the engine documentation](engine.md#opt-in-cold-dependency-caching) for the
+Cargo calls that use it.
 Base tags resolve freshly once per canonical reference and platform within a
 `build` or `build-batch` invocation; digest references can resolve from the
 local cache.
