@@ -35,6 +35,8 @@ test('build maps the context, Dockerfile, output and pinned Syft to guest paths'
     'docker/Dockerfile',
     '--dep-cache-goproxy-scope',
     'acme/app',
+    '--dep-cache-crates-scope',
+    'acme/app',
     '--build-arg',
     'VERSION=1',
     '--verify=true',
@@ -52,6 +54,8 @@ test('build maps the context, Dockerfile, output and pinned Syft to guest paths'
     '--file',
     'docker/Dockerfile',
     '--dep-cache-goproxy-scope',
+    'acme/app',
+    '--dep-cache-crates-scope',
     'acme/app',
     '--build-arg',
     'VERSION=1',
@@ -74,6 +78,7 @@ test('a batch with a root and a nested context mounts the checkout once and keep
   await writeFile(
     manifestPath,
     JSON.stringify({
+      depCacheCratesScope: 'acme/app',
       depCacheGoproxyScope: 'acme/app',
       privateContexts: [source, join(source, 'services/api')],
       schemaVersion: 'bomscan.batch/v1',
@@ -119,6 +124,7 @@ test('a batch with a root and a nested context mounts the checkout once and keep
   ])
   expect(job.contexts).toStrictEqual([{ guest: '/mnt/bomscan/context/0', host: source }])
   expect(JSON.parse(job.manifest ?? '')).toStrictEqual({
+    depCacheCratesScope: 'acme/app',
     depCacheGoproxyScope: 'acme/app',
     privateContexts: ['/mnt/bomscan/context/0', '/mnt/bomscan/context/0/services/api'],
     schemaVersion: 'bomscan.batch/v1',
