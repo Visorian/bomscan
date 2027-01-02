@@ -75,9 +75,13 @@ function writeHeader(name: string, size: number, typeflag: number): Uint8Array {
 
 /**
  * Pack regular files into a POSIX ustar archive, automatically emitting PAX
- * extended path headers whenever a path exceeds 100 UTF-8 bytes.
+ * extended path headers whenever a path exceeds 100 UTF-8 bytes. The limit covers
+ * the whole archive.
  */
-export function packTar(entries: readonly TarFileEntry[]): Uint8Array<ArrayBuffer> {
+export function packTar(
+  entries: readonly TarFileEntry[],
+  limit = Infinity,
+): Uint8Array<ArrayBuffer> {
   const chunks: Uint8Array[] = []
   let total = 0
   for (const entry of entries) {
@@ -98,6 +102,9 @@ export function packTar(entries: readonly TarFileEntry[]): Uint8Array<ArrayBuffe
   const trailer = new Uint8Array(2 * BLOCK)
   chunks.push(trailer)
   total += trailer.length
+  if (total > limit) {
+    throw new Error(`The archive exceeds ${String(limit / 1024 ** 2)} MiB.`)
+  }
   const archive = new Uint8Array(total)
   let offset = 0
   for (const chunk of chunks) {

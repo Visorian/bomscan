@@ -547,11 +547,7 @@ function packOutputs(disk: ReadonlyMap<string, FileData>) {
       path: path.slice(root.length),
       bytes: data.subarray(0, size),
     }))
-  const size = outputs.reduce((total, { bytes }) => total + bytes.length, 0)
-  if (size > 192 * 1024 ** 2) {
-    throw new Error('The JavaScript bundles exceed 192 MiB.')
-  }
-  return packTar(outputs)
+  return packTar(outputs, 192 * 1024 ** 2)
 }
 
 export async function buildJS(

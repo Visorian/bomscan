@@ -202,42 +202,48 @@ importers:
         version: 12.30.1
 ---
 `
-test.each([
-  ['one document', ''],
-  ['a prelude for the package manager', prelude],
-])('bundles locked routes around an unresolved alias from a lockfile with %s', async (_, start) => {
-  const messages: string[] = []
-  const files = project(start + npm.lock, { dependencies: next }, routes)
-  const { paths, text, requests } = await bundle(files, 'install', (message) => {
-    messages.push(message)
-  })
-  const route = text('routes/app/api/route.js')
-  assert.ok(route.includes('from "@/generated/client"'))
-  assert.ok(route.includes('from "next/server"'))
-  const scripts = paths.filter((path) => path.endsWith('.js'))
-  checkPackages(scripts.map((path) => text(path)).join('\n'))
-  const graph = fields(parse(text('routes.json')))
-  assert.deepEqual(
-    [...fields(graph.get('outputs')).keys()]
-      .map((path) => path.replace('../../output/', ''))
-      .toSorted(),
-    paths.filter((path) => path.startsWith('routes/')),
-  )
-  const external = [...fields(graph.get('outputs')).values()]
-    .flatMap((output) => array(fields(output).get('imports')))
-    .filter((item) => fields(item).get('external') === true)
-    .map((item) => string(fields(item).get('path')))
-  assert.deepEqual(external.toSorted(), ['@/generated/client', 'next/server'])
-  assert.ok(
-    messages.includes('Bundling locked packages. Leaving next, @/generated/client external.'),
-  )
-  assert.equal(
-    messages.some((message) => message.includes('guest')),
-    false,
-  )
-  // A locked install fetches every package of the lockfile, whether or not a route uses it.
-  assert.equal(requests.length, npm.tarballs.size)
-})
+// pnpm writes an explicit key for a long peer context.
+const PEER_KEY = /^ {2}(?<key>plugin@1\.0\.0\(.*\)):\n {4}/gmu
+test.each<[string, (lock: string) => string]>([
+  ['one document', (lock) => lock],
+  ['a prelude for the package manager', (lock) => prelude + lock],
+  ['explicit keys', (lock) => lock.replaceAll(PEER_KEY, '  ? $<key>\n  : ')],
+])(
+  'bundles locked routes around an unresolved alias from a lockfile with %s',
+  async (_, change) => {
+    const messages: string[] = []
+    const files = project(change(npm.lock), { dependencies: next }, routes)
+    const { paths, text, requests } = await bundle(files, 'install', (message) => {
+      messages.push(message)
+    })
+    const route = text('routes/app/api/route.js')
+    assert.ok(route.includes('from "@/generated/client"'))
+    assert.ok(route.includes('from "next/server"'))
+    const scripts = paths.filter((path) => path.endsWith('.js'))
+    checkPackages(scripts.map((path) => text(path)).join('\n'))
+    const graph = fields(parse(text('routes.json')))
+    assert.deepEqual(
+      [...fields(graph.get('outputs')).keys()]
+        .map((path) => path.replace('../../output/', ''))
+        .toSorted(),
+      paths.filter((path) => path.startsWith('routes/')),
+    )
+    const external = [...fields(graph.get('outputs')).values()]
+      .flatMap((output) => array(fields(output).get('imports')))
+      .filter((item) => fields(item).get('external') === true)
+      .map((item) => string(fields(item).get('path')))
+    assert.deepEqual(external.toSorted(), ['@/generated/client', 'next/server'])
+    assert.ok(
+      messages.includes('Bundling locked packages. Leaving next, @/generated/client external.'),
+    )
+    assert.equal(
+      messages.some((message) => message.includes('guest')),
+      false,
+    )
+    // A locked install fetches every package of the lockfile, whether or not a route uses it.
+    assert.equal(requests.length, npm.tarballs.size)
+  },
+)
 
 test.each<[string, (lock: string) => string, RegExp]>([
   [
@@ -257,10 +263,39 @@ test.each<[string, (lock: string) => string, RegExp]>([
     /Integrity check failed/u,
   ],
   ['a weak integrity', (lock) => lock.replaceAll('sha512-', 'sha1-'), /SHA-512 integrity/u],
-  ['a list instead of a mapping', () => '- a\n- b\n', /Could not read the pnpm lockfile/u],
+  ['a list instead of a mapping', () => '- a\n- b\n', /Expected an object/u],
+  [
+    'a list of configuration dependencies',
+    (lock) => prelude.replace(': {}', ':\n      - hooks') + lock,
+    /Expected an object, found an array/u,
+  ],
+  ['an anchor', (lock) => lock.replace('packages:', 'packages: &all'), /Unsupported YAML.*&all/u],
 ])('refuses to bundle routes from a lockfile with %s', async (_, change, reason) => {
   const files = project(change(npm.lock), { dependencies: next }, routes)
   await assert.rejects(bundle(files, 'install'), reason)
+})
+
+const DUP_END = /(?<=dup@1\.0\.0:\n.*)\n/u
+test('bundles a guarded import of a package with platform lists and comments', async () => {
+  const lock = npm.lock.replace(
+    DUP_END,
+    '\n    os: [linux] # target\n    cpu: []\n    libc:\n      - musl\n',
+  )
+  assert.notEqual(lock, npm.lock)
+  const guarded = { 'app/api/route.ts': 'try { require("dup") } catch {}\nexport const GET = 1\n' }
+  const files = project(lock, { dependencies: next }, guarded)
+  const { text } = await bundle(files, 'install')
+  assert.deepEqual(
+    bundledPackages(text('routes/app/api/route.js')).map((id) => id.replace(PEERS, '')),
+    ['dup@1.0.0'],
+  )
+})
+
+const TOO_LARGE = /dependency graph is too large/u
+test('stops before it copies an oversized dependency graph', async () => {
+  const disk = diskOf({ '/p/index.js': `import "${'a'.repeat(18 * 1024 ** 2)}"` })
+  const args = ['./index.js', '--bundle', '--packages=external', '--metafile', '--outdir=/out']
+  await assert.rejects(compiler.esbuild(module, disk, '/p', args), TOO_LARGE)
 })
 
 const MISSING_PIN = /Missing pnpm lockfile pin for extra@1\.0\.0\./u

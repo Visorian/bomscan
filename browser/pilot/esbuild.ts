@@ -12,6 +12,9 @@ const compiler = {
     'GccVwhv3mmOUVQHCQm2Ox/rby8n/EqUwvZxE6Pjfikrq/lWw9g9WX/u9EykWnpot3Ko6j426DgQdea2xWKIAQA==',
 }
 const MiB = 1024 ** 2
+const MAX_GRAPH = 32 * MiB
+// The response also holds the messages.
+const MAX_RESPONSE = MAX_GRAPH + MiB
 
 export async function loadEsbuild(): Promise<WebAssembly.Module> {
   const archive = new Blob([await download(compiler)])
@@ -127,7 +130,8 @@ export interface EsbuildResult {
   readonly metafile: Uint8Array | undefined
 }
 
-/** Runs esbuild once with command line arguments. It reads and writes the disk. */
+/** Runs esbuild once with command line arguments. It reads and writes the disk. Await each call
+ * before the next one, because they share the globals. */
 export async function esbuild(
   module: WebAssembly.Module,
   disk: Map<string, FileData>,
@@ -150,6 +154,7 @@ export async function esbuild(
   const input = new Blob([uint32(length), uint32(0), ...request])
   const stdin = new Uint8Array(await input.arrayBuffer())
   const output: Bytes[] = []
+  let size = 0
   const stderr = new TextDecoder()
   let diagnostics = ''
   const constructor = await (runtime ??= loadRuntime())
@@ -161,7 +166,10 @@ export async function esbuild(
       (path) => resolvePath(path, cwd),
       (bytes, fd) => {
         if (fd === 1) {
-          output.push(bytes.slice())
+          size += bytes.length
+          if (size <= MAX_RESPONSE) {
+            output.push(bytes.slice())
+          }
         } else {
           diagnostics += stderr.decode(bytes, { stream: true })
         }
@@ -175,6 +183,9 @@ export async function esbuild(
   }
   if (status !== 0) {
     throw new Error(diagnostics || 'esbuild stopped without a result.')
+  }
+  if (size > MAX_RESPONSE) {
+    throw new Error('The bundle dependency graph is too large.')
   }
   const response = decode(new Uint8Array(await new Blob(output).arrayBuffer()))
   if (!(response instanceof Map)) {
@@ -192,7 +203,7 @@ export async function esbuild(
 
 /** The graph in a metafile. */
 export function bundleGraph(metafile: Uint8Array | undefined): unknown {
-  if (!metafile || metafile.length > 32 * MiB) {
+  if (!metafile || metafile.length > MAX_GRAPH) {
     throw new Error('Could not read the bundle dependency graph.')
   }
   return parse(decoder.decode(metafile))
