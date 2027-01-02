@@ -81,6 +81,7 @@ export async function productionFiles(
   let totalBytes = 0
   let verified = 0
   const queue = groups.values()
+  const stop = new AbortController()
 
   function omitBundles() {
     if (warnings.length === 0) {
@@ -119,13 +120,14 @@ export async function productionFiles(
   async function worker(): Promise<void> {
     for (const pkg of queue) {
       // oxlint-disable-next-line no-await-in-loop -- bound concurrent tarball downloads and memory.
-      const tgz = await fetchArchive(pkg.pin)
+      const tgz = await fetchArchive(pkg.pin, undefined, stop.signal)
       totalBytes += tgz.length
       if (totalBytes > downloadMiB * MiB) {
         throw new Error(`${manager} downloads exceed ${String(downloadMiB)} MiB.`)
       }
       // oxlint-disable-next-line no-await-in-loop -- stream and extract manifests sequentially per worker.
       const files = await extract(tgz)
+      stop.signal.throwIfAborted()
       const rootPkg = files.get('package.json')
       if (!rootPkg) {
         throw new Error(`Missing package.json inside ${pkg.name}@${pkg.pin.version}.`)
@@ -179,7 +181,12 @@ export async function productionFiles(
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(groups.size, root ? 3 : 16) }, worker))
+  try {
+    await Promise.all(Array.from({ length: Math.min(groups.size, root ? 3 : 16) }, worker))
+  } finally {
+    // A fallback build can start after a failure. Don't compete with it.
+    stop.abort()
+  }
   if (rootManifest) {
     outputs.set(rootManifest.path, rootManifest.bytes)
   }
