@@ -29,6 +29,11 @@ const repositories: Record<string, ReadonlyMap<string, Uint8Array>> = {
     exports: './dist/index.mjs',
     scripts: { build: 'node generate.mjs && tsc' },
   }),
+  unresolved: project(npm.lock.replace('two:', 'other:'), {
+    packageManager,
+    exports: './dist/index.mjs',
+    scripts: { build: 'node generate.mjs && tsc' },
+  }),
   install: project(
     npm.lock,
     { packageManager, private: true, dependencies: { next: '16.0.0' } },
@@ -159,6 +164,7 @@ const [source, dependencies] = await scan('pinned')
 assert.deepEqual(source?.purls, packages)
 // The bundle leaves `unused` out, but the library still installs it.
 assert.deepEqual(dependencies?.purls, [...packages, 'pkg:npm/unused@1.0.0'])
+await assert.rejects(scan('unresolved'), /^Error: Could not follow the runtime dependencies/u)
 const [routes] = await scan('install')
 assert.deepEqual(routes?.purls, packages)
 assert.ok(messages.some((message) => message.endsWith('Leaving next, @/generated external.')))

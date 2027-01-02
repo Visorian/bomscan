@@ -460,7 +460,9 @@ async function run(request: BuildRequest): Promise<void> {
   const consumer = go || dockerfile !== undefined
   const compiled = replaceable ? librarySource(files, mode, consumer) : []
   const library =
-    replaceable && compiled.length === 0 ? lockedLibrary(files, mode, consumer, log) : undefined
+    replaceable && compiled.length === 0
+      ? lockedLibrary(files, mode, consumer, log, scripted)
+      : undefined
   const source = library?.entries ?? compiled
   const { bundle, generated } = await sourceFirst(
     source,

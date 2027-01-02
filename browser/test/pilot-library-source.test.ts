@@ -325,3 +325,15 @@ test('without a guest for the script, bundles the source and reports why that fa
   assert.deepEqual(await sourceFirst([], bundle, undefined, assert.fail), {})
   await assert.rejects(sourceFirst(entries, broken, undefined, assert.fail), GENERATED)
 })
+
+const UNFOLLOWED = /^Error: Could not follow the runtime dependencies\. /u
+test.each<[string, ReturnType<typeof pnpmLibrary>]>([
+  ['an unresolved dependency', pnpmLibrary({ dependencies: { server: '1', missing: '2' } })],
+  ['configuration dependencies', pnpmLibrary({}, { 'pnpm-lock.yaml': prelude + lock })],
+  [
+    'unknown syntax',
+    pnpmLibrary({}, { 'pnpm-lock.yaml': lock.replace('packages:', 'packages: &a') }),
+  ],
+])('reports a locked library with %s if no script can run', (_, project) => {
+  assert.throws(() => lockedLibrary(project, 'auto', false, assert.fail, false), UNFOLLOWED)
+})

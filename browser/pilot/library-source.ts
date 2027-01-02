@@ -5,6 +5,7 @@ import { javascriptPlan } from './javascript.ts'
 import type { BuildLog } from './messages.ts'
 import { pnpmVersion } from './pnpm-tool.ts'
 import { libraryPins } from './pnpm-workspace.ts'
+import { readYaml } from './pnpm-yaml.ts'
 import type { ProductionPackage } from './production-files.ts'
 
 type Files = ReadonlyMap<string, Uint8Array>
@@ -116,13 +117,15 @@ export interface LockedLibrary {
 
 /**
  * The source entries and locked runtime dependencies of a public pnpm library. Together they
- * replace a build script that runs project code. Undefined if the script must run.
+ * replace a build script that runs project code. Undefined if the script must run. If no
+ * `script` can run, a lockfile that Bomscan cannot follow ends the scan instead.
  */
 export function lockedLibrary(
   files: Files,
   mode: BuildRequest['scripts'],
   consumer: boolean,
   log: BuildLog,
+  script = true,
 ): LockedLibrary | undefined {
   if (
     mode === 'run' ||
@@ -139,10 +142,18 @@ export function lockedLibrary(
     return undefined
   }
   try {
+    // The reader behind the pins skips what it does not know. Refuse such a lockfile first.
+    readYaml(new TextDecoder().decode(files.get('pnpm-lock.yaml')))
     const pins = libraryPins(files)
+    if (!pins && !script) {
+      throw new Error('The pnpm lockfile has configuration dependencies.')
+    }
     return pins && pins.size > 0 ? { entries, pins } : undefined
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error)
+    if (!script) {
+      throw new Error(`Could not follow the runtime dependencies. ${reason}`, { cause: error })
+    }
     log(`Could not follow the runtime dependencies. Running the build script. ${reason}`)
     return undefined
   }
