@@ -2,6 +2,7 @@
 // preflights an explicit User-Agent, which the Go proxy does not allow.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -111,8 +112,9 @@ Object.assign(globalThis, {
   },
 })
 async function scan(name: string) {
-  // Each worker answers a single request.
-  await import(`${worker.href}?${name}`)
+  // Each worker answers a single request. Bun 1.4 ignores a query in the import.
+  Reflect.deleteProperty(createRequire(import.meta.url).cache, fileURLToPath(worker))
+  await import(worker.href)
   globalThis.dispatchEvent(
     new MessageEvent('message', {
       data: { repository: `example/${name}`, directory: '', entry: '', ref: '', scripts: 'auto' },
