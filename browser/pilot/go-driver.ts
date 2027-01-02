@@ -116,44 +116,58 @@ export async function goList(
     // Skip the walk that makes each downloaded module read-only.
     GOFLAGS: '-modcacherw',
   }
-  try {
-    let query: string[]
-    if (Array.isArray(selection)) {
-      query = selection
-    } else {
-      log('Finding Go commands for Linux amd64', 39)
-      const find = async (environment: Record<string, string>, ...flags: string[]) => {
-        trace = ''
-        listing = ''
-        const list = ['go', 'list', '-e', '-find', '-buildvcs=false', ...flags, '-f', COMMANDS]
-        const status = await runTool(module, [...list, '.', './cmd/...'], environment)
-        trace += decoder.decode()
-        listing += stdout.decode()
-        if (status !== 0) {
-          throw new Error(trace.trim() || 'Could not list Go packages.')
-        }
-        const commands = listing.split('\n').filter((dir) => !inNestedModule(dir, files))
-        return mainPackage(commands.join('\n'), selection.requireSingle)
-      }
-      let entry: string
-      try {
-        // Module mode would resolve the module graph, which the query below repeats.
-        entry = await find({ ...env, GO111MODULE: 'off' })
-      } catch {
-        // Only module mode reports a go.mod or vendor directory that Go cannot use.
-        entry = await find(env, vendor ? '-mod=vendor' : '-mod=readonly')
-      }
-      query = await selection.select(entry)
-      trace = ''
-      listing = ''
-    }
-    log('Resolving the Go dependency graph for Linux amd64', 42)
-    const status = await runTool(module, ['go', ...query], env)
+  const go = async (args: string[], environment: Record<string, string>, failure: string) => {
+    trace = ''
+    listing = ''
+    const status = await runTool(module, ['go', ...args], environment)
+    trace += decoder.decode()
+    listing += stdout.decode()
     if (status !== 0) {
-      throw new Error((trace + decoder.decode()).trim() || 'Could not resolve Go dependencies.')
+      throw new Error(trace.trim() || failure)
     }
+    return listing
+  }
+  const resolve = async (query: string[]) => {
+    log('Resolving the Go dependency graph for Linux amd64', 42)
+    const output = await go(query, env, 'Could not resolve Go dependencies.')
     const downloads = disk.get('/modules/cache/download')?.entries
-    return { output: listing + stdout.decode(), downloaded: (downloads?.size ?? 0) > 0 }
+    return { output, downloaded: (downloads?.size ?? 0) > 0 }
+  }
+  try {
+    if (Array.isArray(selection)) {
+      return await resolve(selection)
+    }
+    log('Finding Go commands for Linux amd64', 39)
+    const find = async (environment: Record<string, string>, ...flags: string[]) => {
+      const list = ['list', '-e', '-find', '-buildvcs=false', ...flags, '-f', COMMANDS]
+      const output = await go(
+        [...list, '.', './cmd/...'],
+        environment,
+        'Could not list Go packages.',
+      )
+      const commands = output.split('\n').filter((dir) => !inNestedModule(dir, files))
+      return mainPackage(commands.join('\n'), selection.requireSingle)
+    }
+    const findInModule = async () => await find(env, vendor ? '-mod=vendor' : '-mod=readonly')
+    let entry: string
+    try {
+      // Module mode would resolve the module graph, which the query below repeats.
+      entry = await find({ ...env, GO111MODULE: 'off' })
+    } catch {
+      // Only module mode reports a go.mod or vendor directory that Go cannot use.
+      return await resolve(await selection.select(await findInModule()))
+    }
+    const query = await selection.select(entry)
+    try {
+      return await resolve(query)
+    } catch (error) {
+      // Module mode leaves out a command whose import path another module also provides.
+      const other = await findInModule().catch(() => entry)
+      if (other === entry) {
+        throw error
+      }
+      return await resolve(await selection.select(other))
+    }
   } finally {
     Object.assign(globalThis, saved)
     Reflect.deleteProperty(globalThis, 'bomscanReadOrigin')

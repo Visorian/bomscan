@@ -67,6 +67,8 @@ const commands: [name: string, tree: Record<string, string>, result: string][] =
   ],
 ]
 
+const missingPackage = /package missing is not in std/u
+
 const quiet = () => {
   // Only the result matters.
 }
@@ -106,7 +108,7 @@ export async function checkGoList(): Promise<void> {
     return new Response(url.endsWith('.zip') ? served : demoMod)
   }
 
-  async function list(tree: Record<string, string>) {
+  async function list(tree: Record<string, string>, selecting = quiet) {
     const files = new Map(
       Object.entries({ 'go.mod': mod, 'go.sum': sum, ...tree }).map(([path, text]) => [
         `/s/${path}`,
@@ -119,6 +121,7 @@ export async function checkGoList(): Promise<void> {
     const { output } = await goList(files, driver, quiet, {
       requireSingle: false,
       select: async (selected) => {
+        selecting()
         entry = selected
         before = downloads
         return await Promise.resolve(['list', '-buildvcs=false', '-deps', '-f', format, entry])
@@ -137,6 +140,32 @@ export async function checkGoList(): Promise<void> {
     }
     assert.ok(`${result}\n`.startsWith(`${expected}\n`), `${name}: ${result}`)
   }
+
+  const unloadable: [name: string, tree: Record<string, string>][] = [
+    ['a module named like a standard package', { 'go.mod': 'module log\n\ngo 1.26\n' }],
+    [
+      'a replaced parent module',
+      {
+        'go.mod': `${mod}require example.org v1.0.0\nreplace example.org => ./parent\n`,
+        'parent/go.mod': 'module example.org\n',
+        'parent/app/app.go': 'package app\n',
+      },
+    ],
+  ]
+  for (const [name, tree] of unloadable) {
+    // oxlint-disable-next-line no-await-in-loop -- each run replaces the global file system.
+    const { entry } = await list({ ...tree, 'main.go': main, 'cmd/a/main.go': main })
+    assert.equal(entry, './cmd/a', name)
+  }
+  // Module mode finds the same command, so the first error counts.
+  let searches = 0
+  await assert.rejects(
+    list({ 'cmd/a/main.go': 'package main\nimport _ "missing"\n' }, () => {
+      searches++
+    }),
+    missingPackage,
+  )
+  assert.equal(searches, 1)
 
   const project = { 'go.mod': requires, 'cmd/a/main.go': imports }
   const { before, output } = await list(project)
