@@ -15,6 +15,7 @@ import { pnpmCommand } from './pnpm-command.ts'
 import { pnpmLockMainText, unwrapPnpmLock } from './pnpm-lock.ts'
 import { pnpmTool, pnpmVersion } from './pnpm-tool.ts'
 import type { ScriptSettings } from './target.ts'
+import { tscCommand } from './tsc.ts'
 
 const bun = {
   url: 'https://registry.npmjs.org/@oven/bun-linux-aarch64-musl/-/bun-linux-aarch64-musl-1.4.2.tgz',
@@ -30,6 +31,7 @@ export interface InstalledPackages {
 }
 
 const project = '/tmp/project'
+const packageRoot = '/tmp/node_modules'
 const MiB = 1024 ** 2
 const archiveMiB = 512
 
@@ -132,8 +134,10 @@ async function installPackages(files: Files, modules: MemoryFs, log: BuildLog) {
     }
   }
   await Promise.all(Array.from({ length: Math.min(install.length, 16) }, fetchPackage))
+  const commands: string[] = []
   for (const { path, target } of install.flatMap(({ bins }) => bins)) {
     const link = path.slice(root.length)
+    commands.push(link)
     // Links in .bin always start with one parent step.
     const file = link.slice(0, link.lastIndexOf('.bin/')) + target.slice('../'.length)
     modules.writeLink(link, target)
@@ -143,7 +147,7 @@ async function installPackages(files: Files, modules: MemoryFs, log: BuildLog) {
   const manifests = npmProduction(files, (path) =>
     modules.exists(`${path.slice(root.length)}/package.json`),
   ).map((path) => `${path}/package.json`)
-  return { manifests, versions: installedVersions(modules, '') }
+  return { commands, manifests, versions: installedVersions(modules, '') }
 }
 
 // No project content is interpolated into this script. Only the isolated guest
@@ -461,6 +465,7 @@ export async function projectBuild(
   | Map<string, Uint8Array>
   | {
       archive: Uint8Array<ArrayBuffer>
+      compilers: string[]
       dependencies: Uint8Array<ArrayBuffer> | undefined
       packages: InstalledPackages | undefined
     }
@@ -469,7 +474,7 @@ export async function projectBuild(
   const { source, baseline } = stageFiles(files, executables, settings.copies)
   const pnpm = files.has('package-lock.json') ? undefined : pnpmVersion(files)
   if (pnpm === undefined) {
-    source.writeLink('node_modules', '/tmp/node_modules')
+    source.writeLink('node_modules', packageRoot)
   }
   const inputs = new MemoryFs()
   const modules = new MemoryFs()
@@ -483,11 +488,19 @@ export async function projectBuild(
   inputs.writeFile('build-files.mjs', preload + (fonts?.preload ?? ''))
   inputs.writeFile('pnpm-command.mjs', pnpmCommand, { mode: 0o755 })
   const file = buildFiles(inputs, approve, log)
+  const tsc = tscCommand(
+    new Map([
+      [project, source],
+      [packageRoot, modules],
+    ]),
+    log,
+  )
   let pnpmPath: Promise<string> | undefined
   const vm = await createKernel({
     commands: {
       'bomscan-get': async ({ args }) => await file(args[0] ?? ''),
       'bomscan-pnpm': async () => await (pnpmPath ??= loadPnpm(inputs, pnpm ?? '', log)),
+      ...tsc.commands,
     },
     kernel: new URL('../unkernel.wasm', location.href).href,
     // Workspace type checking can exceed 1 GiB. Use the desktop guest limit
@@ -495,7 +508,7 @@ export async function projectBuild(
     memoryMiB: pnpm !== undefined && files.has('pnpm-workspace.yaml') ? 3584 : 1024,
     mounts: {
       [project]: { fs: source },
-      '/tmp/node_modules': { fs: modules },
+      [packageRoot]: { fs: modules },
       '/archives': { fs: inputs, readOnly: true },
     },
   })
@@ -516,7 +529,8 @@ export async function projectBuild(
       ])
       installation = await pnpmInstall(lock, source, log)
     }
-    const { manifests = [], versions } = installation ?? {}
+    const { commands = [], manifests = [], versions } = installation ?? {}
+    tsc.replace(pnpm === undefined ? packageRoot : project, commands)
     if (
       manifests.length > 0 &&
       !go &&
@@ -603,7 +617,12 @@ export async function projectBuild(
             copied: await copiedScripts(source, outputs, tree, root, started, baseline),
           }
         : undefined
-    return { archive: await pack(vm, [...outputs, ...links]), dependencies, packages }
+    return {
+      archive: await pack(vm, [...outputs, ...links]),
+      compilers: [...tsc.compilers],
+      dependencies,
+      packages,
+    }
   } finally {
     await vm.stop()
   }

@@ -5,12 +5,15 @@
     "": {
       "name": "bomscan-browser",
       "dependencies": {
+        "@tsrs/wasm": "7.1.2",
         "smol-toml": "1.9.1",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
     },
   },
   "packages": {
+    "@tsrs/wasm": ["@tsrs/wasm@7.1.2", "", { "bin": { "tsrs-wasm": "bin/tsrs-wasm.js" } }, "sha512-LNlX6AQt5YysEiokPG8PLAiGE9u3wNJA49SvnBco/nUaphp7t7/l3yplJYahB07m8HhzC1Q7XsfI0U8HWG7eng=="],
+
     "smol-toml": ["smol-toml@1.9.1", "", {}, "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ=="],
 
     "unkernel": ["unkernel@0.3.0-261211-8c60aa6", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g=="],

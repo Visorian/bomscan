@@ -151,7 +151,12 @@ fi
 exec "$0.cli" "$@"
 `
 
-function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: string) {
+function link(
+  source: MemoryFs,
+  { directory, name, target }: Link,
+  linked: string[],
+  bundleRoot?: string,
+) {
   const path = directory + name
   if (path === target) {
     return
@@ -186,6 +191,7 @@ function link(source: MemoryFs, { directory, name, target }: Link, bundleRoot?: 
         source.writeFile(command, prisma, { mode: 0o755 })
       } else {
         source.writeLink(command, `/tmp/project/${executable}`)
+        linked.push(command)
       }
     }
   }
@@ -247,7 +253,7 @@ export async function pnpmInstall(
   source: MemoryFs,
   log: BuildLog,
   bundleRoot?: string,
-): Promise<{ manifests: string[]; versions: Map<string, string[]> }> {
+): Promise<{ commands: string[]; manifests: string[]; versions: Map<string, string[]> }> {
   const { archives, links, manifests } = graph(lock, source, bundleRoot !== undefined)
   log(`Reading ${String(archives.size)} locked pnpm packages`, 47)
   const queue = archives.values()
@@ -294,8 +300,9 @@ export async function pnpmInstall(
       }
     }
   }
+  const commands: string[] = []
   for (const entry of links) {
-    link(source, entry, bundleRoot)
+    link(source, entry, commands, bundleRoot)
   }
-  return { manifests, versions }
+  return { commands, manifests, versions }
 }
