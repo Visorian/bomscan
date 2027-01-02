@@ -162,7 +162,7 @@ export async function goList(
       return await resolve(query)
     } catch (error) {
       // Module mode leaves out a command whose import path another module also provides.
-      const other = await findInModule().catch(() => entry)
+      const other = await findInModule()
       if (other === entry) {
         throw error
       }

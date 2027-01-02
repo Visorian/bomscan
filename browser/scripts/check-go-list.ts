@@ -56,6 +56,16 @@ const commands: [name: string, tree: Record<string, string>, result: string][] =
   ],
   ['a vendored project', vendored, './cmd/a'],
   [
+    'several commands beside an unloadable root',
+    {
+      'go.mod': 'module log\n\ngo 1.26\n',
+      'main.go': main,
+      'cmd/a/main.go': main,
+      'cmd/b/main.go': main,
+    },
+    'Choose a Go entry from cmd/a, cmd/b.',
+  ],
+  [
     'an outdated vendor directory',
     { ...vendored, 'vendor/modules.txt': '', 'cmd/b/main.go': main },
     'go: inconsistent vendoring in /s:',
