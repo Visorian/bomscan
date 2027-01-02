@@ -11,7 +11,7 @@ export function textFiles(files: Record<string, string>): Map<string, Uint8Array
 interface Mapping {
   readonly [key: string]: string | Mapping
 }
-export function yaml(mapping: Mapping, indent = ''): string {
+function yaml(mapping: Mapping, indent = ''): string {
   return Object.entries(mapping)
     .map(([key, value]) => {
       const name = `${indent}${key.startsWith('@') ? `'${key}'` : key}:`
