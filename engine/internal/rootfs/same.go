@@ -28,7 +28,7 @@ func SameSources(ctx context.Context, first, second string, sources Sources) (bo
 			return false, err
 		}
 		defer root.Close()
-		if selected[i], err = selectSources(ctx, root, sources, nil); err != nil {
+		if selected[i], err = selectSources(ctx, root, sources, nil, true); err != nil {
 			return false, err
 		}
 		roots[i] = root

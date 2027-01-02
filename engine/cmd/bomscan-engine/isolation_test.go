@@ -46,6 +46,8 @@ func TestMain(m *testing.M) {
 			err = restrict(os.Args[2], os.Args[3:])
 		case "__step":
 			err = boundedStep(os.Args[2], os.Args[3:])
+		case "__socket":
+			err = socketStep(os.Args[2])
 		case "__publish":
 			err = publish(os.Args[2], os.Args[3])
 		case "__remove":

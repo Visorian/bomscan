@@ -325,7 +325,8 @@ with the evidence written to temporary files.
 
 The fingerprint hashes a normalized tar stream, including bytes, ownership,
 permissions, links and relevant extended attributes. It excludes filesystem
-timestamps. Only files on the mount contribute to the fingerprint, so the two
+timestamps. Unix sockets that a `RUN` leaves behind are not part of a stage, so the
+fingerprint, the SBOM and `COPY --from` leave them out. Only files on the mount contribute to the fingerprint, so the two
 catalogers can produce different build digests. The fingerprint does not identify
 image configuration such as CMD, and it is not a registry manifest digest.
 
