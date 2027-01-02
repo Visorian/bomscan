@@ -1,0 +1,28 @@
+# bomscan
+
+> Bomscan writes a software bill of materials (SBOM) in CycloneDX format from a Dockerfile or a container image. Its dashboard matches the packages against OSV. The `bomscan-engine` CLI runs on Linux and needs no Docker daemon.
+
+Choose the integration by what the CI does:
+
+- It pushes an image to a registry: use the `image-sbom` action on the pushed digest. It needs no cache and builds nothing.
+- It pushes no image: scan the Dockerfile with the short workflow from the GitHub Actions guide. If that scan takes longer than a minute, use the guide's second workflow, which keeps the engine's cache between runs.
+- It is not GitHub Actions: run `bomscan-engine build` or `bomscan-engine sbom` as the CI integration guide describes.
+
+Copy the workflows from the guides. They pin the current release and the commit of each action.
+
+## Integration guides
+
+- [GitHub Actions](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/github-actions.md): which setup fits, and complete workflows that scan a Dockerfile with and without a cache
+- [Image SBOM action](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/image-sbom-action.md): inputs and outputs of `Visorian/bomscan/actions/image-sbom`, and the `bomscan-sboms.json` format
+- [Findings report](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/findings-report.md): send vulnerabilities that Dependabot misses to GitHub code scanning
+- [CI integration](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/ci.md): runner requirements, cache rules and scanner handoff for any CI system
+
+## Reference
+
+- [README](https://raw.githubusercontent.com/Visorian/bomscan/main/README.md): install the CLI and scan an image or a Dockerfile locally
+- [Inventory engine](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/engine.md): engine options, supported Dockerfile instructions, caching and package coverage
+
+## Optional
+
+- [Dashboard](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/dashboard.md): run the local server and import SBOMs
+- [Browser scans](https://raw.githubusercontent.com/Visorian/bomscan/main/docs/browser.md): what the site can scan without an installation

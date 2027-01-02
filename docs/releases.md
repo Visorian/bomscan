@@ -23,7 +23,7 @@ If `Quality` fails because the PR is behind `main`, or if the pin commit stopped
 1. Merge the release PR. The **Release** run of that push waits up to 25 minutes for the push checks on the merge commit, then builds and publishes the release. If a newer push replaces the queued run, the newer run publishes the same release.
 2. Check the build summary and the published release. Confirm the merge SHA, version, changelog, comparison link and the checksums of both Linux archives and the WASI module.
 3. Leave `engine.sha256` as it is. The build has already compared both archives with the pins in the selected commit and stops on a mismatch.
-4. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets.
+4. After publication, pin the action examples in the README, guides and [landing page](../browser/loader/landing.html) to the full SHA of the release commit. Update the CLI download links and verify them against the published assets. Set `BOMSCAN` in the workflows of the [GitHub Actions guide](github-actions.md) and the landing page to the new version.
 
 The next push to `main` prepares the following release PR.
 
@@ -51,7 +51,7 @@ To verify a download on Linux amd64, put the archive and `SHA256SUMS` in the sam
 
 ```nu
 sha256sum --check --ignore-missing SHA256SUMS
-tar -xzf bomscan-engine_0.12.2_linux_amd64.tar.gz
+tar -xzf bomscan-engine_0.13.0_linux_amd64.tar.gz
 ./bomscan-engine version
 ```
 

@@ -26,6 +26,8 @@ const HEADING_RE = /^#{1,6}\s+(.+?)\s*$/u
 const LINK_RE = /(?<!!)\[[^\]]+\]\(([^)\s]+)\)/gu
 const HTML_REPO_LINK_RE =
   /href="https:\/\/github\.com\/Visorian\/bomscan(?:\/blob\/main\/([^"#]+))?(?:#([^"]+))?"/gu
+const RAW_LINK_RE =
+  /\]\(https:\/\/raw\.githubusercontent\.com\/Visorian\/bomscan\/main\/([^)\s]+)\)/gu
 const STRIP_PUNCT_RE = /[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu
 
 function collectMarkdown(directory: string): string[] {
@@ -165,5 +167,16 @@ describe('published documentation hygiene', () => {
       }
     }
     expect(broken).toStrictEqual([])
+  })
+
+  it('keeps the guides that llms.txt lists for coding agents', () => {
+    const paths: string[] = []
+    for (const match of readFileSync(join(root, 'browser/public/llms.txt'), 'utf8').matchAll(
+      RAW_LINK_RE,
+    )) {
+      paths.push(match[1] ?? '')
+    }
+    expect(paths).toContain('docs/github-actions.md')
+    expect(paths.filter((path) => !existsSync(join(root, path)))).toStrictEqual([])
   })
 })

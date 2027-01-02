@@ -14,6 +14,12 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link rel="manifest" href="./manifest.json" />
+    <link
+      rel="alternate"
+      type="text/plain"
+      href="./llms.txt"
+      title="Integration guides for coding agents"
+    />
 
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://visorian.github.io/bomscan/" />
@@ -337,6 +343,10 @@
             <button type="button" aria-pressed="false" data-panel="modes">Browser modes</button>
           </div>
         </div>
+        <p>
+          Using a coding agent? Give it <a href="./llms.txt">llms.txt</a>. It lists the integration
+          guides and says which one fits your CI.
+        </p>
         <div id="cli">
           <p>
             The CLI runs in your terminal. For the web interface,
@@ -345,22 +355,22 @@
           <div class="downloads" role="group" aria-label="Download the CLI">
             <a
               class="button primary"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.12.2/bomscan-engine_0.12.2_linux_amd64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.13.0/bomscan-engine_0.13.0_linux_amd64.tar.gz"
               aria-label="Download the CLI for Linux x64"
               download
               >Linux x64</a
             >
             <a
               class="button"
-              href="https://github.com/Visorian/bomscan/releases/download/v0.12.2/bomscan-engine_0.12.2_linux_arm64.tar.gz"
+              href="https://github.com/Visorian/bomscan/releases/download/v0.13.0/bomscan-engine_0.13.0_linux_arm64.tar.gz"
               aria-label="Download the CLI for Linux ARM64"
               download
               >Linux ARM64</a
             >
             <span class="checksums">
-              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.12.2">Release v0.12.2</a>
+              <a href="https://github.com/Visorian/bomscan/releases/tag/v0.13.0">Release v0.13.0</a>
               <a
-                href="https://github.com/Visorian/bomscan/releases/download/v0.12.2/SHA256SUMS"
+                href="https://github.com/Visorian/bomscan/releases/download/v0.13.0/SHA256SUMS"
                 download
                 >SHA-256 checksums</a
               >
@@ -531,13 +541,67 @@ bun run --cwd browser serve</code></pre>
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM
-  uses: Visorian/bomscan/actions/image-sbom@148ede9c5d7b9e1e0062b7ad1632c7f0f9471d9c
+  uses: Visorian/bomscan/actions/image-sbom@5336c3dac76618acc35a8f244db0d07790cef447
   with:
     images: &gt;-
       [{"service": "api",
         "reference": "ghcr.io/my-org/api@${{ steps.build.outputs.digest }}"}]</code></pre>
             <button type="button" aria-label="Copy image SBOM step">Copy</button>
           </div>
+          <h3>Scan a Dockerfile</h3>
+          <p>
+            If your workflow pushes no image, save this as
+            <code>.github/workflows/<wbr />sbom.yml</code>. It runs the build steps of your
+            Dockerfile on the runner and uploads <code>sbom.cdx.json</code>.
+          </p>
+          <div class="command workflow">
+            <pre><code>name: SBOM
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BOMSCAN: 0.13.0
+
+jobs:
+  sbom:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the engine
+        run: |
+          cd "$RUNNER_TEMP"
+          file="bomscan-engine_${BOMSCAN}_linux_amd64.tar.gz"
+          curl -fsSL --remote-name-all "https://github.com/Visorian/bomscan/releases/download/v$BOMSCAN/{$file,SHA256SUMS}"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf "$file"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: Scan
+        run: |
+          "$RUNNER_TEMP/bomscan-engine" build --output "$RUNNER_TEMP/sbom" .
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom
+          path: ${{ runner.temp }}/sbom/sbom.cdx.json</code></pre>
+            <button type="button" aria-label="Copy Dockerfile scan workflow">Copy</button>
+          </div>
+          <p>
+            If the scan takes longer than a minute,
+            <a
+              href="https://github.com/Visorian/bomscan/blob/main/docs/github-actions.md#keep-the-cache"
+              >keep its cache between runs</a
+            >. That cut a scan of Gitea from 3 minutes to 67 seconds.
+          </p>
           <h3>Report SARIF to GitHub code scanning</h3>
           <p>
             Bomscan compares existing findings with Dependabot alerts. Check out the build commit,
@@ -567,8 +631,8 @@ concurrency:
             <button type="button" aria-label="Copy SARIF job settings">Copy</button>
           </div>
           <p>
-            Replace the SBOM step above with this one. List every service in the scope. To review
-            the job summary before uploading SARIF, start with
+            Replace the <strong>Publish image SBOM</strong> step above with this one. List every
+            service in the scope. To review the job summary before uploading SARIF, start with
             <a
               href="https://github.com/Visorian/bomscan/blob/main/docs/findings-report.md#a-safe-first-run"
               >a read-only preview</a
@@ -577,7 +641,7 @@ concurrency:
           </p>
           <div class="command workflow">
             <pre><code>- name: Publish image SBOM and SARIF
-  uses: Visorian/bomscan/actions/image-sbom@148ede9c5d7b9e1e0062b7ad1632c7f0f9471d9c
+  uses: Visorian/bomscan/actions/image-sbom@5336c3dac76618acc35a8f244db0d07790cef447
   with:
     images: &gt;-
       [{"service": "api",

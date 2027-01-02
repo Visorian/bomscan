@@ -81,7 +81,7 @@ bun run dev
 Publish `bomscan-sboms.json` from a Linux build job after registry login:
 
 ```yaml
-- uses: Visorian/bomscan/actions/image-sbom@148ede9c5d7b9e1e0062b7ad1632c7f0f9471d9c # engine v0.12.2
+- uses: Visorian/bomscan/actions/image-sbom@5336c3dac76618acc35a8f244db0d07790cef447 # engine v0.13.0
   with:
     images: >-
       [{"service": "api", "reference": "registry.example.com/api@sha256:…"},
@@ -91,6 +91,8 @@ Publish `bomscan-sboms.json` from a Linux build job after registry login:
 
 The action also supports opt-in SARIF reporting to GitHub code scanning for high and critical shipped vulnerabilities missing from Dependabot alerts. See [Image SBOM action and artifact contract](docs/image-sbom-action.md) and [Findings report](docs/findings-report.md).
 
+If your CI pushes no image, [scan the Dockerfile in GitHub Actions](docs/github-actions.md).
+
 ## Documentation
 
 - [Dashboard and local server](docs/dashboard.md): Prebuilt server, local/OCI SBOM imports, GitHub access, lockfiles, refresh and OSV matching, Inventory, Package Search, Findings, and Remediation.
@@ -98,6 +100,7 @@ The action also supports opt-in SARIF reporting to GitHub code scanning for high
 - [Image SBOM action and artifact contract](docs/image-sbom-action.md): `actions/image-sbom` inputs, SARIF workflow setup, and the `bomscan.sboms/v1` contract.
 - [Findings report](docs/findings-report.md): Dependabot comparison rules, source evidence contract, publication gates, and worked example.
 - [Inventory engine](docs/engine.md): Computed image SBOMs, rootless Linux build execution, image archive scans and their WASI module, caching, optional Syft fallback, and the `unkernel` runtime.
+- [GitHub Actions](docs/github-actions.md): Which setup fits your workflow, and how to scan a Dockerfile with or without a cache.
 - [CI integration](docs/ci.md): Running `bomscan-engine` on CI workers, cache policy, and scanner handoff.
 - [Matching package](packages/matching/README.md): Match an SBOM with OSV-Scanner output and Node.js advisories in your own software, imported from a checkout.
 - [Development](docs/development.md): Requirements, checks, test fixture recording, code standards, dependency updates, and repository structure.

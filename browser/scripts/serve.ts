@@ -19,6 +19,7 @@ const TYPES: ReadonlyMap<string, string> = new Map([
   ['.md', 'text/markdown; charset=utf-8'],
   ['.png', 'image/png'],
   ['.svg', 'image/svg+xml'],
+  ['.txt', 'text/plain; charset=utf-8'],
   ['.gz', 'application/gzip'],
   ['.wasm', 'application/wasm'],
 ])
