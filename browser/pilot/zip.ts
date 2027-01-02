@@ -8,9 +8,10 @@ async function transform(
   bytes: Uint8Array<ArrayBuffer>,
   stream: CompressionStream | DecompressionStream,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  return new Uint8Array(
-    await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer(),
-  )
+  // For many small files, this is much faster in Chrome than streaming a Blob.
+  const writer = stream.writable.getWriter()
+  void Promise.allSettled([writer.write(bytes), writer.close()])
+  return new Uint8Array(await new Response(stream.readable).arrayBuffer())
 }
 
 export async function inflate(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {

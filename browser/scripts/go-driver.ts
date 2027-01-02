@@ -22,6 +22,33 @@ const cpus = 'runtime.GOMAXPROCS(0)'
 const queue = `max(${cpus}, 16)`
 
 const patches: [name: string, from: string, to: string][] = [
+  // js/wasm reports no file types with a directory listing, so os.ReadDir calls
+  // lstat for every entry. readdirTypes marks a directory with a final slash.
+  ['syscall/fs_js.go', 'fsCall("readdir", path)', 'fsCall("readdirTypes", path)'],
+  [
+    'syscall/fs_js.go',
+    'l := 2 + len(entry)',
+    `kind := byte(0)
+    if last := len(entry) - 1; entry[last] == '/' { kind, entry = 1, entry[:last] }
+    l := 3 + len(entry)`,
+  ],
+  ['syscall/fs_js.go', 'copy(buf[2:], entry)', 'copy(buf[2:], entry)\n\t\tbuf[l-1] = kind'],
+  [
+    'os/dirent_js.go',
+    'unsafe.Offsetof(syscall.Dirent{}.Name)), true',
+    'unsafe.Offsetof(syscall.Dirent{}.Name)) - 1, true',
+  ],
+  [
+    'os/dirent_js.go',
+    'return ^FileMode(0) // unknown',
+    'if buf[len(buf)-1] == 1 { return ModeDir }\n\treturn 0',
+  ],
+  // DataOffset reads the local header of each entry. Let JavaScript do that.
+  [
+    'archive/zip/reader.go',
+    'func (f *File) DataOffset() (',
+    'func (f *File) HeaderOffset() int64 { return f.headerOffset }\n\nfunc (f *File) DataOffset() (',
+  ],
   ['cmd/go/internal/load/pkg.go', cpus, queue],
   ['cmd/go/internal/modload/buildlist.go', cpus, queue],
   ['cmd/go/internal/modload/load.go', cpus, queue],
@@ -62,10 +89,8 @@ func hashZip(zipfile string, hash Hash) (string, error) {`,
     'dst := filepath.Join(dir, name)',
     `dst := filepath.Join(dir, name)
     if zf.Method == zip.Deflate || zf.Method == zip.Store {
-      offset, err := zf.DataOffset()
-      if err != nil { return err }
       mounted := js.Global().Get("fs").Call(
-        "mountZip", zipFile, dst, offset, zf.CompressedSize64, zf.UncompressedSize64, zf.Method == zip.Deflate,
+        "mountZip", zipFile, dst, zf.HeaderOffset(), zf.CompressedSize64, zf.UncompressedSize64, zf.Method == zip.Deflate,
       )
       if !mounted.Bool() {
         return fmt.Errorf("cannot mount module file %s", name)
@@ -74,6 +99,14 @@ func hashZip(zipfile string, hash Hash) (string, error) {`,
     }`,
   ],
 ]
+// Commands are listed without modules. Still apply ignore directives in go.mod,
+// which Go 1.25 added.
+const ignore: (typeof patches)[number] = [
+  'cmd/go/internal/search/search.go',
+  'm.MatchDirs(nil)',
+  'm.MatchDirs([]string{base.Cwd()})',
+]
+const beforeIgnore = /^go1\.(?:\d|1\d|2[0-4])\b/u
 const additions = {
   'cmd/go/internal/modfetch/bomscan_js.go': 'go-origin.go',
   'cmd/vendor/golang.org/x/mod/sumdb/dirhash/bomscan_js.go': 'go-dirhash.go',
@@ -91,7 +124,9 @@ function sourceOverlay(temp: string, src: string): Record<string, string> {
     throw new Error('Unrecognized Go SDK User-Agent handling.')
   }
   const files = new Map([[http, web]])
-  for (const [name, from, to] of patches) {
+  const version = readFileSync(join(src, '../VERSION'), 'utf8')
+  const applied = beforeIgnore.test(version) ? patches : [...patches, ignore]
+  for (const [name, from, to] of applied) {
     const body = files.get(name) ?? readFileSync(join(src, name), 'utf8')
     if (!body.includes(from)) {
       throw new Error(`Unrecognized Go SDK source in ${name}.`)

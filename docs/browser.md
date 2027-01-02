@@ -282,6 +282,6 @@ docker run --rm --network host -v ./browser:/site:ro oven/bun:1.4.5 bun /site/sc
 
 ## GitHub Pages
 
-On relevant pull requests, `.github/workflows/browser-pages.yml` runs the browser tests and bundles the dashboard and workers. Changes to the Go scan path also run a small offline fixture against the bundled worker. It checks the module inventory and rejects compiler downloads and requests that Safari would block. Packaging changes and deployments build the full site and run the same fixture once. The CoreDNS demo uses a saved SBOM. CI never builds CoreDNS.
+On relevant pull requests, `.github/workflows/browser-pages.yml` runs the browser tests and bundles the dashboard and workers. Changes to the Go scan path also run a small offline fixture against the bundled worker. It checks the module inventory, the search for commands and the rejection of wrong module archives. It also rejects compiler downloads and requests that Safari would block. Packaging changes and deployments build the full site and run the same fixture once. The CoreDNS demo uses a saved SBOM. CI never builds CoreDNS.
 
 Changes to site inputs on `main` deploy `browser/dist`. Open `demo.html#findings` for lockfile scans or `demo.html?build#findings` for browser builds.

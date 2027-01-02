@@ -114,6 +114,7 @@ test('a dev-only peer is omitted only when every importer reaching the snapshot 
   assert.equal(workspacePins(plan(shared), 'packages/one').has('tool@3.0.0'), true)
 })
 
+const unavailable = /failed with HTTP 503/u
 const missing = /Missing pnpm snapshot/u
 test('a missing production edge cannot silently shrink a workspace SBOM', () => {
   const project = plan(lock.replace('base@2.0.0: {}', 'base@3.0.0: {}'))
@@ -156,6 +157,41 @@ test('verified production archives retain nested package and native addon eviden
       'tool.jar',
     ],
   )
+})
+
+test('a failed download stops the queue and the running downloads', async () => {
+  const groups = new Map(
+    Array.from({ length: 40 }, (_, index) => {
+      const name = `tool-${String(index)}`
+      const pin = { version: '3.0.0', url: `https://registry.npmjs.org/${name}`, sha512: '' }
+      return [name, { name, pin, dirs: [`node_modules/${name}`] }]
+    }),
+  )
+  const original = globalThis.fetch
+  let started = 0
+  let aborted = 0
+  globalThis.fetch = async (_, init) => {
+    started++
+    if (started === 16) {
+      return new Response(null, { status: 503 })
+    }
+    return await new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => {
+        aborted++
+        reject(new DOMException('Aborted', 'AbortError'))
+      })
+    })
+  }
+  try {
+    await assert.rejects(
+      productionFiles(groups, 'pnpm', () => {}),
+      unavailable,
+    )
+    assert.equal(aborted, 15)
+    assert.equal(started, 16)
+  } finally {
+    globalThis.fetch = original
+  }
 })
 
 test('pnpm production archives keep bundle evidence and the script paired with a source map', async () => {

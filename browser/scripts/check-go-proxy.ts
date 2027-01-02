@@ -2,10 +2,12 @@
 // preflights an explicit User-Agent, which the Go proxy does not allow.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
+import { checkGoList } from './check-go-list.ts'
 import { buildScanner, buildToolchains } from './pilot-wasm.ts'
 
 // Worker-only PRs reuse the script bundle and need no guest image or runtime downloads.
@@ -34,6 +36,12 @@ const dependency = new Map([
   ['go.mod', 'module example.org/demo\n'],
   ['demo.go', 'package demo\n'],
 ])
+// Module mode cannot load a root package named like a standard one.
+const log = new Map([
+  ['go.mod', 'module log\n\ngo 1.26\n'],
+  ['main.go', 'package main\nfunc main() {}\n'],
+  ['cmd/tool/main.go', 'package main\nfunc main() {}\n'],
+])
 const requests: Request[] = []
 globalThis.fetch = async (input, init) => {
   const url = input instanceof Request ? input.url : String(input)
@@ -61,7 +69,9 @@ globalThis.fetch = async (input, init) => {
       Origin: { VCS: 'git', URL: 'https://github.com/example/demo', Hash: sha },
     })
   }
-  const repo = pathname.split('/').includes('app') ? app : dependency
+  const names = pathname.split('/')
+  const project = names.includes('log') ? log : app
+  const repo = names.includes('demo') ? dependency : project
   if (origin === 'https://api.github.com') {
     if (pathname.endsWith('/commits/HEAD')) {
       return Response.json({
@@ -87,7 +97,7 @@ globalThis.fetch = async (input, init) => {
   }
   throw new Error(`Unexpected download: ${url}`)
 }
-const result = Promise.withResolvers<BuildResult>()
+let result = Promise.withResolvers<BuildResult>()
 const checkpoints: number[] = []
 Object.assign(globalThis, {
   location: worker,
@@ -101,13 +111,18 @@ Object.assign(globalThis, {
     }
   },
 })
-await import(worker.href)
-globalThis.dispatchEvent(
-  new MessageEvent('message', {
-    data: { repository: 'example/app', directory: '', entry: '', ref: '', scripts: 'auto' },
-  }),
-)
-const [output] = (await result.promise).outputs
+async function scan(name: string) {
+  // Each worker answers a single request. Bun 1.4 ignores a query in the import.
+  Reflect.deleteProperty(createRequire(import.meta.url).cache, fileURLToPath(worker))
+  await import(worker.href)
+  globalThis.dispatchEvent(
+    new MessageEvent('message', {
+      data: { repository: `example/${name}`, directory: '', entry: '', ref: '', scripts: 'auto' },
+    }),
+  )
+  return (await result.promise).outputs[0]
+}
+const output = await scan('app')
 assert.ok(checkpoints.length > 1, 'Expected progress during checkout and scanning')
 assert.ok(checkpoints.every((value, i) => value >= (checkpoints[i - 1] ?? 0) && value < 100))
 assert.equal(output?.artifact.name, 'app.buildinfo.elf')
@@ -117,4 +132,9 @@ assert.ok(requests.length > 0)
 for (const request of requests) {
   assert.equal(request.headers.has('User-Agent'), false, request.url)
 }
+result = Promise.withResolvers<BuildResult>()
+const other = await scan('log')
+assert.ok(other)
+assert.ok((await other.artifact.text()).includes('path\tlog/cmd/tool\n'))
 process.stdout.write('Verified the scan-only Go artifact and module inventory.\n')
+await checkGoList()

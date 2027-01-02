@@ -155,16 +155,17 @@ async function goBuild(
   }
   // With no builder command the runtime may copy a missing prebuilt file.
   // Describe that file to the native shim without building or executing it.
-  const args = command ?? [
+  let args = command ?? [
     'build',
     '-trimpath',
     '-o',
     plan?.binary ?? '/s/app',
     files.has('/s/vendor/modules.txt') ? '-mod=vendor' : '-mod=readonly',
   ]
+  const build = args
   async function select(entry: string) {
     if (!command) {
-      args.push(entry)
+      args = [...build, entry]
     }
     const query = await helper(module, 'go-list', encode.encode(JSON.stringify(args)))
     return array(parse(decoder.decode(query))).map((arg) => string(arg))

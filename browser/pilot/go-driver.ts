@@ -35,6 +35,20 @@ export function loadDriver(directory: string): GoDriver {
   return { directory, module, library }
 }
 
+const COMMANDS = '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}'
+
+// Without modules, Go also lists the commands of nested modules.
+function inNestedModule(dir: string, files: ReadonlyMap<string, Uint8Array>) {
+  let parent = dir
+  while (parent.startsWith('/s/')) {
+    if (files.has(`${parent}/go.mod`)) {
+      return true
+    }
+    parent = parent.slice(0, parent.lastIndexOf('/'))
+  }
+  return false
+}
+
 // A Dockerfile supplies the exact query. For a missing prebuilt command or
 // a standalone module, let this same SDK discover the Linux main package.
 export async function goList(
@@ -99,43 +113,61 @@ export async function goList(
     GOPROXY: vendor ? 'off' : 'https://proxy.golang.org',
     GOVCS: '*:off',
     GOTELEMETRY: 'off',
+    // Skip the walk that makes each downloaded module read-only.
+    GOFLAGS: '-modcacherw',
+  }
+  const go = async (args: string[], environment: Record<string, string>, failure: string) => {
+    trace = ''
+    listing = ''
+    const status = await runTool(module, ['go', ...args], environment)
+    trace += decoder.decode()
+    listing += stdout.decode()
+    if (status !== 0) {
+      throw new Error(trace.trim() || failure)
+    }
+    return listing
+  }
+  const resolve = async (query: string[]) => {
+    log('Resolving the Go dependency graph for Linux amd64', 42)
+    const output = await go(query, env, 'Could not resolve Go dependencies.')
+    const downloads = disk.get('/modules/cache/download')?.entries
+    return { output, downloaded: (downloads?.size ?? 0) > 0 }
   }
   try {
-    let query: string[]
     if (Array.isArray(selection)) {
-      query = selection
-    } else {
-      log('Finding Go commands for Linux amd64', 39)
-      const list = [
-        'go',
-        'list',
-        '-e',
-        '-find',
-        '-buildvcs=false',
-        vendor ? '-mod=vendor' : '-mod=readonly',
-        '-f',
-        '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}',
-        '.',
-        './cmd/...',
-      ]
-      const status = await runTool(module, list, env)
-      trace += decoder.decode()
-      if (status !== 0) {
-        throw new Error(trace.trim() || 'Could not list Go packages.')
-      }
-      query = await selection.select(
-        mainPackage(listing + stdout.decode(), selection.requireSingle),
+      return await resolve(selection)
+    }
+    log('Finding Go commands for Linux amd64', 39)
+    const find = async (environment: Record<string, string>, ...flags: string[]) => {
+      const list = ['list', '-e', '-find', '-buildvcs=false', ...flags, '-f', COMMANDS]
+      const output = await go(
+        [...list, '.', './cmd/...'],
+        environment,
+        'Could not list Go packages.',
       )
-      trace = ''
-      listing = ''
+      const commands = output.split('\n').filter((dir) => !inNestedModule(dir, files))
+      return mainPackage(commands.join('\n'), selection.requireSingle)
     }
-    log('Resolving the Go dependency graph for Linux amd64', 42)
-    const status = await runTool(module, ['go', ...query], env)
-    if (status !== 0) {
-      throw new Error((trace + decoder.decode()).trim() || 'Could not resolve Go dependencies.')
+    const findInModule = async () => await find(env, vendor ? '-mod=vendor' : '-mod=readonly')
+    let entry: string
+    try {
+      // Module mode would resolve the module graph, which the query below repeats.
+      entry = await find({ ...env, GO111MODULE: 'off' })
+    } catch {
+      // Only module mode reports a go.mod or vendor directory that Go cannot use.
+      return await resolve(await selection.select(await findInModule()))
     }
-    const downloads = disk.get('/modules/cache/download')?.entries
-    return { output: listing + stdout.decode(), downloaded: (downloads?.size ?? 0) > 0 }
+    const query = await selection.select(entry)
+    try {
+      return await resolve(query)
+    } catch (error) {
+      // Module mode leaves out a command whose import path another module also provides.
+      const other = await findInModule()
+      if (other === entry) {
+        throw error
+      }
+      return await resolve(await selection.select(other))
+    }
   } finally {
     Object.assign(globalThis, saved)
     Reflect.deleteProperty(globalThis, 'bomscanReadOrigin')
