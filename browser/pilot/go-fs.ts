@@ -1,4 +1,3 @@
-import { sha256 } from './inputs.ts'
 import { inflate } from './zip.ts'
 
 // In-memory callback interface for the Go driver’s syscall/js filesystem.
@@ -31,13 +30,28 @@ export function file(data: Uint8Array): FileData {
   return { inode: ++inode, data, size: data.length }
 }
 
-async function expand(data: Uint8Array, size: number, deflated: boolean) {
+export async function expand(
+  data: Uint8Array,
+  size: number,
+  deflated: boolean,
+): Promise<Uint8Array<ArrayBuffer>> {
   const copy = data.slice()
   const bytes = deflated ? await inflate(copy) : copy
   if (bytes.length !== size) {
     throw new Error('Unexpected size of a compressed file.')
   }
   return bytes
+}
+
+/** Where the data of a ZIP entry starts, read from its local header. */
+export function zipBody(zip: Uint8Array, header: number): number | undefined {
+  if (header < 0 || header + 30 > zip.length) {
+    return undefined
+  }
+  const view = new DataView(zip.buffer, zip.byteOffset + header, 30)
+  return view.getUint32(0, true) === 0x04_03_4b_50
+    ? header + 30 + view.getUint16(26, true) + view.getUint16(28, true)
+    : undefined
 }
 
 function stat(info: FileData | undefined, done: Reply): void {
@@ -108,16 +122,17 @@ export function mount(
     mountZip(
       archive: string,
       name: string,
-      offset: number,
+      header: number,
       length: number,
       size: number,
       deflated: boolean,
     ) {
       const zip = files.get(archive)
+      const offset = zip && zipBody(zip.data, header)
       if (
         !zip ||
+        offset === undefined ||
         files.has(name) ||
-        offset < 0 ||
         offset + length > zip.size ||
         (!deflated && length !== size)
       ) {
@@ -125,24 +140,6 @@ export function mount(
       }
       register(name, { ...file(zip.data.subarray(offset, offset + length)), size, deflated })
       return true
-    },
-    // Returns an error instead of rejecting for the Go caller.
-    async hashZip(
-      archive: string,
-      entries: [offset: number, length: number, size: number, deflated: boolean][],
-    ) {
-      try {
-        const zip = files.get(archive)?.data ?? new Uint8Array()
-        const sums: Promise<string>[] = []
-        for (const [offset, length, size, deflated] of entries) {
-          const data = zip.subarray(offset, offset + length)
-          // oxlint-disable-next-line no-await-in-loop -- keep few expanded files in memory.
-          sums.push(sha256(await expand(data, size, deflated)))
-        }
-        return await Promise.all(sums)
-      } catch (error) {
-        return error
-      }
     },
     stat: byName,
     lstat: byName,
@@ -248,6 +245,22 @@ export function mount(
       const dir = files.get(resolve(path))?.entries
       if (dir) {
         done(null, [...dir])
+      } else {
+        done({ code: 'ENOTDIR' })
+      }
+    },
+    // For the patched Go SDK, which otherwise calls lstat for every name.
+    readdirTypes(path: string, done: Reply) {
+      const dir = resolve(path)
+      const names = files.get(dir)?.entries
+      if (names) {
+        const parent = dir === '/' ? '' : dir
+        done(
+          null,
+          Array.from(names, (name) =>
+            files.get(`${parent}/${name}`)?.entries ? `${name}/` : name,
+          ),
+        )
       } else {
         done({ code: 'ENOTDIR' })
       }

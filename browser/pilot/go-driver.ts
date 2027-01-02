@@ -1,5 +1,7 @@
 import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
+import { hashPool } from './go-hash.ts'
+import type { ZipEntry } from './go-hash.ts'
 import { readOrigin } from './go-origin.ts'
 import { runTool } from './go-tool.ts'
 import type { BuildLog } from './messages.ts'
@@ -35,6 +37,20 @@ export function loadDriver(directory: string): GoDriver {
   return { directory, module, library }
 }
 
+const COMMANDS = '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}'
+
+// Without modules, Go also lists the commands of nested modules.
+function inNestedModule(dir: string, files: ReadonlyMap<string, Uint8Array>) {
+  let parent = dir
+  while (parent.startsWith('/s/')) {
+    if (files.has(`${parent}/go.mod`)) {
+      return true
+    }
+    parent = parent.slice(0, parent.lastIndexOf('/'))
+  }
+  return false
+}
+
 // A Dockerfile supplies the exact query. For a missing prebuilt command or
 // a standalone module, let this same SDK discover the Linux main package.
 export async function goList(
@@ -68,7 +84,16 @@ export async function goList(
       log(chunk.trim())
     }
   })
+  const pool = hashPool()
   Object.assign(globalThis, {
+    // Returns an error instead of rejecting for the Go caller.
+    async bomscanHashZip(archive: string, headers: ZipEntry[]) {
+      try {
+        return await pool.hash(disk.get(archive)?.data ?? new Uint8Array(), headers)
+      } catch (error) {
+        return error
+      }
+    },
     async bomscanReadOrigin(url: string, hash: string, subdir: string) {
       const source = subdir ? `${url}/${subdir}` : url
       log(`Fetching module source from ${source} at ${hash.slice(0, 12)}`)
@@ -99,6 +124,8 @@ export async function goList(
     GOPROXY: vendor ? 'off' : 'https://proxy.golang.org',
     GOVCS: '*:off',
     GOTELEMETRY: 'off',
+    // Skip the walk that makes each downloaded module read-only.
+    GOFLAGS: '-modcacherw',
   }
   try {
     let query: string[]
@@ -106,26 +133,28 @@ export async function goList(
       query = selection
     } else {
       log('Finding Go commands for Linux amd64', 39)
-      const list = [
-        'go',
-        'list',
-        '-e',
-        '-find',
-        '-buildvcs=false',
-        vendor ? '-mod=vendor' : '-mod=readonly',
-        '-f',
-        '{{if and (eq .Name "main") .GoFiles}}{{.Dir}}{{end}}',
-        '.',
-        './cmd/...',
-      ]
-      const status = await runTool(module, list, env)
-      trace += decoder.decode()
-      if (status !== 0) {
-        throw new Error(trace.trim() || 'Could not list Go packages.')
+      const find = async (environment: Record<string, string>, ...flags: string[]) => {
+        trace = ''
+        listing = ''
+        const list = ['go', 'list', '-e', '-find', '-buildvcs=false', ...flags, '-f', COMMANDS]
+        const status = await runTool(module, [...list, '.', './cmd/...'], environment)
+        trace += decoder.decode()
+        listing += stdout.decode()
+        if (status !== 0) {
+          throw new Error(trace.trim() || 'Could not list Go packages.')
+        }
+        const commands = listing.split('\n').filter((dir) => !inNestedModule(dir, files))
+        return mainPackage(commands.join('\n'), selection.requireSingle)
       }
-      query = await selection.select(
-        mainPackage(listing + stdout.decode(), selection.requireSingle),
-      )
+      let entry: string
+      try {
+        // Module mode would resolve the module graph, which the query below repeats.
+        entry = await find({ ...env, GO111MODULE: 'off' })
+      } catch {
+        // Only module mode reports a go.mod or vendor directory that Go cannot use.
+        entry = await find(env, vendor ? '-mod=vendor' : '-mod=readonly')
+      }
+      query = await selection.select(entry)
       trace = ''
       listing = ''
     }
@@ -139,5 +168,7 @@ export async function goList(
   } finally {
     Object.assign(globalThis, saved)
     Reflect.deleteProperty(globalThis, 'bomscanReadOrigin')
+    Reflect.deleteProperty(globalThis, 'bomscanHashZip')
+    pool.close()
   }
 }

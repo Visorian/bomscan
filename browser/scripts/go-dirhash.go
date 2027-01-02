@@ -26,11 +26,7 @@ func hashNative(archive string) (string, error) {
 		if strings.Contains(file.Name, "\n") || (file.Method != zip.Deflate && file.Method != zip.Store) {
 			return "", fmt.Errorf("dirhash: unsupported ZIP entry %q", file.Name)
 		}
-		offset, err := file.DataOffset()
-		if err != nil {
-			return "", err
-		}
-		entries[i] = []any{offset, file.CompressedSize64, file.UncompressedSize64, file.Method == zip.Deflate}
+		entries[i] = []any{file.HeaderOffset(), file.CompressedSize64, file.UncompressedSize64, file.Method == zip.Deflate}
 	}
 	result := make(chan js.Value, 1)
 	done := js.FuncOf(func(_ js.Value, args []js.Value) any {
@@ -38,8 +34,15 @@ func hashNative(archive string) (string, error) {
 		return nil
 	})
 	defer done.Release()
-	js.Global().Get("fs").Call("hashZip", archive, entries).Call("then", done, done)
+	js.Global().Call("bomscanHashZip", archive, entries).Call("then", done, done)
 	sums := <-result
+	if sums.IsNull() {
+		for _, file := range files {
+			if _, err := file.DataOffset(); err != nil {
+				return "", err
+			}
+		}
+	}
 	if !sums.InstanceOf(js.Global().Get("Array")) {
 		return "", fmt.Errorf("dirhash: %s", sums.Call("toString").String())
 	}

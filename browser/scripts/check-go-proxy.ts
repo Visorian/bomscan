@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
+import { checkGoList } from './check-go-list.ts'
 import { buildScanner, buildToolchains } from './pilot-wasm.ts'
 
 // Worker-only PRs reuse the script bundle and need no guest image or runtime downloads.
@@ -118,3 +119,4 @@ for (const request of requests) {
   assert.equal(request.headers.has('User-Agent'), false, request.url)
 }
 process.stdout.write('Verified the scan-only Go artifact and module inventory.\n')
+await checkGoList()
