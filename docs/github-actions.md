@@ -2,15 +2,15 @@
 
 Bomscan can scan the image your workflow pushes, or the Dockerfile if it pushes none.
 
-| Your workflow                                            | Use                                             |
-| -------------------------------------------------------- | ----------------------------------------------- |
-| Pushes an image to a registry                            | The [`image-sbom` action](image-sbom-action.md) |
-| Pushes no image                                          | [Scan the Dockerfile](#scan-the-dockerfile)     |
-| Pushes no image, and the scan takes longer than a minute | [Keep the cache](#keep-the-cache)               |
+| Your workflow                                                                                     | Use                                             |
+| ------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Pushes an image to a registry                                                                     | The [`image-sbom` action](image-sbom-action.md) |
+| Pushes no image                                                                                   | [Scan the Dockerfile](#scan-the-dockerfile)     |
+| Pushes no image, the scan takes longer than a minute, and the longest step runs before `COPY . .` | [Keep the cache](#keep-the-cache)               |
 
 The action is the shortest setup and the fastest scan, because it reads the finished image and builds nothing. A Dockerfile scan can find more. Rust executables do not list all their crates, so the scan of the Atuin image finds 107 packages and the scan of its Dockerfile more than 500.
 
-Both workflows below run the `RUN` steps of your Dockerfile on the runner. They need a Linux x64 runner. Add `--file`, `--target` or `--build-arg KEY=VALUE` to the scan if your build needs them. [Limits and trust](engine.md#computed-image-sboms) lists the Dockerfile instructions the engine doesn't support.
+Both workflows below run the `RUN` steps of your Dockerfile on the runner. For most Go and Rust programs the engine [lists the packages instead of compiling](engine.md#inventory-boundary), so a scan does less work than `docker build`. They need a Linux x64 runner that is deleted after the job, as GitHub's own runners are, because the `sysctl` line turns off an AppArmor restriction for the whole machine. Add `--file`, `--target` or `--build-arg KEY=VALUE` to the scan if your build needs them. [Limits and trust](engine.md#computed-image-sboms) lists the Dockerfile instructions the engine doesn't support.
 
 ## Scan the Dockerfile
 

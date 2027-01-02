@@ -5,7 +5,7 @@
 Choose the integration by what the CI does:
 
 - It pushes an image to a registry: use the `image-sbom` action on the pushed digest. It needs no cache and builds nothing.
-- It pushes no image: scan the Dockerfile with the short workflow from the GitHub Actions guide. If that scan takes longer than a minute, use the guide's second workflow, which keeps the engine's cache between runs.
+- It pushes no image: scan the Dockerfile with the short workflow from the GitHub Actions guide. If that scan takes longer than a minute and its longest step runs before `COPY . .`, use the guide's second workflow, which keeps the engine's cache between runs.
 - It is not GitHub Actions: run `bomscan-engine build` or `bomscan-engine sbom` as the CI integration guide describes.
 
 Copy the workflows from the guides. They pin the current release and the commit of each action.
