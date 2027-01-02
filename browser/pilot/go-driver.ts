@@ -1,7 +1,5 @@
 import { file, mount, resolvePath } from './go-fs.ts'
 import type { FileData } from './go-fs.ts'
-import { hashPool } from './go-hash.ts'
-import type { ZipEntry } from './go-hash.ts'
 import { readOrigin } from './go-origin.ts'
 import { runTool } from './go-tool.ts'
 import type { BuildLog } from './messages.ts'
@@ -84,16 +82,7 @@ export async function goList(
       log(chunk.trim())
     }
   })
-  const pool = hashPool()
   Object.assign(globalThis, {
-    // Returns an error instead of rejecting for the Go caller.
-    async bomscanHashZip(archive: string, headers: ZipEntry[]) {
-      try {
-        return await pool.hash(disk.get(archive)?.data ?? new Uint8Array(), headers)
-      } catch (error) {
-        return error
-      }
-    },
     async bomscanReadOrigin(url: string, hash: string, subdir: string) {
       const source = subdir ? `${url}/${subdir}` : url
       log(`Fetching module source from ${source} at ${hash.slice(0, 12)}`)
@@ -168,7 +157,5 @@ export async function goList(
   } finally {
     Object.assign(globalThis, saved)
     Reflect.deleteProperty(globalThis, 'bomscanReadOrigin')
-    Reflect.deleteProperty(globalThis, 'bomscanHashZip')
-    pool.close()
   }
 }

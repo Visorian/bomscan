@@ -24,14 +24,7 @@ export async function bundleSite(out: string): Promise<void> {
 }
 
 export async function bundlePilot(out: string): Promise<void> {
-  const entries = [
-    'run',
-    'go-hash-worker',
-    'pnpm-install',
-    'source-inventory',
-    'runner',
-    'runner-worker',
-  ]
+  const entries = ['run', 'pnpm-install', 'source-inventory', 'runner', 'runner-worker']
   await Promise.all(
     entries.map(async (name) => {
       const built = await Bun.build({

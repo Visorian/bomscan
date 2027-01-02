@@ -34,7 +34,7 @@ func hashNative(archive string) (string, error) {
 		return nil
 	})
 	defer done.Release()
-	js.Global().Call("bomscanHashZip", archive, entries).Call("then", done, done)
+	js.Global().Get("fs").Call("hashZip", archive, entries).Call("then", done, done)
 	sums := <-result
 	if sums.IsNull() {
 		for _, file := range files {
@@ -42,6 +42,7 @@ func hashNative(archive string) (string, error) {
 				return "", err
 			}
 		}
+		return "", zip.ErrFormat
 	}
 	if !sums.InstanceOf(js.Global().Get("Array")) {
 		return "", fmt.Errorf("dirhash: %s", sums.Call("toString").String())

@@ -1,3 +1,4 @@
+import { sha256 } from './inputs.ts'
 import { inflate } from './zip.ts'
 
 // In-memory callback interface for the Go driver’s syscall/js filesystem.
@@ -30,11 +31,7 @@ export function file(data: Uint8Array): FileData {
   return { inode: ++inode, data, size: data.length }
 }
 
-export async function expand(
-  data: Uint8Array,
-  size: number,
-  deflated: boolean,
-): Promise<Uint8Array<ArrayBuffer>> {
+async function expand(data: Uint8Array, size: number, deflated: boolean) {
   const copy = data.slice()
   const bytes = deflated ? await inflate(copy) : copy
   if (bytes.length !== size) {
@@ -44,7 +41,7 @@ export async function expand(
 }
 
 /** Where the data of a ZIP entry starts, read from its local header. */
-export function zipBody(zip: Uint8Array, header: number): number | undefined {
+function zipBody(zip: Uint8Array, header: number): number | undefined {
   if (header < 0 || header + 30 > zip.length) {
     return undefined
   }
@@ -140,6 +137,29 @@ export function mount(
       }
       register(name, { ...file(zip.data.subarray(offset, offset + length)), size, deflated })
       return true
+    },
+    // Returns an error instead of rejecting for the Go caller, and null if an
+    // entry has no local header.
+    async hashZip(
+      archive: string,
+      entries: [header: number, length: number, size: number, deflated: boolean][],
+    ) {
+      try {
+        const zip = files.get(archive)?.data ?? new Uint8Array()
+        const sums: Promise<string>[] = []
+        for (const [header, length, size, deflated] of entries) {
+          const offset = zipBody(zip, header)
+          if (offset === undefined) {
+            return null
+          }
+          const data = zip.subarray(offset, offset + length)
+          // oxlint-disable-next-line no-await-in-loop -- keep few expanded files in memory.
+          sums.push(sha256(await expand(data, size, deflated)))
+        }
+        return await Promise.all(sums)
+      } catch (error) {
+        return error
+      }
     },
     stat: byName,
     lstat: byName,
