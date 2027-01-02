@@ -2,6 +2,7 @@
 // esbuild archive comes from the network, because its checksum pins the original.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import type { BuildMessage, BuildResult } from '../pilot/messages.ts'
@@ -97,7 +98,6 @@ globalThis.fetch = async (input, init) => {
 
 let result = Promise.withResolvers<BuildResult>()
 let messages: string[] = []
-let scans = 0
 Object.assign(globalThis, {
   location: worker,
   postMessage(message: BuildMessage) {
@@ -115,9 +115,10 @@ for (const name of ['Suspending', 'promising']) {
 }
 
 // The worker script accepts one scan. Import it again for the next one, which then
-// runs with the globals that the last one left.
+// runs with the globals that the last one left. Bun 1.4 ignores a query in the import.
 async function scan(name: string) {
-  await import(`${worker.href}?${name}-${String(++scans)}`)
+  Reflect.deleteProperty(createRequire(import.meta.url).cache, fileURLToPath(worker))
+  await import(worker.href)
   result = Promise.withResolvers()
   messages = []
   globalThis.dispatchEvent(
