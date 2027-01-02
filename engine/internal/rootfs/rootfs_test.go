@@ -446,6 +446,25 @@ func TestCopyOfASocket(t *testing.T) {
 	}
 }
 
+func TestWildcardDirectoryBesideOtherFiles(t *testing.T) {
+	source, dest := t.TempDir(), t.TempDir()
+	if err := errors.Join(
+		os.Mkdir(filepath.Join(source, "app"), 0o755),
+		os.WriteFile(filepath.Join(source, "app", "package.json"), nil, 0o644),
+		os.WriteFile(filepath.Join(source, "README.md"), nil, 0o644),
+		os.Symlink("README.md", filepath.Join(source, "link")),
+		unix.Mknod(filepath.Join(source, "socket"), unix.S_IFSOCK|0o600, 0),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := Copy(t.Context(), source, dest, Sources{Paths: []string{"/*/package.json"}}, "/out/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "out", "package.json")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCopyFromLayersRejectsLowerLayerSymlinkEscape(t *testing.T) {
 	hostSecretDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(hostSecretDir, "sub"), 0o755); err != nil {

@@ -1342,10 +1342,14 @@ func ExpandGlob(f *FS, pattern string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			dir, err := f.Root.Open(resolved)
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			info, err := f.Root.Lstat(resolved)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && !info.IsDir() {
 				continue
 			}
+			if err != nil {
+				return nil, err
+			}
+			dir, err := f.Root.Open(resolved)
 			if err != nil {
 				return nil, err
 			}
