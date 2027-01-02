@@ -179,7 +179,7 @@ export async function productionFiles(
     }
   }
 
-  await Promise.all(Array.from({ length: Math.min(groups.size, root ? 3 : 6) }, worker))
+  await Promise.all(Array.from({ length: Math.min(groups.size, root ? 3 : 16) }, worker))
   if (rootManifest) {
     outputs.set(rootManifest.path, rootManifest.bytes)
   }
