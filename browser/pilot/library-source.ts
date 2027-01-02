@@ -148,20 +148,24 @@ export function lockedLibrary(
   }
 }
 
-/** Bundle the source entries if there are any. Otherwise, or if that fails, run the script. */
+/** Bundle the source entries if there are any. Otherwise, or if that fails, run the script.
+ * Without a script, a failed bundle ends the scan. */
 export async function sourceFirst<T, U>(
   entries: readonly string[],
   bundle: () => Promise<T>,
-  script: () => Promise<U>,
+  script: (() => Promise<U>) | undefined,
   log: BuildLog,
 ): Promise<{ bundle?: T; generated?: U }> {
   if (entries.length > 0) {
     try {
       return { bundle: await bundle() }
     } catch (error) {
+      if (!script) {
+        throw error
+      }
       const reason = error instanceof Error ? error.message : String(error)
       log(`Could not bundle ${entries.join(', ')}. Running the build script. ${reason}`)
     }
   }
-  return { generated: await script() }
+  return script ? { generated: await script() } : {}
 }

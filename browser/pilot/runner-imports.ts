@@ -3,8 +3,14 @@ import type { KernelHandle, MemoryFs } from 'unkernel/web'
 import { array, fields, optional, parse, string } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import { PACKAGE, registryPin } from './javascript-npm.ts'
-import { compiler, javascriptPlan } from './javascript.ts'
+import { javascriptPlan } from './javascript.ts'
 import { pnpmLockDocument } from './pnpm-lock.ts'
+
+const compiler = {
+  url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
+  sha512:
+    'pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==',
+}
 
 type Imports = Map<string, { specifier: string; version: string; paths: string[] }>
 const packageName = /^((?:@[^/]+\/)?[^/]+)/u

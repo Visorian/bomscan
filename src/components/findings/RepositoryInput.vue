@@ -277,8 +277,8 @@ function scanBinary(event: Event): void {
     </fieldset>
     <p v-if="problem" :id="`${id}-problem`" class="error" role="alert">{{ problem }}</p>
     <p v-if="buildMode && !jspi" class="repository-input-hint">
-      <AppIcon name="warning" />This browser can build Python, Rust and Go projects, but not bundle
-      JavaScript.
+      <AppIcon name="warning" />This browser can bundle JavaScript source, but not run build scripts
+      or rebuild runtime images.
     </p>
     <p v-if="buildMode" :id="`${id}-scripts`" class="repository-input-hint">
       {{

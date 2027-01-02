@@ -317,3 +317,11 @@ test('runs the script only without a source entry or after its bundle fails', as
     'Could not bundle src/index.ts. Running the build script. Could not resolve "./generated"',
   ])
 })
+
+const GENERATED = /Could not resolve "\.\/generated"/u
+test('without a guest for the script, bundles the source and reports why that failed', async () => {
+  const entries = ['src/index.ts']
+  assert.deepEqual(await sourceFirst(entries, bundle, undefined, assert.fail), { bundle: 'bundle' })
+  assert.deepEqual(await sourceFirst([], bundle, undefined, assert.fail), {})
+  await assert.rejects(sourceFirst(entries, broken, undefined, assert.fail), GENERATED)
+})

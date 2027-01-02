@@ -25,7 +25,7 @@ For a higher GitHub API limit on lockfile scans, enter a personal access token i
 
 ## Browser builds
 
-Browser builds require a secure context, WebAssembly and web workers. Bundling JavaScript or TypeScript, running project scripts and reconstructing runtime images also require WebAssembly JSPI. The first Go scan downloads about 42 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
+Browser builds require a secure context, WebAssembly and web workers. Running project scripts and reconstructing runtime images also require WebAssembly JSPI, because both use a Linux guest. Bundling JavaScript or TypeScript from source does not. The first Go scan downloads about 42 MiB for the scanner, Go driver and standard library. If a mobile browser reloads the tab, try a desktop with several GB of available memory. Large projects can download more than a gigabyte of dependencies and take several minutes.
 
 1. In **Findings**, choose **Build** and enter a public GitHub URL or `owner/repository`.
 2. To change the defaults, open **Build options**. You can specify a branch, tag or commit, a directory and an entry point. For a nested Go module, set the directory to the module root.
@@ -40,7 +40,7 @@ The list beside **Build** selects whether Bomscan runs the project's build scrip
 | **Fast scan**           | Skipped if Bomscan can read the source or the final image stage instead       | Dependencies bundled into generated files, if it skips the script                                                           |
 | **No scripts**          | Never runs                                                                    | Dependencies bundled into generated files, and the final Dockerfile stage of JavaScript projects                            |
 
-If the guest cannot run the script, **Full build** scans the project like **Fast scan**. If the script starts and fails, the scan stops. An entry point always replaces the script. In a browser without WebAssembly JSPI, the list starts on **Fast scan**.
+If the guest cannot run the script, **Full build** scans the project like **Fast scan**. If the script starts and fails, the scan stops. An entry point always replaces the script. In a browser without WebAssembly JSPI, the list starts on **Fast scan**. That browser can bundle the source of a library, but the scan stops if this fails, because no script can run instead.
 
 Each result names what it covers. **Build output** contains the files that the script generated. **External dependencies** lists runtime packages that the output can import without containing them. **Runtime files** covers the reconstructed final Dockerfile stage. **Go modules** covers the Go program. **Declared dependencies** names a lockfile. **Source bundle** is Bomscan's own bundle of the source and can differ from the published files. Scans saved by earlier versions show only their file names and have no script warning until they are built again.
 
@@ -112,9 +112,9 @@ When the final stage copies Next.js standalone output, the guest can install a s
 
 If a traced Windows executable has no resources or managed code, the browser reports the executable name with an unknown version and counts each npm installation separately, as the native Syft scan does. Other Windows executables can stop the scan.
 
-For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, Bomscan uses esbuild in the offline guest. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
+For other JavaScript projects that declare Next.js and have routes under `app`, `pages`, `src/app` or `src/pages`, Bomscan runs esbuild in the tab. It follows local imports from route entries, emits shared chunks and source maps, and builds other detected entries. It skips the project scripts, type checks, code generation and page rendering. The tar is for inspecting compiled code. It cannot serve the production app.
 
-With a supported pnpm v9 lock and an exact pnpm version, the guest uses Bun to read the lock. The tab verifies the packages and esbuild bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **No scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
+With a supported pnpm v9 lock and an exact pnpm version, the tab reads the lock, verifies the packages and bundles reachable dependencies. This path does not download the pnpm executable. Next.js and unresolved `@/` and `~/` imports stay external. With other locks or **No scripts**, route bundles leave npm imports external. See `routes.json` in the archive for esbuild’s input and output graph.
 
 The archive's CycloneDX document lists what Bomscan detected in the files. A bundle with no embedded dependencies may produce an empty inventory. A separate lockfile download and `*.lock.cdx.json` cover declared packages, including development dependencies. Neither document describes the original Dockerfile image. Choose **Full build** for the project’s own build when supported.
 

@@ -1,4 +1,4 @@
-import { unquote } from '../../server/pnpm-lock.ts'
+import { readLayout, unquote } from '../../server/pnpm-lock.ts'
 import { array, fields, optional, string } from '../../shared/json.ts'
 
 const DOCUMENT_SEPARATOR = /^---[ \t]*$/mu
@@ -52,6 +52,51 @@ export function unwrapPnpmLock(parsed: unknown): unknown {
 
 export function pnpmLockDocument(parsed: unknown): ReadonlyMap<string, unknown> {
   return fields(unwrapPnpmLock(parsed))
+}
+
+const INLINE =
+  /(?<key>[^\s:,{}'"]+): (?<value>'(?:[^']|'')*'|"(?:[^"\\]|\\.)*"|[^,{}'"][^,{}]*)(?:, |\}$)/gu
+
+// The lockfile reader leaves inline mappings such as `resolution` as text.
+function inlineMapping(text: string) {
+  if (!text.startsWith('{') || !text.endsWith('}')) {
+    return text
+  }
+  const entries = [...text.slice(1).matchAll(INLINE)]
+  const length = entries.reduce((total, [entry]) => total + entry.length, 1)
+  if (text !== '{}' && length !== text.length) {
+    return text
+  }
+  return Object.fromEntries(
+    entries.map(({ groups }) => [groups?.['key'] ?? '', unquote(groups?.['value'] ?? '')]),
+  )
+}
+
+type Mapping = NonNullable<ReturnType<typeof readLayout>>['document']
+interface Plain {
+  [key: string]: string | Plain
+}
+function plain(mapping: Mapping): Plain {
+  return Object.fromEntries(
+    [...mapping].map(([key, value]) => [
+      key,
+      typeof value === 'string' ? inlineMapping(value) : plain(value),
+    ]),
+  )
+}
+
+/** Parse the text of a pnpm-lock.yaml. Inline lists stay text, which `compatible` reads. */
+export function parsePnpmLock(text: string): unknown {
+  const documents = text.split(DOCUMENT_SEPARATOR).filter((part) => part.trim() !== '')
+  return unwrapPnpmLock(
+    documents.map((document) => {
+      const layout = readLayout(document)
+      if (!layout) {
+        throw new Error('Could not read the pnpm lockfile.')
+      }
+      return plain(layout.document)
+    }),
+  )
 }
 
 /** Return the project document slice of a single- or multi-document pnpm-lock.yaml text. */

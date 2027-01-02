@@ -1,7 +1,9 @@
-import { createKernel, MemoryFs } from 'unkernel/web'
-import type { KernelHandle } from 'unkernel/web'
+import { MemoryFs } from 'unkernel/web'
 
 import { array, fields, parse, string } from '../../shared/json.ts'
+import { bundleGraph, esbuild, loadEsbuild } from './esbuild.ts'
+import { file as diskFile, link as diskLink, resolvePath } from './go-fs.ts'
+import type { FileData } from './go-fs.ts'
 import { download } from './inputs.ts'
 import { configuredEntries } from './javascript-config.ts'
 import type { BrowserBundle } from './javascript-config.ts'
@@ -21,17 +23,11 @@ import {
 import type { Manifest, PackagePin, Registry } from './javascript-npm.ts'
 import type { BuildLog } from './messages.ts'
 import { unpackPackage } from './npm-archive.ts'
-import { buildTools, installBundlePackages, setup } from './project-script.ts'
-
-export const compiler = {
-  url: 'https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.28.2.tgz',
-  sha512:
-    'pW4AC0P3it8c7do9MVM4p51FzHzdM/TZrerurgRcHJ2WTa1VQ1CIq18xncfpBJw4ojkiZZrKW2yIBWBP92j6Ug==',
-}
+import { parsePnpmLock } from './pnpm-lock.ts'
+import { packTar } from './tar-manifests.ts'
 
 type Files = ReadonlyMap<string, Uint8Array>
 const SOURCE = '/tmp/project/source'
-const LINKS = '/tmp/project/links'
 const OUT = '/tmp/output'
 const STORE = '../../node_modules/.bun/'
 const SCRIPT = /\.[cm]?[jt]sx?$/u
@@ -340,14 +336,6 @@ function sourceBytes(data: Uint8Array, bundle?: BrowserBundle) {
   return new TextEncoder().encode(text)
 }
 
-async function command(vm: KernelHandle, file: string, args: string[], input = '') {
-  const result = await vm.exec(file, args, { input })
-  if (result.exitCode !== 0) {
-    throw new Error(result.stderr || `${file} stopped in the build guest.`)
-  }
-  return result.stdout
-}
-
 interface DependencyLink {
   name: string
   directory: string
@@ -527,14 +515,44 @@ export function loadsPackage(files: MemoryFs, directory: string, name: string): 
   })
 }
 
-// The guest creates every link itself, since it can cache a missing path on a
-// mount. Package contents land in directories it has not looked up before.
-const linkPackages = `
-while read -r target link; do
-  mkdir -p "\${link%/*}"
-  ln -s "$target" "$link"
-done
-`
+const readOnly = { read: true, write: false, truncate: false, append: false }
+
+/** Adds a tree to a disk. Both share the contents, which neither of them changes. */
+async function addTree(
+  disk: Map<string, FileData>,
+  root: string,
+  tree: MemoryFs,
+  directory = '',
+): Promise<void> {
+  await Promise.all(
+    tree.readdir(directory).map(async ({ name, type }) => {
+      const path = `${directory}/${name}`
+      if (type === 'dir') {
+        await addTree(disk, root, tree, path)
+      } else if (type === 'symlink') {
+        disk.set(root + path, diskLink(tree.readlink(path)))
+      } else {
+        const contents = tree.open(path, readOnly)
+        disk.set(root + path, diskFile(await contents.read(0, Infinity)))
+      }
+    }),
+  )
+}
+
+function packOutputs(disk: ReadonlyMap<string, FileData>) {
+  const root = `${OUT}/`
+  const outputs = [...disk]
+    .filter(([path, { entries }]) => path.startsWith(root) && !entries)
+    .map(([path, { data, size }]) => ({
+      path: path.slice(root.length),
+      bytes: data.subarray(0, size),
+    }))
+  const size = outputs.reduce((total, { bytes }) => total + bytes.length, 0)
+  if (size > 192 * 1024 ** 2) {
+    throw new Error('The JavaScript bundles exceed 192 MiB.')
+  }
+  return packTar(outputs)
+}
 
 export async function buildJS(
   files: Files,
@@ -545,7 +563,7 @@ export async function buildJS(
   const { entries, routes, aliases, groups, manifests, browser } = javascriptPlan(files, entry, log)
   const locks = lockedPackages(files)
   if (entries.length > 0) {
-    log(`Building ${entries.join(', ')} in the offline Linux guest`, 36)
+    log(`Bundling ${entries.join(', ')} with esbuild`, 36)
   }
   const src = new MemoryFs()
   for (const [path, data] of files) {
@@ -554,32 +572,16 @@ export async function buildJS(
       src.writeFile(path, sourceBytes(data, browser.get(path)))
     }
   }
-  // The guest can cache a missing path on the read-only source mount.
-  // Mount stable links up front and make later installs visible inside Linux.
-  if (mode !== 'install') {
-    for (const dir of manifests.keys()) {
-      src.writeLink(`${dir}node_modules`, `${LINKS}/${dir}node_modules`)
-    }
+  const loading = loadEsbuild()
+  void Promise.allSettled([loading])
+  if (mode === 'install') {
+    const { pnpmInstall } = await import('./pnpm-install.js')
+    const lock = parsePnpmLock(new TextDecoder().decode(files.get('pnpm-lock.yaml')))
+    await pnpmInstall(lock, src, log, SOURCE)
   }
-  const inputs = mode === 'install' ? new MemoryFs() : undefined
-  const tools = new MemoryFs()
-  const store = new MemoryFs()
-  async function loadCompiler() {
-    await unpackPackage(await download(compiler), ['esbuild'], tools)
-  }
-  // The guest boots while these fill its mounts.
-  const ready = Promise.all([loadCompiler(), inputs && buildTools(inputs)])
-  void Promise.allSettled([ready])
-  const vm = await createKernel({
-    kernel: new URL('../unkernel.wasm', location.href).href,
-    memoryMiB: inputs ? 2048 : 1024,
-    mounts: {
-      [SOURCE]: { fs: src, readOnly: true },
-      '/tmp/node_modules/.bun': { fs: store },
-      '/tools': { fs: tools, readOnly: true },
-      ...(inputs ? { '/archives': { fs: inputs, readOnly: true } } : {}),
-    },
-  })
+  const disk = new Map<string, FileData>()
+  await addTree(disk, SOURCE, src)
+  const compiler = await loading
   const installed = new Set<string>()
   const contexts = new Map<string, string>()
   const stores = new Map<string, string>()
@@ -658,18 +660,19 @@ export async function buildJS(
     dest: string,
   ) {
     log(`Verifying ${name}@${pin.version}`)
-    const path = dest.slice(STORE.length, -1)
-    await unpackPackage(archive, [path], store, (length) => {
+    const contents = new MemoryFs()
+    await unpackPackage(archive, [''], contents, (length) => {
       unpacked += length
       if (unpacked > 1536 * 1024 ** 2) {
         throw new Error('Unpacked npm packages exceed 1.5 GiB.')
       }
     })
-    const manifest = fields(parse(store.readText(`${path}/package.json`)))
+    const manifest = fields(parse(contents.readText('package.json')))
     if (manifest.get('name') !== name || manifest.get('version') !== pin.version) {
       throw new Error(`The tarball for ${name}@${pin.version} has a different identity.`)
     }
     manifests.set(dest, manifest)
+    await addTree(disk, resolvePath(dest, SOURCE), contents)
     const links: DependencyLink[] = []
     for (const [dep, spec] of exportMap(manifest.get('dependencies'))) {
       if (typeof spec === 'string') {
@@ -679,18 +682,18 @@ export async function buildJS(
     if (locks.unlocked === true) {
       for (const peer of exportMap(manifest.get('peerDependenciesMeta')).keys()) {
         const link = guardedLink(manifest, peer, true)
-        if (link?.optional === 'peer' && loadsPackage(store, path, peer)) {
+        if (link?.optional === 'peer' && loadsPackage(contents, '', peer)) {
           links.push({ name: peer, directory: dest, pin: undefined, ...link })
         }
       }
     }
     return links.filter(
-      ({ name: dep }) => PACKAGE.test(dep) && !store.exists(`${path}/node_modules/${dep}`),
+      ({ name: dep }) => PACKAGE.test(dep) && !contents.exists(`node_modules/${dep}`),
     )
   }
 
-  // Bundling one more dependency level takes the emulated esbuild seconds. Add the
-  // declared dependencies of each package now instead of waiting for it to miss them.
+  // esbuild starts over for each dependency level that it misses. Add the declared
+  // dependencies of each package now instead of waiting for it to miss them.
   // Returns whether it linked any package.
   async function install(missing: ReadonlyMap<string, DependencyLink>) {
     // Try each optional package once, whether or not something provides it.
@@ -700,7 +703,7 @@ export async function buildJS(
       }
     }
     let size = 0
-    let script = ''
+    let linked = false
     for (let links = missing; links.size > 0;) {
       const required = links === missing
       const following = new Map<string, DependencyLink>()
@@ -727,141 +730,102 @@ export async function buildJS(
         }
         // Keep each package's links next to its real versioned directory. The source maps
         // retain the package identities and unrelated importers can use different versions.
-        const root = directory.startsWith(STORE) ? SOURCE : LINKS
-        script += `${SOURCE}/${dest.slice(0, -1)} ${root}/${directory}node_modules/${name}\n`
+        const path = resolvePath(`${directory}node_modules/${name}`, SOURCE)
+        // A package can contain an unusable copy, which esbuild then reports.
+        if (!disk.has(path)) {
+          disk.set(path, diskLink(resolvePath(dest, SOURCE)))
+        }
+        linked = true
         installed.add(key)
       }
       links = following
     }
-    if (script) {
-      await command(vm, 'sh', ['-ec', linkPackages], script)
-    }
-    return script !== ''
+    return linked
   }
 
   // Let esbuild discover reachable imports, including conditional exports. Only
   // a declared, unresolved npm import can authorize fetching a package and its
   // declared dependencies.
-  async function bundle(args: string[]): Promise<void> {
+  async function bundle(args: string[]): Promise<Uint8Array | undefined> {
     const trace =
-      !inputs &&
+      mode !== 'install' &&
       (Boolean(locks.npm ?? locks.pnpm ?? locks.bun) || locks.unlocked === true) &&
       !args.includes('--packages=external')
-    const result = await vm.exec(
-      '/tools/esbuild/bin/esbuild',
-      [
-        ...args,
-        ...aliases,
-        ...(trace ? ['--metafile=/tmp/imports.json'] : []),
-        '--bundle',
-        '--target=es2022',
-        '--loader:.ttf=file',
-        '--loader:.woff2=file',
-        '--log-limit=0',
-        '--color=false',
-        '--sourcemap',
-      ],
-      { cwd: SOURCE },
-    )
+    const { success, diagnostics, metafile } = await esbuild(compiler, disk, SOURCE, [
+      ...args,
+      ...aliases,
+      ...(trace ? ['--metafile'] : []),
+      '--bundle',
+      '--target=es2022',
+      '--loader:.ttf=file',
+      '--loader:.woff2=file',
+      '--log-limit=0',
+      '--color=false',
+      '--sourcemap',
+    ])
     let graph: BundleGraph | undefined
-    if (result.exitCode === 0) {
+    if (success) {
       if (!trace) {
-        return
+        return metafile
       }
-      const report = await vm.exec('cat', ['/tmp/imports.json'], { maxBuffer: 32 * 1024 ** 2 })
-      if (report.exitCode !== 0) {
-        throw new Error('Could not read the bundle dependency graph.')
-      }
-      graph = { meta: parse(report.stdout), locked: locks, contexts }
-    } else if (inputs) {
-      throw new Error(result.stderr || 'Could not bundle the locked project.')
+      graph = { meta: bundleGraph(metafile), locked: locks, contexts }
+    } else if (mode === 'install') {
+      throw new Error(diagnostics || 'Could not bundle the locked project.')
     }
-    const pending = missingPackages(result.stderr, manifests, installed, graph)
+    const pending = missingPackages(diagnostics, manifests, installed, graph)
     if (pending.size === 0) {
-      if (result.exitCode === 0) {
-        return
+      if (success) {
+        return metafile
       }
-      throw new Error(result.stderr || 'esbuild exited without a bundle.')
+      throw new Error(diagnostics || 'esbuild exited without a bundle.')
     }
     const linked = await install(pending)
-    if (linked || result.exitCode !== 0) {
-      await bundle(args)
-    }
+    return linked || !success ? await bundle(args) : metafile
   }
 
-  try {
-    await ready
-    if (inputs) {
-      await command(vm, 'sh', ['-ec', setup])
-      await installBundlePackages(vm, src, SOURCE, log)
-    }
-    for (const [format, paths] of groups) {
-      // oxlint-disable-next-line no-await-in-loop -- both groups share the guest store.
-      await bundle([
-        ...paths,
-        '--platform=node',
-        `--format=${format}`,
-        `--out-extension:.js=.${format === 'esm' ? 'mjs' : 'cjs'}`,
-        '--outbase=.',
-        `--outdir=${OUT}`,
-      ])
-    }
-    for (const [input, { output, name }] of browser) {
-      // oxlint-disable-next-line no-await-in-loop -- each browser bundle has its own output name.
-      await bundle([
-        `./${input}`,
-        '--platform=browser',
-        '--format=iife',
-        '--minify',
-        ...(name === undefined ? [] : [`--global-name=${name}`]),
-        `--outfile=${OUT}/${output}`,
-      ])
-    }
-    if (routes.length > 0) {
-      log(`Bundling ${String(routes.length)} Next.js route entries with shared chunks`, 61)
-      const args = [
-        ...routes.map((path) => `./${path}`),
-        '--platform=node',
-        '--format=esm',
-        '--jsx=automatic',
-        '--outbase=.',
-        '--splitting',
-      ]
-      const external = ['--packages=external']
-      if (inputs) {
-        await bundle([
-          ...args,
-          '--packages=external',
-          '--metafile=/tmp/graph.json',
-          '--outdir=/tmp/graph',
-        ])
-        const graph = await vm.exec('cat', ['/tmp/graph.json'], { maxBuffer: 32 * 1024 ** 2 })
-        if (graph.exitCode !== 0) {
-          throw new Error('Could not read the route dependency graph.')
-        }
-        const unresolved = unresolvedAliases(parse(graph.stdout))
-        log(`Bundling locked packages. Leaving ${['next', ...unresolved].join(', ')} external.`, 68)
-        external.length = 0
-        external.push('--external:next', ...unresolved.map((path) => `--external:${path}`))
-      }
-      await bundle([
-        ...args,
-        ...external,
-        `--metafile=${OUT}/routes.json`,
-        `--outdir=${OUT}/routes`,
-      ])
-    }
-    log('Packing the JavaScript bundles', 76)
-    const tar = await vm.exec('tar', ['-cf', '-', '.'], {
-      cwd: OUT,
-      encoding: 'buffer',
-      maxBuffer: 192 * 1024 ** 2,
-    })
-    if (tar.exitCode !== 0 || tar.stdout.length === 0) {
-      throw new Error('Could not package the JavaScript bundles.')
-    }
-    return { archive: tar.stdout.slice(), warnings: [...warnings] }
-  } finally {
-    await vm.stop()
+  for (const [format, paths] of groups) {
+    // oxlint-disable-next-line no-await-in-loop -- both groups share the disk.
+    await bundle([
+      ...paths,
+      '--platform=node',
+      `--format=${format}`,
+      `--out-extension:.js=.${format === 'esm' ? 'mjs' : 'cjs'}`,
+      '--outbase=.',
+      `--outdir=${OUT}`,
+    ])
   }
+  for (const [input, { output, name }] of browser) {
+    // oxlint-disable-next-line no-await-in-loop -- each browser bundle has its own output name.
+    await bundle([
+      `./${input}`,
+      '--platform=browser',
+      '--format=iife',
+      '--minify',
+      ...(name === undefined ? [] : [`--global-name=${name}`]),
+      `--outfile=${OUT}/${output}`,
+    ])
+  }
+  if (routes.length > 0) {
+    log(`Bundling ${String(routes.length)} Next.js route entries with shared chunks`, 61)
+    const args = [
+      ...routes.map((path) => `./${path}`),
+      '--platform=node',
+      '--format=esm',
+      '--jsx=automatic',
+      '--outbase=.',
+      '--splitting',
+    ]
+    const external = ['--packages=external']
+    if (mode === 'install') {
+      const graph = await bundle([...args, ...external, '--metafile', '--outdir=/tmp/graph'])
+      const unresolved = unresolvedAliases(bundleGraph(graph))
+      log(`Bundling locked packages. Leaving ${['next', ...unresolved].join(', ')} external.`, 68)
+      external.length = 0
+      external.push('--external:next', ...unresolved.map((path) => `--external:${path}`))
+    }
+    const metafile = await bundle([...args, ...external, '--metafile', `--outdir=${OUT}/routes`])
+    disk.set(`${OUT}/routes.json`, diskFile(metafile ?? new Uint8Array()))
+  }
+  log('Packing the JavaScript bundles', 76)
+  return { archive: packOutputs(disk), warnings: [...warnings] }
 }

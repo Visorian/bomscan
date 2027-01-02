@@ -399,16 +399,6 @@ export async function readPnpmLock(
   return unwrapPnpmLock(parse(lock.stdout))
 }
 
-export async function installBundlePackages(
-  vm: KernelHandle,
-  source: MemoryFs,
-  root: string,
-  log: BuildLog,
-): Promise<void> {
-  const { pnpmInstall } = await import('./pnpm-install.js')
-  await pnpmInstall(await readPnpmLock(vm, root), source, log, root)
-}
-
 async function loadPnpm(inputs: MemoryFs, version: string, log: BuildLog) {
   log(`Loading pnpm ${version} for this project`)
   // pnpm 11's ARM64 binary requires glibc. Its JS CLI runs on the Bun

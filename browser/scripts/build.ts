@@ -259,6 +259,10 @@ await place(
   await readFile(join(browser, 'node_modules/smol-toml/LICENSE')),
 )
 await place(
+  'licenses/esbuild.txt',
+  await readFile(join(browser, 'node_modules/esbuild-wasm/LICENSE.md')),
+)
+await place(
   'licenses/NOTICE.md',
   `${notice}\n## Browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
 )

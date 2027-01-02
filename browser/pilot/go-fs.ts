@@ -5,6 +5,8 @@ import { inflate } from './zip.ts'
 export interface FileData {
   readonly inode: number
   entries?: Set<string>
+  /** Where a symbolic link points. */
+  target?: string
   data: Uint8Array
   size: number
   deflated?: boolean
@@ -26,9 +28,16 @@ const flags = {
   O_DIRECTORY: 65536,
 }
 
+// The limit of Linux.
+const MAX_LINKS = 40
+
 let inode = 0
 export function file(data: Uint8Array): FileData {
   return { inode: ++inode, data, size: data.length }
+}
+
+export function link(target: string): FileData {
+  return { ...file(new Uint8Array()), target, size: new TextEncoder().encode(target).length }
 }
 
 async function expand(data: Uint8Array, size: number, deflated: boolean) {
@@ -51,6 +60,13 @@ function zipBody(zip: Uint8Array, header: number): number | undefined {
     : undefined
 }
 
+function fileMode({ entries, target }: FileData) {
+  if (target !== undefined) {
+    return 0o120777
+  }
+  return entries ? 0o40755 : 0o100644
+}
+
 function stat(info: FileData | undefined, done: Reply): void {
   if (!info) {
     done({ code: 'ENOENT' })
@@ -59,7 +75,7 @@ function stat(info: FileData | undefined, done: Reply): void {
   done(null, {
     dev: 1,
     ino: info.inode,
-    mode: info.entries ? 0o40755 : 0o100644,
+    mode: fileMode(info),
     nlink: 1,
     uid: 0,
     gid: 0,
@@ -78,12 +94,18 @@ export function mount(
   files: Map<string, FileData>,
   resolve: (path: string) => string,
   log: (bytes: Uint8Array, fd: number) => void,
+  input?: Uint8Array,
 ): void {
   const handles = new Map<number, Handle>()
+  if (input) {
+    handles.set(0, { file: file(input), offset: 0 })
+  }
   let descriptor = 2
+  let links = false
   // cmd/go discovers packages via readdir.
   function register(path: string, entry: FileData) {
     files.set(path, entry)
+    links ||= entry.target !== undefined
     if (path === '/') {
       return
     }
@@ -111,8 +133,41 @@ export function mount(
     register(name, entry)
   }
 
-  const byName = (path: string, done: Reply): void => {
-    stat(files.get(resolve(path)), done)
+  /** The path behind every link on the way, or none after too many of them. */
+  function real(path: string, last: 'follow' | 'keep' = 'follow'): string | undefined {
+    const name = resolve(path)
+    if (!links) {
+      return name
+    }
+    const rest = name.split('/').toReversed()
+    let found = ''
+    let count = 0
+    for (let part = rest.pop(); part !== undefined; part = rest.pop()) {
+      if (part === '..') {
+        found = found.slice(0, Math.max(0, found.lastIndexOf('/')))
+      } else if (part && part !== '.') {
+        const next = `${found}/${part}`
+        const target = files.get(next)?.target
+        if (target === undefined || (last === 'keep' && rest.length === 0)) {
+          found = next
+        } else {
+          if (++count > MAX_LINKS) {
+            return undefined
+          }
+          found = target.startsWith('/') ? '' : found
+          rest.push(...target.split('/').toReversed())
+        }
+      }
+    }
+    return found || '/'
+  }
+  function statPath(path: string, last: 'follow' | 'keep', done: Reply) {
+    const name = real(path, last)
+    if (name === undefined) {
+      done({ code: 'ELOOP' })
+    } else {
+      stat(files.get(name), done)
+    }
   }
   const fs = {
     constants: flags,
@@ -161,13 +216,21 @@ export function mount(
         return error
       }
     },
-    stat: byName,
-    lstat: byName,
+    stat(path: string, done: Reply) {
+      statPath(path, 'follow', done)
+    },
+    lstat(path: string, done: Reply) {
+      statPath(path, 'keep', done)
+    },
     fstat(fd: number, done: Reply) {
       stat(handles.get(fd)?.file, done)
     },
     async open(path: string, mode: number, _permissions: number, done: Reply) {
-      const name = resolve(path)
+      const name = real(path)
+      if (name === undefined) {
+        done({ code: 'ELOOP' })
+        return
+      }
       let entry = files.get(name)
       if (entry && mode & flags.O_CREAT && mode & flags.O_EXCL) {
         done({ code: 'EEXIST' })
@@ -262,7 +325,7 @@ export function mount(
       done(null)
     },
     readdir(path: string, done: Reply) {
-      const dir = files.get(resolve(path))?.entries
+      const dir = files.get(real(path) ?? '')?.entries
       if (dir) {
         done(null, [...dir])
       } else {
@@ -324,8 +387,13 @@ export function mount(
     utimes(_path: string, _atime: number, _mtime: number, done: Reply) {
       done(null)
     },
-    readlink(_path: string, done: Reply) {
-      done({ code: 'EINVAL' })
+    readlink(path: string, done: Reply) {
+      const target = files.get(real(path, 'keep') ?? '')?.target
+      if (target === undefined) {
+        done({ code: 'EINVAL' })
+      } else {
+        done(null, target)
+      }
     },
     chmod(_name: string, _mode: number, done: Reply) {
       done(null)
