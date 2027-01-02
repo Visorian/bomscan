@@ -14,9 +14,11 @@ const repository = join(browser, '..')
 const cwd = join(repository, 'engine')
 const out = join(browser, 'dist/pilot')
 const sdk = join(browser, 'node_modules/unkernel')
+const tsrs = join(browser, 'node_modules/@tsrs/wasm')
 
 await rm(out, { recursive: true, force: true })
 await mkdir(join(out, 'licenses/unkernel'), { recursive: true })
+await mkdir(join(out, 'licenses/tsrs'))
 buildToolchains(out)
 buildScanner(out)
 // The shared notices cover both browser catalogers and the pilot’s Dockerfile parser.
@@ -64,6 +66,9 @@ await Promise.all([
   copyFile(join(browser, 'node_modules/smol-toml/LICENSE'), join(out, 'licenses/smol-toml.txt')),
   ...['LICENSE', 'LICENSE-MIT', 'THIRD-PARTY.md'].map(async (file) => {
     await copyFile(join(sdk, file), join(out, 'licenses/unkernel', file))
+  }),
+  ...['LICENSE', 'NOTICE.txt'].map(async (file) => {
+    await copyFile(join(tsrs, file), join(out, 'licenses/tsrs', file))
   }),
   notices(),
 ])

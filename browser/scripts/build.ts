@@ -262,11 +262,17 @@ await place(
   'licenses/NOTICE.md',
   `${notice}\n## Browser builds\n\n[Runtime, certificate and Go module notices](../pilot/licenses/NOTICE.md)\n`,
 )
-await Promise.all(
-  ['THIRD-PARTY.md', 'LICENSE', 'LICENSE-MIT'].map(async (name) => {
+await Promise.all([
+  ...['THIRD-PARTY.md', 'LICENSE', 'LICENSE-MIT'].map(async (name) => {
     await place(`licenses/unkernel/${name}`, await readFile(join(sdk, name)))
   }),
-)
+  ...['LICENSE', 'NOTICE.txt'].map(async (name) => {
+    await place(
+      `licenses/tsrs/${name}`,
+      await readFile(join(browser, 'node_modules/@tsrs/wasm', name)),
+    )
+  }),
+])
 process.stdout.write(
   `browser build: ${relative(repository, out)} with bundle ${app.version.slice(0, 16)} (${String(app.tar.length)} bytes)\n`,
 )

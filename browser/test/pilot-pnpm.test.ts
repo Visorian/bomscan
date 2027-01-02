@@ -123,7 +123,7 @@ test('isolates peers, preserves aliases and cycles, and installs only reachable 
       'unused@1.0.0': {},
     },
   }
-  const { requests } = await install(
+  const { commands, requests } = await install(
     source,
     lock,
     new Map([
@@ -141,6 +141,10 @@ test('isolates peers, preserves aliases and cycles, and installs only reachable 
   assert.equal(source.readlink(`${local(target.slice(0, -'@org/peer'.length))}plugin`), root)
   assert.equal(source.exists(`${sibling}other`), false)
   assert.equal(source.readlink('node_modules/.bin/plugin'), `${root}/bin/tool.js`)
+  // A project build replaces some of these links, in each importer on its own.
+  for (const link of ['node_modules/.bin/plugin', 'packages/app/node_modules/.bin/plugin']) {
+    assert.ok(commands.includes(link))
+  }
   assert.equal(source.readText(`${local(app)}/bin/tool.js`), 'script')
   assert.equal(source.stat(`${local(root)}/bin/tool.js`)?.mode, 0o755)
 })

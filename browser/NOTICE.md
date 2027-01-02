@@ -14,6 +14,10 @@ The [unkernel](https://github.com/pithings/unkernel) SDK, version `0.3.0-261211-
 
 unkernel's own list of third-party software, with the notices its licenses ask for, is [unkernel/THIRD-PARTY.md](unkernel/THIRD-PARTY.md).
 
+## tsrs
+
+Project builds can compile TypeScript with [tsrs](https://github.com/oxc-project/tsrs), version `7.1.2`, a Rust port of the TypeScript compiler under the Apache License 2.0 ([tsrs/LICENSE](tsrs/LICENSE)). The build workers contain the JavaScript host of its npm package `@tsrs/wasm`. The browser downloads the compiler itself from npm when a build first needs it. tsrs's own list of third-party software is [tsrs/NOTICE.txt](tsrs/NOTICE.txt).
+
 ## Browser archive scanner
 
 The WebAssembly cataloger uses [go-containerregistry](go-containerregistry.txt) to read image metadata, [klauspost/compress](compress.txt) for Zstandard and the gzip decoder credited below. The cataloger and its JavaScript runtime include code from Go.
