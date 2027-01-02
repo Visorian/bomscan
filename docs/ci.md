@@ -5,7 +5,7 @@ build, collecting an inventory of a production target and keeping its cache.
 The bomscan app reads image SBOMs from the `bomscan-sboms.json` artifact described in
 [Image SBOM action and artifact contract](image-sbom-action.md), and computes them itself
 only for a repository without one, as [Computed image SBOMs](engine.md#computed-image-sboms)
-explains. The engine's output below is not that artifact; it produces files for the CI system
+explains. For a ready-made workflow, see [GitHub Actions](github-actions.md). The engine's output below is not that artifact; it produces files for the CI system
 to retain or pass to a scanner.
 
 ## Runner setup
@@ -195,10 +195,12 @@ recomputation before catalog lookup. Keep `BOMSCAN_CACHE_DIR` isolated across
 trust boundaries because warm reuse trusts the local cache directory.
 
 Use the same host UID/GID, subordinate mappings and compatible filesystem when
-reusing native snapshots. Portable snapshot cache export/import is not
-implemented. Do not assume a generic CI cache archive preserves mapped owners,
-overlay metadata and extended attributes. Go's build/module caches, Bun's
-download cache and the checksum-verified Syft executable can be cached separately.
+reusing native snapshots. The engine has no command to export its cache. A
+generic CI cache archive loses mapped owners, overlay metadata and extended
+attributes. [GitHub Actions](github-actions.md#keep-the-cache) shows how to
+pack the cache with `tar` in a user namespace and restore it on another worker.
+Go's build/module caches, Bun's download cache and the checksum-verified Syft
+executable can be cached separately.
 
 RUN snapshot hits do not refresh package-manager downloads. Use a new cache
 directory or cache generation for a deliberate fresh dependency resolution.
