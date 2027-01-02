@@ -6,7 +6,7 @@ import { fields, parse } from '../../shared/json.ts'
 import { download } from './inputs.ts'
 import type { BuildLog } from './messages.ts'
 import { unpackPackage } from './npm-archive.ts'
-import { CHANGED, wrapTool } from './tool-wrapper.ts'
+import { CHANGED, FALLBACK, wrapTool } from './tool-wrapper.ts'
 import { Transaction } from './transaction.ts'
 
 const release = '7.1.2'
@@ -21,22 +21,78 @@ const LINK = /(?:^|\/)\.bin\/tsc$/u
 const PACKAGE_ROOT = /^.*\/node_modules\/(?:@[^/]+\/)?[^/]+(?=\/)/u
 const SUPPORTED = /^[67]\./u
 // Modes that tsrs lacks or answers with its own version, and response files, which can hold them.
-const OWN_MODE = /^(?:--?(?:all|api|generatetrace|h|help|init|lsp|v|version|w|watch)|@.*)$/iu
+const OWN_MODE =
+  /^(?:--?(?:all|api|generate(?:cpuprofile|trace)|h|help|init|lsp|v|version|w|watch)|@.*)$/iu
+const BUILD = /^--?b(?:uild)?$/iu
+const VERBOSE = /^-v$/iu
+const DRY = /^-d$/iu
+// These calls print or prepare something and compile nothing.
+const QUERY = /^--?(?:all|api|clean|dry|h|help|init|listfilesonly|lsp|showconfig|v|version)$/iu
 // Source files and manifests can contain both words without configuring the compiler.
 const NO_CONFIG = /(?:\.[cm]?[jt]sx?|\.tsbuildinfo|\/package\.json)$/u
 const PLUGINS = /["']plugins["']/u
 const TRANSFORM = /["']transform["']/u
+const PROFILE = /["']generate(?:CpuProfile|Trace)["']/iu
+const MAJOR = /(?<![\d.+-])\d+/gu
+const BY_VERSION = /typesVersions|types@/u
+
+/** The version ranges by which a manifest chooses declarations. */
+function typeRanges(text: string): string[] {
+  const ranges: string[] = []
+  try {
+    JSON.parse(text, (key, value: unknown) => {
+      if (key === 'typesVersions' && typeof value === 'object' && value !== null) {
+        ranges.push(...Object.keys(value))
+      } else if (key.startsWith('types@')) {
+        ranges.push(key.slice('types@'.length))
+      }
+      return value
+    })
+  } catch {
+    // The compiler reads JSON with comments and errors too.
+    return BY_VERSION.test(text) ? [release] : []
+  }
+  return ranges
+}
 
 class CompilerFiles extends Transaction {
+  readonly #version: string
+
+  constructor(mounts: ReadonlyMap<string, MemoryFs>, version: string) {
+    super(mounts)
+    this.#version = version
+  }
+
   override readFile(path: string): Uint8Array {
     const bytes = super.readFile(path)
-    if (!NO_CONFIG.test(path)) {
+    if (path.endsWith('/package.json')) {
+      this.#checkTypes(path, new TextDecoder().decode(bytes))
+    } else if (!NO_CONFIG.test(path)) {
       const text = new TextDecoder().decode(bytes)
       if (PLUGINS.test(text) && TRANSFORM.test(text)) {
         this.problem ??= `${path} configures a transform plugin.`
+      } else if (PROFILE.test(text)) {
+        this.problem ??= `${path} configures a compiler profile.`
       }
     }
     return bytes
+  }
+
+  /** Other declarations can change the output, such as by turning an enum into a const enum. A
+   * range only separates the two compilers if it names a major version from one to the other. */
+  #checkTypes(path: string, text: string) {
+    if (this.#version === release) {
+      return
+    }
+    const [own = 0, other = 0] = [this.#version, release].map((value) =>
+      Number(value.slice(0, value.indexOf('.'))),
+    )
+    const range = typeRanges(text).find((value) =>
+      (value.match(MAJOR) ?? []).some((major) => Number(major) >= own && Number(major) <= other),
+    )
+    if (range !== undefined) {
+      this.problem ??= `${path} chooses its types by compiler version (${range}).`
+    }
   }
 }
 
@@ -99,10 +155,16 @@ export function tscCommand(
   const command: HostCommand = async ({ args: [target = '', ...args], cwd, signal, ...io }) => {
     const version = versions.get(target)
     if (version === undefined) {
-      return 1
+      return FALLBACK
     }
+    // In a build, -v asks for more output.
+    const build = BUILD.test(args[0] ?? '')
+    const modes = build ? args.filter((arg) => !VERBOSE.test(arg)) : args
+    const query = modes.some((arg) => QUERY.test(arg) || (build && DRY.test(arg)))
+    let text = ''
+    let changed: boolean
     try {
-      const mode = args.find((arg) => OWN_MODE.test(arg))
+      const mode = modes.find((arg) => OWN_MODE.test(arg))
       if (mode !== undefined) {
         throw new Error(`tsrs does not handle ${mode}.`)
       }
@@ -112,9 +174,8 @@ export function tscCommand(
       }
       const module = await loading
       signal.throwIfAborted()
-      const files = new CompilerFiles(mounts)
+      const files = new CompilerFiles(mounts, version)
       const decoder = new TextDecoder()
-      let text = ''
       const write = (chunk: Uint8Array) => {
         text += decoder.decode(chunk, { stream: true })
       }
@@ -128,22 +189,31 @@ export function tscCommand(
       if (exitCode !== 0) {
         throw new Error(`tsrs exited with ${String(exitCode)}. ${text.trim()}`)
       }
-      if (text) {
-        const writer = io.stdout.getWriter()
-        await writer.write(text)
-        writer.releaseLock()
-      }
-      signal.throwIfAborted()
+      // The guest continues at the next await and may change the same files.
       files.commit()
-      log(`tsc · tsrs ${release} compiled ${cwd} in place of TypeScript ${version}`)
-      compilers.add(`tsrs ${release} in place of TypeScript ${version}`)
-      return files.changed ? CHANGED : 0
+      ;({ changed } = files)
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error)
       log(`tsc · Running the project's TypeScript ${version} in the guest. ${reason.slice(0, 300)}`)
-      compilers.add(`the project's TypeScript ${version}`)
-      return 1
+      if (!query) {
+        compilers.add(`the project's TypeScript ${version}`)
+      }
+      return FALLBACK
     }
+    if (!query) {
+      log(`tsc · tsrs ${release} compiled ${cwd} in place of TypeScript ${version}`)
+      compilers.add(`tsrs ${release} in place of TypeScript ${version}`)
+    }
+    if (text) {
+      const writer = io.stdout.getWriter()
+      try {
+        await writer.write(text)
+      } catch {
+        // The reader can close the pipe early. The work is done either way.
+      }
+      writer.releaseLock()
+    }
+    return changed ? CHANGED : 0
   }
   return { commands: { [name]: command }, compilers, replace }
 }

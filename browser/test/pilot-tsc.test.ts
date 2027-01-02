@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 
 import { createKernel, MemoryFs } from 'unkernel/node'
 
+import { CHANGED, wrapTool } from '../pilot/tool-wrapper.ts'
 import { Transaction } from '../pilot/transaction.ts'
 import { tscCommand, tsrs } from '../pilot/tsc.ts'
 
@@ -20,6 +21,8 @@ const outside = /is outside the project and its packages/u
 const environment = /^MODE=strict$/mu
 const denied = /Permission denied/u
 const cycle = /symbolic links/u
+const byVersion = /chooses its types by compiler version/u
+const profile = /configures a compiler profile/u
 const version = /wasm-(.+)\.tgz$/u
 
 async function module() {
@@ -31,6 +34,7 @@ async function module() {
 /** The guest's BusyBox runs this script in place of a real compiler, which needs a download. */
 function compiler(name: string) {
   return `#!/bin/sh
+echo "${name} $*" >> /tmp/runs
 echo "${name} $*|$PWD|$MODE"
 ls dist 2>/dev/null
 [ "$1" != --init ] || env
@@ -269,7 +273,15 @@ test('modes and plugins that tsrs lacks go to the project without running it', a
     return await module()
   }
   await guest({ files, load }, async ({ sh, log }) => {
-    for (const mode of ['--watch', '-w', '--lsp', '--api', '--generateTrace x', '-v']) {
+    for (const mode of [
+      '--watch',
+      '-w',
+      '--lsp',
+      '--api',
+      '--generateTrace x',
+      '--generateCpuProfile x',
+      '-v',
+    ]) {
       // oxlint-disable-next-line no-await-in-loop -- one guest runs one call after another.
       assert.equal((await sh(`tsc ${mode}`)).out, `typescript@6.0.3 ${mode}|${project}|strict\n`)
     }
@@ -373,4 +385,157 @@ test('the archive is the locked package', async () => {
   const lock = await readFile(new URL('../bun.lock', import.meta.url), 'utf8')
   assert.ok(lock.includes(`"sha512-${tsrs.sha512}"`))
   assert.ok(lock.includes(`"@tsrs/wasm@${version.exec(tsrs.url)?.[1] ?? ''}"`))
+})
+
+const choosing: [string, string, boolean][] = [
+  ['6.0.3', '{"typesVersions":{"<=6.0":{"*":["old/*"]}}}', true],
+  ['6.0.3', '{"typesVersions":{">6":{"*":["old/*"]}}}', true],
+  ['6.0.3', '{"exports":{".":{"types@>=7":"./index.d.ts","types":"./old/index.d.ts"}}}', true],
+  ['7.0.2', '{"typesVersions":{">=7.1":{"*":["old/*"]}}}', true],
+  ['7.0.2', '{"typesVersions":{"<=6.0":{"*":["old/*"]}}}', false],
+  ['7.1.2', '{"typesVersions":{">=7.0":{"*":["*"]}}}', false],
+  [
+    '6.0.3',
+    '{"typesVersions":{"<4.5":{"*":["old/*"]},"<=5.7":{"*":["old/*"]},">=8":{"*":["old/*"]},">=5.0":{"*":["*"]},"*":{"*":["old/*"]}}}',
+    false,
+  ],
+]
+for (const [compilerVersion, manifest, separates] of choosing) {
+  test(`TypeScript ${compilerVersion} ${separates ? 'compiles' : 'is replaced'} with ${manifest}`, async () => {
+    const files = {
+      'tsconfig.json': config,
+      'src/a.ts': "import { E } from 'lib'\nexport const a = E.A\n",
+    }
+    const installed = { typescript: `typescript@${compilerVersion}` }
+    await guest({ files, installed }, async ({ sh, source, modules, log }) => {
+      modules.writeFile('lib/package.json', manifest)
+      modules.writeFile('lib/index.d.ts', 'export declare const enum E { A = 1 }\n')
+      modules.writeFile('lib/old/index.d.ts', 'export declare enum E { A = 1 }\n')
+      const { code } = await sh('tsc --moduleResolution bundler')
+      assert.equal(code, 0, log.join('\n'))
+      assert.equal(source.exists('dist/a.js'), !separates, log.join('\n'))
+      assert.equal(byVersion.test(log.at(-1) ?? ''), separates)
+    })
+  }, 30_000)
+}
+
+test('a profile in a config file needs the project compiler', async () => {
+  for (const option of ['generateTrace', 'generateCpuProfile']) {
+    const files = {
+      'tsconfig.json': `{"compilerOptions":{"noEmit":true,"${option}":"out"},"include":["src"]}`,
+      'src/a.ts': 'export {}\n',
+    }
+    // oxlint-disable-next-line no-await-in-loop -- each option needs its own project.
+    await guest({ files }, async ({ sh, log }) => {
+      assert.match((await sh('tsc')).out, own)
+      assert.match(log.at(-1) ?? '', profile)
+    })
+  }
+}, 30_000)
+
+test('only calls that compile name a compiler', async () => {
+  const files = { 'tsconfig.json': config, 'src/a.ts': 'export {}\n' }
+  await guest({ files }, async ({ sh, log, compilers }) => {
+    assert.match((await sh('tsc --version; tsc --help; tsc --init')).out, own)
+    assert.equal((await sh('tsc --showConfig')).code, 0)
+    assert.equal((await sh('tsc -b --dry')).code, 0)
+    assert.deepEqual([...compilers], [])
+    const verbose = await sh('tsc -b -v')
+    assert.equal(verbose.code, 0, log.join('\n'))
+    assert.doesNotMatch(verbose.out, own)
+    assert.deepEqual([...compilers], ['tsrs 7.1.2 in place of TypeScript 6.0.3'])
+  })
+}, 30_000)
+
+test('a closed pipe ends the call without a second compiler', async () => {
+  const files = { 'tsconfig.json': config, 'src/a.ts': 'export const a: number = 2\n' }
+  await guest({ files }, async ({ sh, source, log }) => {
+    source.writeFile('dist/a.js', 'export const a = 1;\n')
+    const { out } = await sh(
+      'cat dist/a.js; tsc --listEmittedFiles | true; cat dist/a.js /tmp/runs 2>/dev/null',
+    )
+    assert.equal(out, 'export const a = 1;\nexport const a = 2;\n', log.join('\n'))
+  })
+}, 30_000)
+
+test('output that arrives late or never does not touch the result', async () => {
+  const source = new MemoryFs({ 'tsconfig.json': config, src: { 'a.ts': 'export const a = 1\n' } })
+  const modules = new MemoryFs({
+    typescript: {
+      'package.json': '{"name":"typescript","version":"6.0.3"}',
+      bin: { tsc: compiler('typescript@6.0.3') },
+    },
+  })
+  modules.writeLink('.bin/tsc', '../typescript/bin/tsc')
+  const log: string[] = []
+  const mounts = new Map([
+    [project, source],
+    [packages, modules],
+  ])
+  const tsc = tscCommand(
+    mounts,
+    (message) => {
+      log.push(message)
+    },
+    module,
+  )
+  tsc.replace(packages, ['.bin/tsc'])
+  const status = await tsc.commands['bomscan-tsc']?.({
+    name: 'bomscan-tsc',
+    args: [`${packages}/typescript/bin/tsc`, '--listEmittedFiles'],
+    env: {},
+    cwd: project,
+    pid: 1,
+    uid: 0,
+    gid: 0,
+    isTTY: { stdin: false, stdout: false, stderr: false },
+    cols: 0,
+    rows: 0,
+    signal: new AbortController().signal,
+    stdin: new ReadableStream(),
+    stderr: new WritableStream(),
+    stdout: new WritableStream({
+      write() {
+        // The guest keeps running while it reads the output.
+        source.writeFile('dist/a.js', 'guest')
+        throw new Error('The pipe is closed.')
+      },
+    }),
+  })
+  assert.equal(source.readText('dist/a.js'), 'guest', log.join('\n'))
+  assert.equal(status, CHANGED)
+  assert.deepEqual([...tsc.compilers], ['tsrs 7.1.2 in place of TypeScript 6.0.3'])
+})
+
+test('only the fallback status starts the original target', async () => {
+  const modules = new MemoryFs()
+  modules.writeFile('target', '#!/bin/sh\necho target $*\n', { mode: 0o755 })
+  assert.ok(wrapTool(modules, '.bin/tool', `${packages}/target`, 'tab'))
+  const vm = await createKernel({
+    commands: { tab: ({ args }) => Number(args[1]) },
+    memoryMiB: 256,
+    mounts: { [packages]: modules },
+  })
+  try {
+    const { stdout } = await vm.exec('sh', [
+      '-c',
+      `for code in 0 1 10 11 141; do ${packages}/.bin/tool $code; echo $?; done`,
+    ])
+    assert.equal(stdout, '0\n1\n0\ntarget 11\n0\n141\n')
+  } finally {
+    await vm.stop()
+  }
+}, 30_000)
+
+test('no spelling of a mount root removes it', () => {
+  const source = new MemoryFs({ 'a.txt': 'a', dir: { 'b.txt': 'b' } })
+  const files = new Transaction(new Map([[project, source]]))
+  for (const path of ['', '/', '/.', '//', '/dir/..', '/./']) {
+    assert.throws(() => {
+      files.remove(project + path)
+    }, denied)
+  }
+  files.remove(`${project}/dir/`)
+  files.commit()
+  assert.deepEqual(source.list(), ['a.txt'])
 })

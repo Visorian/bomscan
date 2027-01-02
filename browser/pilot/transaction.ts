@@ -18,6 +18,7 @@ interface Place {
 
 const kinds = { dir: 'd', file: 'f', symlink: 'l' } as const
 const MAX_LINKS = 40
+const NO_NAME = /^\.{0,2}$/u
 const MODULE_LOOKUP = /\/(?:node_modules|package\.json)$/u
 
 function parentOf(path: string) {
@@ -245,12 +246,16 @@ export class Transaction implements HostFileSystem {
   }
 
   remove(path: string): void {
+    const name = path.slice(path.lastIndexOf('/') + 1)
     const parent = this.#directory(parentOf(path))
     if (parent.node?.type !== 'dir') {
       return
     }
-    // Like unlink, this removes a link and not the file behind it.
-    const at = `${parent.path === '/' ? '' : parent.path}/${path.slice(path.lastIndexOf('/') + 1)}`
+    // Like unlink, this removes a link and not the file behind it. Other spellings of a directory
+    // need its real path, or the check for the mount root misses them.
+    const at = NO_NAME.test(name)
+      ? this.#resolve(path).path
+      : `${parent.path === '/' ? '' : parent.path}/${name}`
     const node = this.#node(at)
     if (!node) {
       return
@@ -259,8 +264,8 @@ export class Transaction implements HostFileSystem {
       throw this.#refuse(at)
     }
     if (node.type === 'dir') {
-      for (const name of this.#names(at).keys()) {
-        this.remove(`${at}/${name}`)
+      for (const child of this.#names(at).keys()) {
+        this.remove(`${at}/${child}`)
       }
     }
     this.#change(at, undefined)
