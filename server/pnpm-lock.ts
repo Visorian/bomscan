@@ -314,13 +314,4 @@ function pnpmPackages(content: string): Set<string> {
   return new Set([...graph.keys()].map((key) => identity(key)))
 }
 
-export {
-  mapping,
-  pnpmPackages,
-  pnpmPeers,
-  pnpmScopes,
-  pnpmWorkspaces,
-  readLayout,
-  unquote,
-  withoutPeers,
-}
+export { mapping, pnpmPackages, pnpmPeers, pnpmScopes, pnpmWorkspaces, readLayout, withoutPeers }
