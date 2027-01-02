@@ -137,7 +137,7 @@ func (c *ContextInputs) Plan(ctx context.Context, sources Sources) (*CopyPlan, e
 	if err != nil {
 		return nil, err
 	}
-	selected, err := selectSources(ctx, c.root, sources, matcher)
+	selected, err := selectSources(ctx, c.root, sources, matcher, false)
 	if err != nil {
 		return nil, err
 	}
@@ -529,7 +529,7 @@ func (p *CopyPlan) Copy(ctx context.Context, directory, destination string, opts
 		if err != nil {
 			return err
 		}
-		current, err := selectSources(ctx, p.context.root, p.sources, matcher)
+		current, err := selectSources(ctx, p.context.root, p.sources, matcher, false)
 		if err != nil {
 			return err
 		}

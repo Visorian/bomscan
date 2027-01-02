@@ -108,7 +108,7 @@ func Copy(ctx context.Context, sourceRoot, destRoot string, sources Sources, des
 		return err
 	}
 	defer dest.Close()
-	selected, err := selectSources(ctx, source, sources, matcher)
+	selected, err := selectSources(ctx, source, sources, matcher, true)
 	if err != nil {
 		return err
 	}
@@ -671,7 +671,7 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 		if err != nil {
 			return ErrFallbackCopy
 		}
-		if !found {
+		if !found || isSocket(srcInfo.Mode()) {
 			return fmt.Errorf("COPY source %q does not exist", rawSrc)
 		}
 
@@ -692,6 +692,9 @@ func CopyFromLayers(ctx context.Context, srcLayers, dstLayers []string, upperDir
 
 		var enqueue submitCopy
 		visitEntry := func(fullPath, relUnderSrc string, info fs.FileInfo) error {
+			if isSocket(info.Mode()) {
+				return nil
+			}
 			target := base
 			if relUnderSrc != "" && relUnderSrc != "." {
 				if target == "." {
@@ -1243,7 +1246,7 @@ func walkMergedLayers(ctx context.Context, layers []string, rootRel string, visi
 	return walkDir("", rootLayers)
 }
 
-func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternmatcher.PatternMatcher) ([]selection, error) {
+func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternmatcher.PatternMatcher, stage bool) ([]selection, error) {
 	if len(sources.Paths) == 0 {
 		return nil, errors.New("no sources to copy")
 	}
@@ -1304,7 +1307,7 @@ func selectSources(ctx context.Context, f *FS, sources Sources, ignore *patternm
 					return nil, fmt.Errorf("read source %q: %w", match, err)
 				}
 			}
-			walk := sourceWalk{ctx: ctx, f: f, root: resolved, ignore: ignore, exclude: exclude}
+			walk := sourceWalk{ctx: ctx, f: f, root: resolved, stage: stage, ignore: ignore, exclude: exclude}
 			if below == "" {
 				err = walk.visit(resolved, info)
 			} else {
@@ -1339,10 +1342,14 @@ func ExpandGlob(f *FS, pattern string) ([]string, error) {
 			if err != nil {
 				return nil, err
 			}
-			dir, err := f.Root.Open(resolved)
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			info, err := f.Root.Lstat(resolved)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || err == nil && !info.IsDir() {
 				continue
 			}
+			if err != nil {
+				return nil, err
+			}
+			dir, err := f.Root.Open(resolved)
 			if err != nil {
 				return nil, err
 			}
@@ -1371,6 +1378,7 @@ type sourceWalk struct {
 	ctx             context.Context
 	f               *FS
 	root            string
+	stage           bool                           // Not the build context.
 	ignore          *patternmatcher.PatternMatcher // Paths in the build context.
 	exclude, within *patternmatcher.PatternMatcher // Paths below root.
 	entries         []entry
@@ -1414,6 +1422,9 @@ func (w *sourceWalk) visitBelow(pattern string) error {
 func (w *sourceWalk) visit(name string, info fs.FileInfo) error {
 	if err := w.ctx.Err(); err != nil {
 		return err
+	}
+	if w.stage && isSocket(info.Mode()) {
+		return nil
 	}
 	matches := func(matcher *patternmatcher.PatternMatcher, name string) (bool, error) {
 		if matcher == nil || name == "" || name == "." {

@@ -90,6 +90,10 @@ type digestBatch struct {
 	done    chan struct{}
 }
 
+// isSocket reports what stays out of a stage, since an image layer cannot hold it.
+// Later instructions of the stage still see it.
+func isSocket(mode fs.FileMode) bool { return mode&fs.ModeSocket != 0 }
+
 func walkChildPrefix(root string) string {
 	if root == "" {
 		return ""
@@ -227,7 +231,7 @@ func digestParallel(ctx context.Context, root string, workers int) (v1.Hash, err
 				return err
 			}
 			name, skip, relErr := relativeTarName(root, childPrefix, path)
-			if relErr != nil || skip {
+			if relErr != nil || skip || isSocket(entry.Type()) {
 				return relErr
 			}
 			pending = append(pending, walkEntry{path: path, name: name, entry: entry})
@@ -410,7 +414,7 @@ func writeTar(ctx context.Context, root string, writer io.Writer) error {
 			return walkErr
 		}
 		name, err := filepath.Rel(root, path)
-		if err != nil || name == "." {
+		if err != nil || name == "." || isSocket(entry.Type()) {
 			return err
 		}
 		header, stat, isReg, err := buildTarHeader(path, name, entry, &xattrBuf, &noXattrs)

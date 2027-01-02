@@ -404,6 +404,67 @@ func TestCopyFromLayersSharedBaseRequiresFreshTree(t *testing.T) {
 	})
 }
 
+func TestCopyOfASocket(t *testing.T) {
+	source := t.TempDir()
+	if err := errors.Join(
+		unix.Mknod(filepath.Join(source, "socket"), unix.S_IFSOCK|0o600, 0),
+		unix.Mkfifo(filepath.Join(source, "pipe"), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	inputs, err := OpenContext(source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inputs.Close()
+	options := CopyOptions{UID: -1, GID: -1}
+	stage := func(name string) error {
+		return Copy(t.Context(), source, t.TempDir(), Sources{Paths: []string{name}}, "/out", options, nil)
+	}
+	layers := func(name string) error {
+		return CopyFromLayers(t.Context(), []string{source}, nil, t.TempDir(), []string{name}, "/out", -1, -1, false)
+	}
+	buildContext := func(name string) error {
+		plan, err := inputs.Plan(t.Context(), Sources{Paths: []string{name}})
+		if err != nil {
+			return err
+		}
+		return plan.Copy(t.Context(), t.TempDir(), "/out", options)
+	}
+	for _, tc := range []struct {
+		name, file, want string
+		copy             func(string) error
+	}{
+		{"stage", "socket", "does not exist", stage},
+		{"layers", "socket", "does not exist", layers},
+		{"build context", "socket", "unsupported source file mode", buildContext},
+		{"pipe in a stage", "pipe", "unsupported source file mode", stage},
+	} {
+		if err := tc.copy(tc.file); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, want %q", tc.name, err, tc.want)
+		}
+	}
+}
+
+func TestWildcardDirectoryBesideOtherFiles(t *testing.T) {
+	source, dest := t.TempDir(), t.TempDir()
+	if err := errors.Join(
+		os.Mkdir(filepath.Join(source, "app"), 0o755),
+		os.WriteFile(filepath.Join(source, "app", "package.json"), nil, 0o644),
+		os.WriteFile(filepath.Join(source, "README.md"), nil, 0o644),
+		os.Symlink("README.md", filepath.Join(source, "link")),
+		unix.Mknod(filepath.Join(source, "socket"), unix.S_IFSOCK|0o600, 0),
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err := Copy(t.Context(), source, dest, Sources{Paths: []string{"/*/package.json"}}, "/out/", CopyOptions{UID: -1, GID: -1}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "out", "package.json")); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestCopyFromLayersRejectsLowerLayerSymlinkEscape(t *testing.T) {
 	hostSecretDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(hostSecretDir, "sub"), 0o755); err != nil {

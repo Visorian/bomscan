@@ -72,7 +72,14 @@ var copyCases = []copyCase{
 			os.Remove(at("out/dir/file")), os.Link(at("out/a.txt"), at("out/dir/file")))
 	}, false},
 	{"hard link outside the selection", "/out /in", func(at func(string) string) error { return os.Link(at("out/b.txt"), at("elsewhere")) }, true},
+	{"socket", "/out /in", addSocket, true},
+	{"socket beside an exclusion", "--exclude=dir /out /in", addSocket, true},
+	{"socket that matches a wildcard", "/out/*.txt /in/", addSocket, true},
 	{"file outside the selection", "/out /in", func(at func(string) string) error { return os.WriteFile(at("elsewhere"), nil, 0o644) }, true},
+}
+
+func addSocket(at func(string) string) error {
+	return unix.Mknod(at("out/socket.txt"), unix.S_IFSOCK|0o600, 0)
 }
 
 func runCopyReuse(workspace string, layers kernel.Layers) (err error) {
