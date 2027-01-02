@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.13.1](https://github.com/Visorian/bomscan/compare/v0.13.0...v0.13.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **engine:** leave Unix sockets out of stages ([#134](https://github.com/Visorian/bomscan/issues/134)) ([10a2372](https://github.com/Visorian/bomscan/commit/10a2372f6fbd3cba4d65c6aaddff51ad83a4f265))
+
+
+### Performance Improvements
+
+* **client:** speed up cold Go and npm scans ([#137](https://github.com/Visorian/bomscan/issues/137)) ([a62b6d5](https://github.com/Visorian/bomscan/commit/a62b6d567c1f48c7f0228eda67f517407bf91337))
+
 ## [0.13.0](https://github.com/Visorian/bomscan/compare/v0.12.2...v0.13.0) (2026-12-31)
 
 
