@@ -334,7 +334,7 @@ export function mount(
     },
     // For the patched Go SDK, which otherwise calls lstat for every name.
     readdirTypes(path: string, done: Reply) {
-      const dir = resolve(path)
+      const dir = real(path) ?? ''
       const names = files.get(dir)?.entries
       if (names) {
         const parent = dir === '/' ? '' : dir

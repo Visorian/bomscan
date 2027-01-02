@@ -2,7 +2,7 @@ import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 
-import { file, mount, resolvePath } from '../pilot/go-fs.ts'
+import { file, link, mount, resolvePath } from '../pilot/go-fs.ts'
 import type { FileData } from '../pilot/go-fs.ts'
 import { zipFiles } from '../pilot/zip.ts'
 
@@ -92,4 +92,23 @@ test('readdir returns plain names and readdirTypes marks directories', async () 
     fs.readdirTypes('/', add)
   })
   assert.deepEqual(names, [['main.go', 'cmd'], ['main.go', 'cmd/'], ['s/']])
+})
+
+test('both listings follow a link to a directory', async () => {
+  const names: unknown[] = []
+  const add = (error: unknown, result: unknown) => {
+    names.push(error ?? result)
+  }
+  const files = new Map([
+    ['/s/real/cmd/main.go', file(new Uint8Array())],
+    ['/s/link', link('real')],
+    ['/s/loop', link('loop')],
+  ])
+  await withFiles(files, () => {
+    for (const path of ['/s/link', '/s/loop']) {
+      fs.readdir(path, add)
+      fs.readdirTypes(path, add)
+    }
+  })
+  assert.deepEqual(names, [['cmd'], ['cmd/'], { code: 'ENOTDIR' }, { code: 'ENOTDIR' }])
 })
