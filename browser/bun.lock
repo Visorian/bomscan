@@ -5,12 +5,15 @@
     "": {
       "name": "bomscan-browser",
       "dependencies": {
+        "esbuild-wasm": "0.28.2",
         "smol-toml": "1.9.1",
         "unkernel": "0.3.0-261211-8c60aa6",
       },
     },
   },
   "packages": {
+    "esbuild-wasm": ["esbuild-wasm@0.28.2", "", { "bin": { "esbuild": "bin/esbuild" } }, "sha512-GccVwhv3mmOUVQHCQm2Ox/rby8n/EqUwvZxE6Pjfikrq/lWw9g9WX/u9EykWnpot3Ko6j426DgQdea2xWKIAQA=="],
+
     "smol-toml": ["smol-toml@1.9.1", "", {}, "sha512-j7WyPdf0CJoutMzMoPLF/bVXHtKZIT9Rb4eGeEbWw8X2t5oirjPgpL+OpaENZrILYaXqYwnVH+qgUwVbl+pUJQ=="],
 
     "unkernel": ["unkernel@0.3.0-261211-8c60aa6", "", { "bin": { "unkernel": "dist/cli.mjs" } }, "sha512-jT9F0JIsmmdXmi2217tgIWDaE5HtquEUkrlj8mhFLBdKhTqlXebkZUqVgoavG6YUThvKMOQB9dnZreEOrpn+8g=="],

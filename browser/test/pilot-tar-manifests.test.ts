@@ -12,6 +12,7 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
 const sizeLimitError = /exceeds size limit/u
+const archiveLimitError = /The archive exceeds/u
 const invalidPathError = /Invalid tar path/u
 const truncatedError = /Truncated tar archive/u
 
@@ -75,4 +76,14 @@ test('rejects unsafe tar paths and truncated archives', () => {
   )
   const valid = packTar([{ path: 'package.json', bytes: encoder.encode('{"name":"a"}') }])
   assert.throws(() => extractUncompressedTarEntries(valid.subarray(0, 600)), truncatedError)
+})
+
+test('counts headers, long paths and padding towards the size limit of an archive', () => {
+  const entries = [
+    { path: 'a', bytes: new Uint8Array(1) },
+    { path: 'b'.repeat(101), bytes: new Uint8Array(513) },
+  ]
+  const { length } = packTar(entries)
+  assert.equal(packTar(entries, length).length, length)
+  assert.throws(() => packTar(entries, length - 1), archiveLimitError)
 })

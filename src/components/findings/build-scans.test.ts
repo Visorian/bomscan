@@ -185,9 +185,10 @@ it('starts with a full build and offers the other modes beside the repository', 
   expect(html).toContain('build script when supported')
 })
 
+const withoutGuest = /bundle JavaScript source, but not run build\s+scripts/u
 it('explains the fast scan where the browser cannot run build scripts', async () => {
   const html = await buildInput(false)
   expect(html).toMatch(selectedFast)
-  expect(html).toContain('not bundle JavaScript.')
+  expect(html).toMatch(withoutGuest)
   expect(html).toMatch(describedHint)
 })

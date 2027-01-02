@@ -46,6 +46,25 @@ snapshots:
   expect(pnpmPeers(lock)).toStrictEqual(new Set(['@ui/theme@1.2.0', '@ui/theme@2.0.0']))
 })
 
+it('skips the lines of a multi-line deprecation message in a pnpm lockfile', () => {
+  const lock = `lockfileVersion: '9.0'
+packages:
+  plugin@1.0.0:
+    deprecated: |-
+      No longer supported.
+
+      Use this: other
+    peerDependencies:
+      host: '*'
+  host@1.2.0: {}
+snapshots:
+  plugin@1.0.0(host@1.2.0):
+    dependencies:
+      host: 1.2.0
+  host@1.2.0: {}`
+  expect(pnpmPeers(lock)).toStrictEqual(new Set(['host@1.2.0']))
+})
+
 it('reads pnpm v6 peers from the qualified packages entry', () => {
   const lock = `lockfileVersion: '6.0'
 packages:

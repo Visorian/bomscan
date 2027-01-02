@@ -62,6 +62,10 @@ await Promise.all([
   prepareLibraries(out),
   bundlePilot(out),
   copyFile(join(browser, 'node_modules/smol-toml/LICENSE'), join(out, 'licenses/smol-toml.txt')),
+  copyFile(
+    join(browser, 'node_modules/esbuild-wasm/LICENSE.md'),
+    join(out, 'licenses/esbuild.txt'),
+  ),
   ...['LICENSE', 'LICENSE-MIT', 'THIRD-PARTY.md'].map(async (file) => {
     await copyFile(join(sdk, file), join(out, 'licenses/unkernel', file))
   }),

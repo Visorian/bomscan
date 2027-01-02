@@ -455,10 +455,14 @@ async function run(request: BuildRequest): Promise<void> {
   // An explicit source entry bypasses project scripts. For mixed projects,
   // let the build create assets before Go resolves its embed directives.
   const scripted = !request.entry && scripts && supported
+  // Bundling the source in place of a script needs no guest.
+  const replaceable = !request.entry && scripts && hasProjectBuild(files, target.script)
   const consumer = go || dockerfile !== undefined
-  const compiled = scripted ? librarySource(files, mode, consumer) : []
+  const compiled = replaceable ? librarySource(files, mode, consumer) : []
   const library =
-    scripted && compiled.length === 0 ? lockedLibrary(files, mode, consumer, log) : undefined
+    replaceable && compiled.length === 0
+      ? lockedLibrary(files, mode, consumer, log, scripted)
+      : undefined
   const source = library?.entries ?? compiled
   const { bundle, generated } = await sourceFirst(
     source,
@@ -467,9 +471,9 @@ async function run(request: BuildRequest): Promise<void> {
       const dependencies = library && (await productionFiles(library.pins, 'pnpm', log))
       return { ...(await buildJS(files, '', log, library ? 'pinned' : 'bundle')), dependencies }
     },
-    async () =>
-      scripted
-        ? await projectBuild(files, executables, go, target, log, approve).catch(
+    scripted
+      ? async () =>
+          await projectBuild(files, executables, go, target, log, approve).catch(
             (error: unknown) => {
               if (mode !== 'run') {
                 throw error
@@ -480,7 +484,7 @@ async function run(request: BuildRequest): Promise<void> {
               })
             },
           )
-        : undefined,
+      : undefined,
     log,
   )
   let data: Uint8Array<ArrayBuffer>

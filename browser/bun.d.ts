@@ -50,4 +50,16 @@ declare module 'bun:test' {
   }
 
   const test: Test
+
+  interface Spy<T> {
+    readonly mockResolvedValue: (value: T) => void
+    readonly mockRestore: () => void
+  }
+
+  function spyOn<K extends string, T>(
+    target: Readonly<Record<K, () => Promise<T>>>,
+    name: K,
+  ): Spy<T>
 }
+
+declare module 'esbuild-wasm/wasm_exec.js'

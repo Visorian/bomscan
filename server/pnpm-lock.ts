@@ -20,6 +20,7 @@ const DEV = ['devDependencies'] as const
 const V6_KEY_PREFIX = /^\//u
 const DOCUMENT_START = /^---$/mu
 const LINE_BREAK = /\r?\n/u
+const BLOCK_SCALAR = /^[|>][-+\d]*$/u
 
 function unquote(text: string): string {
   if (text.startsWith("'") && text.endsWith("'")) {
@@ -35,12 +36,15 @@ function unquote(text: string): string {
 function readDocument(lines: readonly string[]): Node {
   const root = new Map<string, Node | string>()
   const stack: { indent: number; node: Map<string, Node | string> }[] = [{ indent: -1, node: root }]
+  let text = Infinity
   for (const line of lines) {
     const content = line.trimStart()
-    if (content === '' || content.startsWith('#')) {
+    const indent = line.length - content.length
+    // The lines of a multi-line value, such as a deprecation message, are no entries.
+    if (content === '' || indent > text || content.startsWith('#')) {
       continue
     }
-    const indent = line.length - content.length
+    text = Infinity
     while ((stack.at(-1)?.indent ?? -1) >= indent) {
       stack.pop()
     }
@@ -63,6 +67,7 @@ function readDocument(lines: readonly string[]): Node {
       parent.node.set(key, child)
       stack.push({ indent, node: child })
     } else {
+      text = BLOCK_SCALAR.test(value) ? indent : Infinity
       parent.node.set(key, unquote(value.trim()))
     }
   }
@@ -309,13 +314,4 @@ function pnpmPackages(content: string): Set<string> {
   return new Set([...graph.keys()].map((key) => identity(key)))
 }
 
-export {
-  mapping,
-  pnpmPackages,
-  pnpmPeers,
-  pnpmScopes,
-  pnpmWorkspaces,
-  readLayout,
-  unquote,
-  withoutPeers,
-}
+export { mapping, pnpmPackages, pnpmPeers, pnpmScopes, pnpmWorkspaces, readLayout, withoutPeers }

@@ -1,5 +1,5 @@
-import { unquote } from '../../server/pnpm-lock.ts'
 import { array, fields, optional, string } from '../../shared/json.ts'
+import { inlineYaml, readYaml } from './pnpm-yaml.ts'
 
 const DOCUMENT_SEPARATOR = /^---[ \t]*$/mu
 const PRELUDE_SECTIONS = new Set(['configDependencies', 'packageManagerDependencies'])
@@ -54,6 +54,11 @@ export function pnpmLockDocument(parsed: unknown): ReadonlyMap<string, unknown> 
   return fields(unwrapPnpmLock(parsed))
 }
 
+/** Parse the text of a pnpm-lock.yaml. Throws for anything that Bomscan could misread. */
+export function parsePnpmLock(text: string): unknown {
+  return unwrapPnpmLock(readYaml(text))
+}
+
 /** Return the project document slice of a single- or multi-document pnpm-lock.yaml text. */
 export function pnpmLockMainText(text: string): string {
   const documents = text.split(DOCUMENT_SEPARATOR).filter((part) => part.trim() !== '')
@@ -73,18 +78,16 @@ export function pnpmPath(path: string, archive = false): boolean {
   )
 }
 
-// The lightweight lock reader leaves flow sequences as text.
+const PLATFORM = /^!?[\w-]+$/u
+// The server's lock reader leaves flow sequences as text.
 function platforms(value: unknown): string[] {
-  if (typeof value !== 'string') {
-    return array(value).map((item) => string(item))
+  const parsed = typeof value === 'string' && value.startsWith('[') ? inlineYaml(value) : value
+  const choices = typeof parsed === 'string' ? [parsed] : array(parsed).map((item) => string(item))
+  const unknown = choices.find((choice) => !PLATFORM.test(choice))
+  if (unknown !== undefined) {
+    throw new Error(`Unsupported platform in the pnpm lockfile: ${unknown}`)
   }
-  if (value.startsWith('[') && value.endsWith(']')) {
-    return value
-      .slice(1, -1)
-      .split(',')
-      .map((item) => unquote(item.trim()))
-  }
-  return [value]
+  return choices
 }
 
 export function compatible(pkg: ReadonlyMap<string, unknown>, cpu: string, libc: string): boolean {

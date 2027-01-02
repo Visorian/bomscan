@@ -6,6 +6,8 @@ Browser builds for Python and Rust read dependency files in a web worker. The wo
 
 Other browser builds use unkernel with its built-in BusyBox, the WebAssembly cataloger and Go's tools, runtime and standard library sources. The Go license below covers those tools and sources. The browser fetches project inputs from GitHub, GitLab, the public Go module mirror and npm.
 
+Source bundles use [esbuild](esbuild.txt) (MIT), version `0.28.2`. The build worker contains the `wasm_exec.js` file of the npm package `esbuild-wasm`, which comes from Go and has the Go license below. The browser fetches `esbuild.wasm` from npm and verifies its archive.
+
 ## unkernel
 
 The [unkernel](https://github.com/pithings/unkernel) SDK, version `0.3.0-261211-8c60aa6`, from source commit [`8c60aa603a3e57e385b2abc7217702faf9a6cf81`](https://github.com/pithings/unkernel/tree/8c60aa603a3e57e385b2abc7217702faf9a6cf81). The npm package is `MIT AND GPL-2.0-only`. The JavaScript SDK in the build workers uses the MIT license ([unkernel/LICENSE-MIT](unkernel/LICENSE-MIT)).
